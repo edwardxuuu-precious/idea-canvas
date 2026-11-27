@@ -50,7 +50,7 @@ const CanvasData = (() => {
   const asText = (value, limit) => typeof value === 'string' ? sliceChars(value.trim(), limit) : '';
 
   function newAppearance() {
-    return { background: '#f5f6f8', grid: 'dots', gridColor: '#94a3b8', gridSize: 24, accent: '#0f766e',
+    return { background: '#f8f9fb', grid: 'none', gridColor: '#94a3b8', gridSize: 24, accent: '#0f766e',
       card: {}, branch: {}, link: {} };
   }
 
@@ -67,7 +67,7 @@ const CanvasData = (() => {
     const items = [];
     for (const entry of value) {
       if (!entry || typeof entry !== 'object') continue;
-      const label = utf8Slice(asText(entry.label, 160), 600);
+      const label = utf8Slice(asText(entry.label, 600), 600);
       if (!label) continue;
       const url = cleanSourceUrl(entry.url);
       items.push(url ? { label, url } : { label });
@@ -102,18 +102,18 @@ const CanvasData = (() => {
     if (!legacyDefault) {
       for (const key of ['background','gridColor','accent']) if (isColor(value?.[key])) defaults[key] = value[key];
       if (within(value?.gridSize, 10, 64)) defaults.gridSize = value.gridSize;
+      defaults.grid = listed(value?.grid, ['dots','lines','none'], defaults.grid);
     }
-    defaults.grid = listed(value?.grid, ['dots','lines','none'], defaults.grid);
     for (const key of ['card','branch','link']) defaults[key] = styles(value?.[key], key === 'card' ? 'card' : 'line');
     return defaults;
   }
 
-  function records(value, map) {
+  function records(value, map, maxLen = 64) {
     if (!Array.isArray(value)) return [];
     const seen = new Set();
     return value.flatMap(item => {
       if (!isId(item?.id) || seen.has(item.id)) return [];
-      const record = map(item, asText(item.name, 64));
+      const record = map(item, asText(item.name, maxLen));
       if (!record) return [];
       seen.add(item.id);
       return [record];
@@ -163,7 +163,7 @@ const CanvasData = (() => {
         ? { x: rawBox.x, y: rawBox.y, w: rawBox.w, h: rawBox.h } : undefined;
       return name && (members.length || box) && { id: item.id, name, members,
         color: isColor(item.color) ? item.color : '#679077', ...(box ? { box } : {}) };
-    });
+    }, 80);
     if (Array.isArray(value?.guides)) {
       result.guides = value.guides.filter(line => isCoordinate(line?.x) && isCoordinate(line?.y)).flatMap(line => {
         const {kind, x, y, x2, y2, text, axis, value} = line;

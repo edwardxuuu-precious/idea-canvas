@@ -67,7 +67,7 @@ function beginPointer(event) {
     if (!frame) return;
     const fullBox = CanvasViews.frameRect(frame, null, visibility.hidden);
     gesture = {
-      ...base, kind: 'drag', keepGroup: true, frame: frameId,
+      ...base, kind: 'drag', keepGroup: true, frame: frameId, hadBox: !!frame.box,
       startBox: fullBox ? { ...fullBox } : (frame.box ? { ...frame.box } : null),
       nodes: new Map(frame.members.map(id => [id, nodeBy(id)]).filter(([, node]) => !!node)),
     };
@@ -288,13 +288,16 @@ function movePointer(event) {
     panVelocity.y = here.y;
     setCamera(active.camera.x - dx / camera.scale, active.camera.y - dy / camera.scale);
   } else if (active.kind === 'frame-resize') {
-    active.nextBox = {
+    const rawBox = {
       x: active.startBox.x,
       y: active.startBox.y,
-      w: clamp(active.startBox.w + dx / camera.scale, 160, 1e6),
-      h: clamp(active.startBox.h + dy / camera.scale, 110, 1e6),
+      w: clamp(active.startBox.w + dx / camera.scale, CanvasViews.frameMetrics.minW, 1e6),
+      h: clamp(active.startBox.h + dy / camera.scale, CanvasViews.frameMetrics.minH, 1e6),
     };
-    CanvasViews.renderFrames(null, visibility.hidden, { id: active.frameId, box: active.nextBox, resize: true });
+    const frame = board().settings.frames.find(f => f.id === active.frameId);
+    const resolved = frame ? CanvasViews.resolveFrameResize(frame, rawBox) : { box: rawBox, members: [] };
+    active.rawBox = rawBox;
+    CanvasViews.renderFrames(null, visibility.hidden, { id: active.frameId, box: resolved.box, resize: true });
   } else if (active.kind === 'drag' || active.kind === 'resize') {
     let worldDx = dx / camera.scale;
     let worldDy = dy / camera.scale;
@@ -434,33 +437,24 @@ function endPointer(event) {
     }
     return;
   }
-  if (active.kind === 'frame-resize' && active.nextBox) {
+  if (active.kind === 'frame-resize' && active.rawBox) {
     const frame = board().settings.frames.find(f => f.id === active.frameId);
     if (frame) {
-      checkpoint();
-      frame.box = active.nextBox;
-      const existingHiddenMembers = new Set(frame.members.filter(id => visibility.hidden.has(id)));
-      const foldedSet = new Set(board().settings.folded);
-      const foldedHidden = CanvasLayout.foldedDescendants(hierarchy, board().settings.folded);
-      frame.members = board().nodes.filter(node => {
-        let targetNode = node;
-        if (visibility.hidden.has(node.id)) {
-          if (!existingHiddenMembers.has(node.id)) return false;
-          if (!foldedHidden.has(node.id)) return true;
-          let anc = hierarchy.parent.get(node.id);
-          while (anc && visibility.hidden.has(anc)) anc = hierarchy.parent.get(anc);
-          if (!anc || !foldedSet.has(anc)) return true;
-          targetNode = nodeBy(anc);
-          if (!targetNode) return true;
-        }
-        const rect = cardRect(targetNode);
-        const cx = rect.x + rect.w / 2;
-        const cy = rect.y + rect.h / 2;
-        return cx >= active.nextBox.x && cx <= active.nextBox.x + active.nextBox.w &&
-               cy >= active.nextBox.y && cy <= active.nextBox.y + active.nextBox.h;
-      }).map(n => n.id);
-      render();
-      save();
+      const resolved = CanvasViews.resolveFrameResize(frame, active.rawBox);
+      const sameBox = active.startBox &&
+        resolved.box.x === active.startBox.x && resolved.box.y === active.startBox.y &&
+        resolved.box.w === active.startBox.w && resolved.box.h === active.startBox.h;
+      const sameMembers = resolved.members.length === frame.members.length &&
+        resolved.members.every((id, idx) => frame.members[idx] === id);
+      if (!sameBox || !sameMembers) {
+        checkpoint();
+        frame.box = resolved.box;
+        frame.members = resolved.members;
+        render();
+        save();
+      } else {
+        render();
+      }
     }
     return;
   }
@@ -502,7 +496,7 @@ function endPointer(event) {
     }
     if (active.frame && active.movedBox) {
       const frame = board().settings.frames.find(f => f.id === active.frame);
-      if (frame) frame.box = active.movedBox;
+      if (frame && (active.hadBox || !frame.members.length)) frame.box = active.movedBox;
     }
     let frameMessages = [];
     if (active.kind === 'drag' && !active.frame && active.moved) {
@@ -635,14 +629,39 @@ const action = {
   },
   'toggle-dark': () => {
     const current = board();
-    const dark = isDarkHex(current.settings.appearance.background);
+    const app = current.settings.appearance;
+    const dark = isDarkHex(app.background);
+    const nextBase = dark
+      ? CanvasData.newAppearance()
+      : {
+        background: '#101216', grid: 'none', gridColor: '#334155', gridSize: 24, accent: '#10b981',
+        card: {}, branch: { color: '#475569' }, link: { color: '#64748b' },
+      };
+    const isDefaultAccent = ['#0f766e', '#10b981'].includes((app.accent || '').toLowerCase());
+    const nextCard = { ...app.card };
+    delete nextCard.fill;
+    delete nextCard.border;
+    delete nextCard.text;
+    const nextBranch = { ...app.branch };
+    if (!nextBranch.color || ['#475569', '#64748b'].includes(nextBranch.color.toLowerCase())) {
+      if (nextBase.branch.color) nextBranch.color = nextBase.branch.color;
+      else delete nextBranch.color;
+    }
+    const nextLink = { ...app.link };
+    if (!nextLink.color || ['#64748b', '#94a3b8'].includes(nextLink.color.toLowerCase())) {
+      if (nextBase.link.color) nextLink.color = nextBase.link.color;
+      else delete nextLink.color;
+    }
     applyChange(() => {
-      current.settings.appearance = dark
-        ? CanvasData.newAppearance()
-        : {
-          background: '#101216', grid: 'dots', gridColor: '#334155', gridSize: 24, accent: '#10b981',
-          card: {}, branch: { color: '#475569' }, link: { color: '#64748b' },
-        };
+      current.settings.appearance = {
+        ...nextBase,
+        grid: app.grid,
+        gridSize: app.gridSize,
+        accent: isDefaultAccent ? nextBase.accent : app.accent,
+        card: nextCard,
+        branch: nextBranch,
+        link: nextLink,
+      };
     });
     toast(dark ? '已切换为晨雾纸白浅色外观' : '已切换为静谧夜色深色外观');
     focusCanvas();
@@ -810,7 +829,7 @@ function openContextMenu(event) {
     const frame = CanvasViews.selectFrame(frameId);
     if (!frame) return;
     addContextItem('重命名分区', () => CanvasViews.editFrameName(frameId));
-    addContextItem('选中成员卡片', () => setSelected(frame.members.filter(id => !!nodeBy(id))));
+    addContextItem('选中成员卡片', () => setSelected(CanvasViews.visibleFrameMembers(frame)));
     addContextDivider();
     addContextItem('移除分区（保留卡片）', () => CanvasViews.removeFrameById(frameId), { danger: true });
   } else {
@@ -960,7 +979,7 @@ viewport.addEventListener('click', event => {
 });
 viewport.addEventListener('dblclick', event => {
   if (mode !== 'select' || spaceHeld || modalOpen() || layoutDraft ||
-      event.target.closest('[data-handle],[data-card-fold],[data-card-status],[data-card-sources],[data-card-check],[data-done-toggle],[data-subboard],a[href],.card.is-editing') ||
+      event.target.closest('[data-handle],[data-frame-resize],[data-card-fold],[data-card-status],[data-card-sources],[data-card-check],[data-done-toggle],[data-subboard],a[href],.card.is-editing') ||
       performance.now() < suppressClickUntil) return;
   const frameHandleId = event.target.closest('[data-frame-handle]')?.dataset.frameHandle;
   if (frameHandleId) {

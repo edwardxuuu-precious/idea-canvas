@@ -13,12 +13,12 @@ const CanvasInspector = (() => {
   const builtInThemes = [
     {
       id: 'paper-green', name: '晨雾纸白',
-      appearance: { background: '#f5f6f8', grid: 'dots', gridColor: '#94a3b8', gridSize: 24, accent: '#0f766e',
+      appearance: { background: '#f8f9fb', grid: 'none', gridColor: '#94a3b8', gridSize: 24, accent: '#0f766e',
         card: {}, branch: {}, link: {} },
     },
     {
       id: 'linear-dark', name: '静谧夜色',
-      appearance: { background: '#101216', grid: 'dots', gridColor: '#334155', gridSize: 24, accent: '#10b981',
+      appearance: { background: '#101216', grid: 'none', gridColor: '#334155', gridSize: 24, accent: '#10b981',
         card: {}, branch: { color: '#475569' }, link: { color: '#64748b' } },
     },
     {
@@ -141,7 +141,7 @@ const CanvasInspector = (() => {
   }
 
   const quickSwatches = {
-    background: ['#f5f6f8', '#f1f5f9', '#faf6f0', '#101216', '#161b22'],
+    background: ['#f8f9fb', '#f1f5f9', '#faf6f0', '#101216', '#161b22'],
     accent: ['#0f766e', '#2563eb', '#7c3aed', '#b45309', '#10b981'],
     gridColor: ['#94a3b8', '#b7a589', '#475569', '#334155'],
     cardFill: ['#ffffff', '#f8fafc', '#fffdf7', '#181c24'],

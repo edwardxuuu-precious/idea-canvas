@@ -109,21 +109,26 @@
 .crumb-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crumb-sep { color: var(--muted); flex: none; opacity: .6; }
 
-.canvas-frame.is-drop-target { border-width: 2px; border-style: dashed; }
-.canvas-frame.is-drop-target::before { opacity: .2; }
+.canvas-frame.is-drop-target {
+  border: 1.5px dashed color-mix(in srgb, var(--frame-tint) 76%, transparent);
+  background: color-mix(in srgb, var(--frame-tint) 7%, var(--frame-bg));
+}
 .canvas-frame-resize {
-  position: absolute; right: -5px; bottom: -5px; width: 17px; height: 17px;
-  border-radius: 5px; border: 1px solid var(--frame-tint); background: var(--paper);
+  position: absolute; right: -6px; bottom: -6px; width: 16px; height: 16px;
+  border-radius: 5px; border: 1.5px solid var(--frame-tint); background: var(--paper);
   color: var(--ink-soft); cursor: nwse-resize; pointer-events: auto; opacity: 0;
-  display: grid; place-items: center; touch-action: none;
+  display: grid; place-items: center; touch-action: none; transition: opacity .12s ease;
 }
 .canvas-frame-resize .icon { width: 11px; height: 11px; transform: rotate(45deg); }
 .canvas-frame:hover .canvas-frame-resize, .canvas-frame.is-selected .canvas-frame-resize { opacity: 1; }
 .canvas-frame-input {
-  position: absolute; left: 10px; top: 8px; min-width: 110px; max-width: calc(100% - 20px);
-  height: 26px; padding: 2px 8px; border: 1.5px solid var(--board-accent, var(--green)); border-radius: 7px;
-  background: var(--paper); color: var(--ink); font-size: 12.5px; font-weight: 620;
+  --frame-label-scale: clamp(.68, calc(var(--canvas-scale, 1) / .75), 1);
+  position: absolute; left: 0; bottom: calc(100% + 5px); min-width: 110px; max-width: calc(100% * var(--frame-label-scale));
+  height: 22px; padding: 0 8px; border: 1.5px solid var(--frame-tint); border-radius: 5px;
+  background: var(--paper); color: var(--ink); font-size: 11.5px; font-weight: 600; letter-spacing: -.01em;
   pointer-events: auto; outline: none; user-select: text;
+  transform-origin: left bottom; transform: scale(calc(1 / var(--frame-label-scale)));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--frame-tint) 18%, transparent);
 }
 
 .canvas-outline-row[data-drop-side="inside"] { background: var(--green-light); box-shadow: inset 0 0 0 1.5px var(--board-accent, var(--green)); }

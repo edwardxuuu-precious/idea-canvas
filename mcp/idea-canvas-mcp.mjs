@@ -884,8 +884,8 @@ function defaultSettings(rootId = 'home') {
     layout: { mode: 'double', nodeGap: 24, levelGap: 76, rootId, rows: 'status', columns: 'tone' },
     guides: [],
     appearance: {
-      background: '#f5f6f8',
-      grid: 'dots',
+      background: '#f8f9fb',
+      grid: 'none',
       gridColor: '#94a3b8',
       gridSize: 24,
       accent: '#0f766e',
@@ -1836,9 +1836,16 @@ function startStdioServer() {
   });
 }
 
-const isMain =
-  process.argv[1] &&
-  pathToFileURL(fs.realpathSync(process.argv[1])).href === pathToFileURL(fs.realpathSync(fileURLToPath(import.meta.url))).href;
+let isMain = false;
+if (process.argv[1]) {
+  try {
+    isMain =
+      pathToFileURL(fs.realpathSync(process.argv[1])).href ===
+      pathToFileURL(fs.realpathSync(fileURLToPath(import.meta.url))).href;
+  } catch {
+    isMain = false;
+  }
+}
 
 if (isMain) {
   startStdioServer();

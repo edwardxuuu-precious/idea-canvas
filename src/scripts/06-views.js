@@ -5,6 +5,10 @@ function foldLabel(node, expanded, count) {
 
 const CanvasViews = (() => {
   const defaultFrameColor = '#6d9780';
+  const frameMetrics = {
+    padX: 20, padTop: 16, padBottom: 18, foldClearance: 34,
+    minW: 120, minH: 90, radius: 14, labelHeight: 22, labelGap: 5, labelRadius: 5,
+  };
   const frameViews = new Map();
   const validTabs = ['view', 'outline', 'frames'];
   let activeTab = 'view';
@@ -114,14 +118,15 @@ const CanvasViews = (() => {
 
   function applyBranchPositions(byId, positions) {
     if ([...positions.values()].some(({ x, y }) => x !== coordinate(x) || y !== coordinate(y))) return false;
-    let moved = false;
+    const movedIds = [];
     for (const [id, position] of positions) {
       const node = byId.get(id);
       if (node.x === position.x && node.y === position.y) continue;
       Object.assign(node, position);
-      moved = true;
+      movedIds.push(id);
     }
-    return moved;
+    if (movedIds.length) resetFrameBoxesForMoved(movedIds);
+    return movedIds.length > 0;
   }
 
   function toggleFold(id, fromOutline = false, invertSingle = false) {
@@ -319,6 +324,13 @@ const CanvasViews = (() => {
     if (activeTab === 'frames') refreshFrames();
   }
 
+  function syncFrameSelection() {
+    const openNow = !$('#views-panel').hidden;
+    for (const [id, view] of frameViews) {
+      view.element.classList.toggle('is-selected', openNow && activeTab === 'frames' && id === activeFrame);
+    }
+  }
+
   function open(tab = 'view') {
     if (!validTabs.includes(tab)) return;
     activeTab = tab;
@@ -326,6 +338,7 @@ const CanvasViews = (() => {
     controls['view-options'].setAttribute('aria-expanded', String(tab !== 'outline'));
     controls.outline.setAttribute('aria-expanded', String(tab === 'outline'));
     refresh();
+    syncFrameSelection();
   }
 
   function close() {
@@ -333,6 +346,7 @@ const CanvasViews = (() => {
     controls['view-options'].setAttribute('aria-expanded', 'false');
     controls.outline.setAttribute('aria-expanded', 'false');
     clearDrag();
+    syncFrameSelection();
     scheduleMap();
   }
 
@@ -624,10 +638,15 @@ const CanvasViews = (() => {
       const placed = others.length
         ? CanvasLayout.avoidFixed(raw, componentNodes, Math.min(layout.nodeGap, 12), others, layout.mode === 'down')
         : raw;
+      const movedIds = [];
       for (const [id, position] of placed) {
         const node = nodeBy(id);
-        if (node && !node.pinned && position.x === coordinate(position.x) && position.y === coordinate(position.y)) Object.assign(node, position);
+        if (node && !node.pinned && position.x === coordinate(position.x) && position.y === coordinate(position.y)) {
+          if (node.x !== position.x || node.y !== position.y) movedIds.push(id);
+          Object.assign(node, position);
+        }
       }
+      if (movedIds.length) resetFrameBoxesForMoved(movedIds);
     }
   }
 
@@ -757,10 +776,46 @@ const CanvasViews = (() => {
     return board().settings.frames.find(frame => frame.id === activeFrame) || null;
   }
 
+  function frameLabelInk(hex) {
+    if (!/^#[0-9a-f]{6}$/i.test(hex || '')) return '#ffffff';
+    const toLinear = value => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+    const r = toLinear(parseInt(hex.slice(1, 3), 16) / 255);
+    const g = toLinear(parseInt(hex.slice(3, 5), 16) / 255);
+    const b = toLinear(parseInt(hex.slice(5, 7), 16) / 255);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.36 ? '#0f172a' : '#ffffff';
+  }
+
   function paddedBounds(members) {
-    const box = boundsOf(members);
-    if (!box) return null;
-    return { x: box.left - 18, y: box.top - 45, w: Math.max(120, box.w + 36), h: Math.max(90, box.h + 64) };
+    if (!members?.length) return null;
+    const folded = new Set(board().settings?.folded || []);
+    const childrenBy = graph()?.children;
+    let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+    for (const member of members) {
+      if (!member) continue;
+      const rect = cardRect(member);
+      let left = rect.x;
+      let top = rect.y;
+      let right = rect.x + rect.w;
+      let bottom = rect.y + rect.h;
+      if (folded.has(member.id) && childrenBy?.get(member.id)?.length) {
+        const side = cardIndex.get(member.id)?.element?.dataset?.foldSide || 'right';
+        if (side === 'left') left -= frameMetrics.foldClearance;
+        else if (side === 'up') top -= frameMetrics.foldClearance;
+        else if (side === 'down') bottom += frameMetrics.foldClearance;
+        else right += frameMetrics.foldClearance;
+      }
+      x1 = Math.min(x1, left);
+      y1 = Math.min(y1, top);
+      x2 = Math.max(x2, right);
+      y2 = Math.max(y2, bottom);
+    }
+    if (!Number.isFinite(x1)) return null;
+    return {
+      x: x1 - frameMetrics.padX,
+      y: y1 - frameMetrics.padTop,
+      w: Math.max(frameMetrics.minW, x2 - x1 + frameMetrics.padX * 2),
+      h: Math.max(frameMetrics.minH, y2 - y1 + frameMetrics.padTop + frameMetrics.padBottom),
+    };
   }
 
   function unionBox(a, b) {
@@ -786,16 +841,62 @@ const CanvasViews = (() => {
     return unionBox(frame.box || null, memberBox);
   }
 
+  function visibleFrameMembers(frame) {
+    return frame.members.filter(id => !!nodeBy(id) && !visibility.hidden.has(id));
+  }
+
+  function orderedFrames(entries) {
+    return entries
+      .map((entry, index) => ({ entry, index, area: entry.box ? entry.box.w * entry.box.h : 0 }))
+      .sort((a, b) => (b.area - a.area) || (a.index - b.index))
+      .map(item => item.entry);
+  }
+
+  function resetFrameBoxesForMoved(movedIds) {
+    const moved = new Set(movedIds);
+    if (!moved.size) return;
+    for (const frame of board().settings.frames) {
+      if (frame.box && frame.members.length && frame.members.some(id => moved.has(id))) {
+        delete frame.box;
+      }
+    }
+  }
+
+  function resolveFrameResize(frame, nextBox) {
+    const current = board();
+    const existingHiddenMembers = new Set(frame.members.filter(id => visibility.hidden.has(id)));
+    const foldedSet = new Set(current.settings.folded);
+    const tree = graph();
+    const foldedHidden = CanvasLayout.foldedDescendants(tree, current.settings.folded);
+    const members = current.nodes.filter(node => {
+      let targetNode = node;
+      if (visibility.hidden.has(node.id)) {
+        if (!existingHiddenMembers.has(node.id)) return false;
+        if (!foldedHidden.has(node.id)) return true;
+        let anc = tree.parent.get(node.id);
+        while (anc && visibility.hidden.has(anc)) anc = tree.parent.get(anc);
+        if (!anc || !foldedSet.has(anc)) return true;
+        targetNode = nodeBy(anc);
+        if (!targetNode) return true;
+      }
+      const rect = cardRect(targetNode);
+      const cx = rect.x + rect.w / 2;
+      const cy = rect.y + rect.h / 2;
+      return cx >= nextBox.x && cx <= nextBox.x + nextBox.w &&
+             cy >= nextBox.y && cy <= nextBox.y + nextBox.h;
+    }).map(node => node.id);
+    const visibleKept = members.filter(id => !visibility.hidden.has(id)).map(nodeBy).filter(Boolean);
+    return { members, box: unionBox(nextBox, paddedBounds(visibleKept)) };
+  }
+
   function addFrame(worldLocation = null) {
-    const members = [...new Set(noteIds())].filter(id => !!nodeBy(id));
+    const members = [...new Set(noteIds())].filter(id => !!nodeBy(id) && !visibility.hidden.has(id));
     const frames = board().settings.frames;
     let number = frames.length + 1;
     let name = '分区 ' + number;
     while (frames.some(frame => frame.name === name)) name = '分区 ' + (++number);
-    let box;
-    if (members.length) {
-      box = paddedBounds(members.map(nodeBy));
-    } else {
+    let box = null;
+    if (!members.length) {
       if (isFocused()) {
         focused = null;
         toast('已退出分支专注以创建空白分区');
@@ -803,7 +904,7 @@ const CanvasViews = (() => {
       const center = worldLocation || { x: camera.x, y: camera.y };
       box = { x: coordinate(center.x - 180), y: coordinate(center.y - 120), w: 360, h: 240 };
     }
-    const frame = { id: CanvasData.uid(), name, color: defaultFrameColor, members, box };
+    const frame = { id: CanvasData.uid(), name, color: defaultFrameColor, members, ...(box ? { box } : {}) };
     activeFrame = frame.id;
     applyChange(() => { frames.push(frame); });
     open('frames');
@@ -873,10 +974,14 @@ const CanvasViews = (() => {
   }
 
   function syncMembershipAfterDrag(movedNodes, preDragBoxes = null) {
-    const frames = board().settings.frames;
+    const current = board();
+    const frames = current.settings.frames;
     if (!frames.length || !movedNodes.length) return [];
     const changes = [];
     const frameBoxes = preDragBoxes || new Map(frames.map(frame => [frame.id, frameRect(frame, null, visibility.hidden)]));
+    const foldedSet = new Set(current.settings.folded);
+    const tree = graph();
+    const movedIds = new Set(movedNodes.map(node => node.id));
     for (const node of movedNodes) {
       const rect = cardRect(node);
       const center = { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
@@ -887,20 +992,33 @@ const CanvasViews = (() => {
           insideIds.add(frame.id);
         }
       }
+      const hiddenDescendants = foldedSet.has(node.id)
+        ? CanvasLayout.subtree(tree, node.id).filter(subId => subId !== node.id && !movedIds.has(subId))
+        : [];
       for (const frame of frames) {
+        if (!frameBoxes.get(frame.id)) continue;
         const wasMember = frame.members.includes(node.id);
         const isInside = insideIds.has(frame.id);
         if (!wasMember && isInside) {
           frame.members.push(node.id);
-          frame.box = unionBox(frame.box || frameBoxes.get(frame.id), { x: rect.x - 18, y: rect.y - 45, w: Math.max(120, rect.w + 36), h: Math.max(90, rect.h + 64) });
+          if (frame.box) frame.box = unionBox(frame.box, paddedBounds([node]));
           changes.push(`已加入「${frame.name}」`);
         } else if (wasMember && !isInside) {
-          if (!frame.box) {
+          frame.members = frame.members.filter(id => id !== node.id);
+          if (!frame.members.length && !frame.box) {
             const oldBox = frameBoxes.get(frame.id);
             if (oldBox) frame.box = oldBox;
           }
-          frame.members = frame.members.filter(id => id !== node.id);
           changes.push(`已移出「${frame.name}」`);
+        }
+        if (!isInside && hiddenDescendants.length) {
+          const dropSet = new Set(hiddenDescendants);
+          const beforeLen = frame.members.length;
+          frame.members = frame.members.filter(id => !dropSet.has(id));
+          if (frame.members.length !== beforeLen && !frame.members.length && !frame.box) {
+            const oldBox = frameBoxes.get(frame.id);
+            if (oldBox) frame.box = oldBox;
+          }
         }
       }
     }
@@ -912,7 +1030,7 @@ const CanvasViews = (() => {
     const frame = board().settings.frames.find(item => item.id === id);
     if (!frame) return null;
     activeFrame = id;
-    setSelected(frame.members.filter(member => !!nodeBy(member)));
+    setSelected(visibleFrameMembers(frame));
     open('frames');
     return frame;
   }
@@ -925,6 +1043,7 @@ const CanvasViews = (() => {
     readOptions($('#view-frame-select'), frames, '选择分区', activeFrame);
     $('#view-frame-edit').hidden = !frame;
     panel.querySelector('[data-view-action="add-frame"]').disabled = !noteIds().length;
+    syncFrameSelection();
     if (!frame) return;
     const name = $('#view-frame-name');
     if (document.activeElement !== name) name.value = frame.name;
@@ -951,7 +1070,7 @@ const CanvasViews = (() => {
     applyChange(() => { board().settings.frames = board().settings.frames.filter(frame => frame.id !== id); });
   }
 
-  function renderFrames(positions = null, hidden = new Set(), frameOverride = null) {
+  function renderFrames(positions = null, hidden = new Set(), frameOverride = null, previewLayout = false) {
     const container = $('#frames');
     const nodes = new Map(board().nodes.map(node => [node.id, node]));
     const frames = board().settings.frames;
@@ -962,6 +1081,7 @@ const CanvasViews = (() => {
       frameViews.delete(id);
     }
 
+    const drawn = [];
     for (const frame of frames) {
       if (!frameViews.has(frame.id)) {
         const element = document.createElement('div');
@@ -984,7 +1104,6 @@ const CanvasViews = (() => {
         frameViews.set(frame.id, { element, handle });
       }
       const { element, handle } = frameViews.get(frame.id);
-      element.classList.toggle('is-selected', frame.id === activeFrame && !$('#views-panel').hidden);
       const members = frame.members.filter(id => nodes.has(id) && !hidden.has(id)).map(id => {
         const node = nodes.get(id);
         const position = positions?.get(id);
@@ -992,7 +1111,8 @@ const CanvasViews = (() => {
       });
       const memberBox = paddedBounds(members);
       const isOverride = frameOverride?.id === frame.id;
-      const baseBox = isOverride ? frameOverride.box : frame.box;
+      const previewMoved = previewLayout && !!positions && members.some(node => positions.has(node.id));
+      const baseBox = isOverride ? frameOverride.box : (previewMoved ? null : frame.box);
       const box = unionBox(baseBox || null, isOverride && frameOverride.resize ? null : memberBox);
       const allHidden = (frame.members.length > 0 && members.length === 0) || (frame.members.length === 0 && isFocused());
       element.hidden = !box || allHidden;
@@ -1001,9 +1121,15 @@ const CanvasViews = (() => {
       element.style.width = box.w + 'px';
       element.style.height = box.h + 'px';
       element.style.setProperty('--frame-tint', frame.color);
+      element.style.setProperty('--frame-ink', frameLabelInk(frame.color));
       handle.textContent = frame.name;
       handle.setAttribute('aria-label', '分区 ' + frame.name);
+      drawn.push({ frame, box, element });
     }
+    orderedFrames(drawn).forEach((item, index) => {
+      item.element.style.zIndex = String(index + 1);
+    });
+    syncFrameSelection();
   }
 
   const actions = {
@@ -1025,17 +1151,21 @@ const CanvasViews = (() => {
     'locate-frame': () => {
       const frame = currentFrame();
       if (!frame) return;
-      const members = frame.members.filter(id => !!nodeBy(id));
+      const allMembers = frame.members.filter(id => !!nodeBy(id));
       if (isFocused()) {
         const branch = new Set(CanvasLayout.subtree(graph(), focused.id));
-        if (!members.length || members.some(id => !branch.has(id))) {
+        if (!allMembers.length || allMembers.some(id => !branch.has(id))) {
           focused = null;
           render();
         }
       }
+      const members = visibleFrameMembers(frame);
       setSelected(members);
       if (members.length) fitNodes(members, true);
-      else if (frame.box) animateCamera({ x: frame.box.x + frame.box.w / 2, y: frame.box.y + frame.box.h / 2, scale: Math.max(camera.scale, .8) }, { duration: 240 });
+      else {
+        const box = frameRect(frame, null, visibility.hidden) || frame.box;
+        if (box) animateCamera({ x: box.x + box.w / 2, y: box.y + box.h / 2, scale: Math.max(camera.scale, .8) }, { duration: 240 });
+      }
       refresh();
     },
   };
@@ -1093,7 +1223,9 @@ const CanvasViews = (() => {
   return {
     mount, open, close, toggle, refresh, reset, visibility: computeVisibility, expandAll, adoptAsChildren,
     toggleFold, focus, exitFocus, isFocused, ensureVisible, addFrame, selectFrame, renderFrames, revealFromOutline,
-    editFrameName, frameRect, markDropTargets, syncMembershipAfterDrag, removeFrameById: id => {
+    editFrameName, frameMetrics, frameLabelInk, paddedBounds, frameRect, orderedFrames,
+    visibleFrameMembers, resolveFrameResize, resetFrameBoxesForMoved,
+    markDropTargets, syncMembershipAfterDrag, removeFrameById: id => {
       if (activeFrame === id) activeFrame = null;
       applyChange(() => { board().settings.frames = board().settings.frames.filter(frame => frame.id !== id); });
     },

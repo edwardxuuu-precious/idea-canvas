@@ -53,7 +53,7 @@ const cardSizes = new ResizeObserver(entries => {
   }
   if (!changed) return;
   renderEdges(activeLayoutPositions || gesture?.positions || layoutDraft?.result?.positions, dirtyIds);
-  CanvasViews.renderFrames(activeLayoutPositions || gesture?.positions || layoutDraft?.result?.positions, visibility.hidden);
+  CanvasViews.renderFrames(activeLayoutPositions || gesture?.positions || layoutDraft?.result?.positions, visibility.hidden, null, !!layoutDraft);
   positionSelectionBar();
   positionSourcePopover();
   scheduleMap();

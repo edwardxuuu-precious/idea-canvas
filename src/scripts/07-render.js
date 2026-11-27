@@ -1124,6 +1124,17 @@ function positionSelectionBar() {
   const toScreenX = wx => vpRect.left + vpRect.width / 2 + (wx - camera.x) * camera.scale;
   const toScreenY = wy => vpRect.top + vpRect.height / 2 + (wy - camera.y) * camera.scale;
   let boxLeft, boxRight, boxTop, boxBottom;
+  const labelRects = [];
+  const collectFrameLabels = relevantIds => {
+    for (const frame of board().settings.frames) {
+      if (!frame.members.some(member => relevantIds.has(member))) continue;
+      const lbl = document.querySelector(`.canvas-frame[data-frame="${frame.id}"]:not([hidden]) .canvas-frame-label`);
+      if (!lbl || lbl.hidden) continue;
+      const lr = lbl.getBoundingClientRect();
+      if (lr.width > 0 && lr.height > 0) labelRects.push(lr);
+    }
+    labelRects.sort((a, b) => a.top - b.top);
+  };
   const ids = selection.kind === 'cards' ? [...selection.ids].map(nodeBy).filter(Boolean) : [];
   if (ids.length) {
     const b = boundsOf(ids);
@@ -1132,6 +1143,7 @@ function positionSelectionBar() {
     boxRight = toScreenX(b.right);
     boxTop = toScreenY(b.top);
     boxBottom = toScreenY(b.bottom);
+    collectFrameLabels(selection.ids);
   } else {
     const edge = chosenEdge();
     if (!edge) return;
@@ -1144,6 +1156,7 @@ function positionSelectionBar() {
     const my = (f.y + f.h / 2 + t.y + t.h / 2) / 2;
     boxLeft = boxRight = toScreenX(mx);
     boxTop = boxBottom = toScreenY(my);
+    collectFrameLabels(new Set([edge.from, edge.to]));
   }
   const barW = bar.offsetWidth || 240;
   const barH = bar.offsetHeight || 40;
@@ -1153,7 +1166,26 @@ function positionSelectionBar() {
   const preferAbove = boxTop - barH - 12;
   const fallbackBelow = boxBottom + 12;
   const maxTop = Math.max(topMin, window.innerHeight - barH - 80);
+  const hitLabels = y => labelRects.filter(lr =>
+    left < lr.right + 4 && left + barW > lr.left - 4 && y < lr.bottom + 4 && y + barH > lr.top - 4);
   let top = preferAbove >= topMin ? preferAbove : (fallbackBelow <= maxTop ? fallbackBelow : clamp(preferAbove, topMin, maxTop));
+  const initialHits = hitLabels(top);
+  if (initialHits.length) {
+    const aboveLabels = Math.min(...initialHits.map(lr => lr.top)) - barH - 8;
+    if (aboveLabels >= topMin && !hitLabels(aboveLabels).length) {
+      top = aboveLabels;
+    } else if (fallbackBelow <= maxTop && !hitLabels(fallbackBelow).length) {
+      top = fallbackBelow;
+    } else {
+      let candidate = top;
+      for (let pass = 0; pass < labelRects.length; pass++) {
+        const hit = hitLabels(candidate)[0];
+        if (!hit) break;
+        candidate = Math.min(maxTop, hit.bottom + 8);
+      }
+      top = candidate;
+    }
+  }
   bar.style.left = Math.round(left) + 'px';
   bar.style.top = Math.round(top) + 'px';
 }
@@ -1254,7 +1286,7 @@ function render() {
   paintAppearance();
   renderCards();
   renderEdges();
-  CanvasViews.renderFrames(layoutDraft?.result?.positions, visibility.hidden);
+  CanvasViews.renderFrames(layoutDraft?.result?.positions, visibility.hidden, null, !!layoutDraft);
   paintLayoutGuides();
   renderSelection();
   CanvasInspector.refresh();
@@ -1317,9 +1349,11 @@ function paintMap() {
   const visibleWidth = viewportSizeNow.width / camera.scale;
   const visibleHeight = viewportSizeNow.height / camera.scale;
   const shown = [...nodes.values()];
-  const frameBoxes = current.settings.frames
-    .map(frame => ({ frame, box: CanvasViews.frameRect(frame, positions, visibility.hidden) }))
-    .filter(item => item.box);
+  const frameBoxes = CanvasViews.orderedFrames(
+    current.settings.frames
+      .map(frame => ({ frame, box: CanvasViews.frameRect(frame, positions, visibility.hidden) }))
+      .filter(item => item.box),
+  );
   const bounds = boundsOf([
     ...shown,
     ...frameBoxes.map(({ box }) => box),
@@ -1343,9 +1377,9 @@ function paintMap() {
     if (ctx.roundRect) ctx.roundRect(x(box.x), y(box.y), fw, fh, 3);
     else ctx.rect(x(box.x), y(box.y), fw, fh);
     ctx.fillStyle = frame.color || '#6d9780';
-    ctx.globalAlpha = 0.14;
+    ctx.globalAlpha = 0.09;
     ctx.fill();
-    ctx.globalAlpha = 0.45;
+    ctx.globalAlpha = 0.36;
     ctx.lineWidth = 1;
     ctx.strokeStyle = frame.color || '#6d9780';
     ctx.stroke();

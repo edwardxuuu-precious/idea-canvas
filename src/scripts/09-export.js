@@ -144,20 +144,21 @@ const CanvasExport = (() => {
         } else {
           line += token;
         }
-        while (line.length > 1 && !fits(line)) {
-          let cut = line.length - 1;
-          while (cut > 1 && !fits(line.slice(0, cut))) cut--;
-          lines.push(line.slice(0, cut));
-          line = line.slice(cut);
+        while ([...line].length > 1 && !fits(line)) {
+          const chars = [...line];
+          let cut = chars.length - 1;
+          while (cut > 1 && !fits(chars.slice(0, cut).join(''))) cut--;
+          lines.push(chars.slice(0, cut).join(''));
+          line = chars.slice(cut).join('');
         }
       }
       lines.push(line.trimEnd());
     }
     if (lines.length <= maxLines) return lines;
     const kept = lines.slice(0, maxLines);
-    let last = kept.at(-1);
-    while (last && !fits(last + '…')) last = last.slice(0, -1);
-    kept[kept.length - 1] = last + '…';
+    const lastChars = [...kept.at(-1)];
+    while (lastChars.length && !fits(lastChars.join('') + '…')) lastChars.pop();
+    kept[kept.length - 1] = lastChars.join('') + '…';
     return kept;
   }
 
@@ -344,21 +345,30 @@ const CanvasExport = (() => {
     const shapes = [];
     const boxes = [...rects.values()].map(({ x, y, w, h }) => ({ x, y, w, h }));
 
+    const metrics = CanvasViews.frameMetrics;
+    const darkChrome = document.documentElement.dataset.chrome === 'dark';
+    const frameEntries = [];
     for (const frame of current.settings.frames) {
       const members = frame.members.filter(id => rects.has(id));
       if (wanted && !members.length) continue;
-      const memberBox = wanted && boundsOf(members.map(id => rects.get(id)));
-      const box = memberBox
-        ? { x: memberBox.left - 18, y: memberBox.top - 45, w: memberBox.w + 36, h: memberBox.h + 64 }
+      const box = wanted
+        ? CanvasViews.paddedBounds(members.map(id => rects.get(id)))
         : CanvasViews.frameRect(frame, null, visibility.hidden);
-      if (!box) continue;
-      const font = { css: `620 12.5px ${family}`, size: 12.5, weight: '620', family, lineHeight: 26, color: ink };
+      if (box) frameEntries.push({ frame, box });
+    }
+    for (const { frame, box } of CanvasViews.orderedFrames(frameEntries)) {
+      const labelInk = CanvasViews.frameLabelInk(frame.color);
+      const font = { css: `600 11.5px ${family}`, size: 11.5, weight: '600', family, lineHeight: metrics.labelHeight, color: labelInk };
       measure.font = font.css;
-      const labelWidth = Math.min(box.w - 20, measure.measureText(frame.name).width + 22);
-      shapes.push({ type: 'rect', ...box, r: 18, fill: frame.color, fillOpacity: .09, stroke: frame.color, strokeWidth: 1.5 });
-      shapes.push({ type: 'rect', x: box.x + 10, y: box.y + 8, w: labelWidth, h: 26, r: 8, fill: paper, stroke: frame.color, strokeWidth: 1 });
-      shapes.push({ type: 'text', x: box.x + 21, y: box.y + 8, lines: wrap(frame.name, font, labelWidth - 22, 1), font, lineHeight: 26 });
-      boxes.push(box);
+      const labelWidth = Math.max(40, Math.min(box.w, measure.measureText(frame.name).width + 18));
+      const labelBox = { x: box.x, y: box.y - metrics.labelGap - metrics.labelHeight, w: labelWidth, h: metrics.labelHeight };
+      shapes.push({
+        type: 'rect', ...box, r: metrics.radius, fill: darkChrome ? '#151921' : '#f0f1f4',
+        stroke: darkChrome ? '#ffffff' : '#0f172a', strokeOpacity: .09, strokeWidth: 1,
+      });
+      shapes.push({ type: 'rect', ...labelBox, r: metrics.labelRadius, fill: frame.color });
+      shapes.push({ type: 'text', x: labelBox.x + 9, y: labelBox.y, lines: wrap(frame.name, font, labelWidth - 18, 1), font, lineHeight: metrics.labelHeight });
+      boxes.push(box, labelBox);
     }
 
     const layout = displayedLayout();
@@ -491,7 +501,8 @@ const CanvasExport = (() => {
           defs.push(`<linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${escapeXml(shape.fill)}"/><stop offset="1" stop-color="${escapeXml(shape.fill2)}"/></linearGradient>`);
           fill = `url(#${id})`;
         }
-        const stroke = shape.strokeWidth && !isTransparent(shape.stroke) ? ` stroke="${escapeXml(shape.stroke)}" stroke-width="${shape.strokeWidth}"` : '';
+        const strokeOpacity = shape.strokeOpacity != null ? ` stroke-opacity="${shape.strokeOpacity}"` : '';
+        const stroke = shape.strokeWidth && !isTransparent(shape.stroke) ? ` stroke="${escapeXml(shape.stroke)}" stroke-width="${shape.strokeWidth}"${strokeOpacity}` : '';
         if (fill === 'none' && !stroke) continue;
         const fillOpacity = shape.fillOpacity != null ? ` fill-opacity="${shape.fillOpacity}"` : '';
         const opacity = shape.opacity != null ? ` opacity="${shape.opacity}"` : '';
@@ -588,7 +599,7 @@ const CanvasExport = (() => {
           ctx.shadowColor = 'transparent';
         }
         if (shape.strokeWidth && !isTransparent(shape.stroke)) {
-          ctx.globalAlpha = baseAlpha;
+          ctx.globalAlpha = baseAlpha * (shape.strokeOpacity != null ? shape.strokeOpacity : 1);
           ctx.lineWidth = shape.strokeWidth;
           ctx.strokeStyle = shape.stroke;
           ctx.stroke();

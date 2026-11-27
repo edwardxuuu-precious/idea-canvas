@@ -6,6 +6,30 @@
 
 ---
 
+## [2.2.3] (Build 21) - 2026-11-27
+
+将「分区」重构为不透明中性底色的 Figma Section 视觉（浅色 `#f0f1f4`、深色 `#151921` 配外置实色标题胶囊与折叠徽章自动留白），将默认浅色/深色主题与 MCP 新建画布切换为无点阵纯灰白/深灰黑，并通过三轮对抗代码与无头 Chrome E2E 审查清零 23 项分区交互、主题切换、导出、MCP 入口与三端契约缺陷。
+
+### 更新与修复清单（更新了什么 / 为什么更新 / 具体做了什么）
+
+1. **Figma Section 分区视觉、折叠留白与无点阵中性默认主题（[src/styles/01-tokens.css](src/styles/01-tokens.css)、[src/styles/05-panels.css](src/styles/05-panels.css)、[src/styles/06-editing-and-menus.css](src/styles/06-editing-and-menus.css)、[src/scripts/02-data.js](src/scripts/02-data.js)、[src/scripts/05-inspector.js](src/scripts/05-inspector.js)、[src/scripts/06-views.js](src/scripts/06-views.js)、[src/scripts/07-render.js](src/scripts/07-render.js)、[src/scripts/09-export.js](src/scripts/09-export.js)、[mcp/idea-canvas-mcp.mjs](mcp/idea-canvas-mcp.mjs)）**
+   - **为什么**：旧版分区使用 1.5px 满饱和实线与 9% 半透明染色底纹，易与树形连线混淆且会透出底层点阵，内嵌白底标签挤压顶部卡片，右侧 `+N` 折叠胶囊穿出边框。
+   - **做了什么**：将分区主体改为不透明中性底色（`--frame-bg` 浅色 `#f0f1f4`、深色 `#151921`）配 1px 极细中性边（`--frame-border` 9% 透明度），实色圆角标题胶囊外置至框体左上角上方并在 75% 缩放以下平滑补偿字号，按 WCAG 相对亮度自动切换深浅文字色；在 `CanvasViews` 集中定义 `frameMetrics`、`frameLabelInk`、`paddedBounds`（按折叠方向额外预留 34px）与 `orderedFrames`（按面积降序排层），同步用于实景渲染、小地图与 SVG/PNG 导出（新增 `stroke-opacity` 并计入外置胶囊画幅）；默认浅色/深色外观、内置主题及 MCP 新建画布默认切换为无点阵 `#f8f9fb` / `#101216`。
+2. **分区层叠隔离、布局重排边界、缩放拖拽与交互状态闭环（[src/styles/05-panels.css](src/styles/05-panels.css)、[src/scripts/03-workspace-sync.js](src/scripts/03-workspace-sync.js)、[src/scripts/04-layout.js](src/scripts/04-layout.js)、[src/scripts/06-views.js](src/scripts/06-views.js)、[src/scripts/07-render.js](src/scripts/07-render.js)、[src/scripts/11-input-and-startup.js](src/scripts/11-input-and-startup.js)）**
+   - **为什么**：三轮对抗审查共定位并复现多项分区边界缺陷，包括 `#frames` 缺少独立层叠上下文导致多分区 `z-index` 遮挡卡片与连线、外置标题被 `#selection-tools` 吞掉双击或拉偏远离选中卡片、拖拽无关卡片导致手动分区闪烁收缩、布局/对齐/折叠展开/预览动画遗留旧 `frame.box` 拉伸、分区缩放回弹或向内拖小反而放大、选中/拖拽分区误操作隐藏折叠子卡或销毁仅含隐藏子卡的无框分区、切换视图/大纲页签未同步 `.is-selected` 以及双击缩放角标误建空白卡片。
+   - **做了什么**：为 `#frames` 增加 `isolation: isolate; z-index: 0`；在 `positionSelectionBar` 中对卡片与连线选区统一避让碰撞的分区标签胶囊；`renderFrames` 增加显式 `previewLayout` 开关并由 `animatePositions` 与 `ResizeObserver` 透传；新增 `resolveFrameResize`、`visibleFrameMembers`、`resetFrameBoxesForMoved` 与 `syncFrameSelection`，统一缩放预览与落盘、过滤隐藏成员、`alignmentSnap` 跳过隐藏节点、`applyBranchPositions`/`applyLayout`/`alignSelection`/`relayoutAround` 重算过期 `frame.box`、`syncMembershipAfterDrag` 保护隐藏无框分区并同步移除随父节点拖出的折叠子孙，且 `dblclick` 忽略 `[data-frame-resize]`。
+3. **深浅切换保真、SVG 表情码点安全、三端字段上限对齐与 MCP 模块导入保护（[src/scripts/02-data.js](src/scripts/02-data.js)、[src/scripts/08-editing-and-search.js](src/scripts/08-editing-and-search.js)、[src/scripts/09-export.js](src/scripts/09-export.js)、[src/scripts/11-input-and-startup.js](src/scripts/11-input-and-startup.js)、[mcp/idea-canvas-mcp.mjs](mcp/idea-canvas-mcp.mjs)）**
+   - **为什么**：`toggle-dark` 整块覆盖 `appearance` 会清空用户自定义的网格、主题色与卡片/连线样式；`CanvasExport` 的 `wrap()` 按 UTF-16 码元切片会将代理对 Emoji 劈断成孤立代理字符；分区名输入上限 80 字符在重载时被截断为 64 字符，来源标题在 JS 被 160 字符截断而 Swift/MCP 允许 600 UTF-8 字节；从标准输入（如 `bun -` / `node -`）导入 `mcp/idea-canvas-mcp.mjs` 时，`fs.realpathSync(process.argv[1])` 会因 `"-"` 抛出 `ENOENT`。
+   - **做了什么**：`toggle-dark` 保留非极性自定义项并仅翻转明暗极性颜色；`wrap()` 改按 Unicode 码点数组切分；`CanvasData.parse` 将分区名上限提升至 80 字符并将来源标题统一为 600 UTF-8 字节限制；为 `mcp/idea-canvas-mcp.mjs` 的 `isMain` 入口判断增加异常兜底。
+
+- **验证与回归测试**
+  - `bun test` 扩至 **32 条用例、21,596 次断言**，全部通过；无头 Chrome 完成 32 项全流程 E2E、F1–F6 像素级回归与 R3-1–R3-5 边界复测，零报错、零残留缺陷。
+- **版本标记与备份**
+  - Git 提交及标签：`v2.2.3`
+  - 备份归档目录：`dist/releases/v2.2.3-b21/`
+
+---
+
 ## [2.2.2] (Build 20) - 2026-11-27
 
 补齐跨功能组合盲区审计与多轮无头 Chromium 对抗复测发现的全部 13 处边界缺陷（含跨画布历史一致性、待办富文本切换、新建空白卡片焦点状态、正文滚轮滚动与全视口响应式顶栏/抽屉防挤压），并通过 19 档视口全层级扫描确认零残留 Bug。

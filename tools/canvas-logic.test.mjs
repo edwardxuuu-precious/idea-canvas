@@ -58,7 +58,8 @@ test('CanvasData.parse migrates legacy default appearance and preserves valid su
     themes: [],
   };
   const parsed = CanvasData.parse(JSON.stringify(legacy));
-  expect(parsed.boards[0].settings.appearance.background).toBe('#f5f6f8');
+  expect(parsed.boards[0].settings.appearance.background).toBe('#f8f9fb');
+  expect(parsed.boards[0].settings.appearance.grid).toBe('none');
   expect(parsed.boards[0].settings.appearance.accent).toBe('#0f766e');
   expect(parsed.boards[0].nodes[0].subBoardId).toBe('b2');
   expect(parsed.boards[1].settings.parentId).toBe('b1');
@@ -332,7 +333,7 @@ test('CanvasExport includes matrix, timeline, and fishbone guides in full-board 
     measureText: (t) => ({ width: [...String(t)].length * 10 }),
   };
   const fakeDoc = {
-    documentElement: {},
+    documentElement: { dataset: { chrome: 'light' } },
     createElement: () => ({ getContext: () => fakeCtx }),
   };
   const fakeViewport = {
@@ -383,7 +384,14 @@ test('CanvasExport includes matrix, timeline, and fishbone guides in full-board 
     { hidden: new Set(), dimmed: new Set() },
     (n) => ({ x: n.x, y: n.y, w: n.w, h: n.h }),
     (rects) => ({ left: Math.min(...rects.map((r) => r.x)), top: Math.min(...rects.map((r) => r.y)), right: Math.max(...rects.map((r) => r.x + r.w)), bottom: Math.max(...rects.map((r) => r.y + r.h)), w: 100, h: 100 }),
-    { frameRect: () => null, isFocused: () => focused },
+    {
+      frameMetrics: { padX: 20, padTop: 16, padBottom: 18, minW: 120, minH: 90, radius: 14, labelHeight: 22, labelGap: 5, labelRadius: 5 },
+      frameLabelInk: () => '#ffffff',
+      paddedBounds: () => null,
+      orderedFrames: (entries) => entries,
+      frameRect: () => null,
+      isFocused: () => focused,
+    },
     CanvasLayout,
     (tracks, value) => tracks.find((t) => value >= t.start && value < t.end),
     CanvasLayout.tree(nodes, edges),
@@ -799,4 +807,441 @@ test('history helpers scrub deleted board references and sanitize dangling/dupli
   expect(boardA.settings.parentId).toBeNull();
   expect(boardA.nodes.find((n) => n.id === 'dup').subBoardId).toBeUndefined();
   expect(boardA.nodes.find((n) => n.id === 'self').subBoardId).toBeUndefined();
+});
+
+test('CanvasViews Figma section metrics, contrast, folded clearance, and CanvasExport frame output match spec', async () => {
+  const viewsSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/06-views.js', import.meta.url)), 'utf8');
+  const exportSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/09-export.js', import.meta.url)), 'utf8');
+  const viewsStart = viewsSrc.indexOf('const CanvasViews = (() => {');
+  const exportStart = exportSrc.indexOf('const CanvasExport = (() => {');
+
+  const nodes = [
+    { id: 'r', x: 100, y: 120, w: 200, h: 100, tone: 'topic', title: '根节点', body: '' },
+    { id: 'c1', x: 380, y: 120, w: 180, h: 80, tone: 'idea', title: '子节点', body: '' },
+    { id: 'solo', x: 100, y: 320, w: 180, h: 80, tone: 'action', title: '亮点分区', body: '' },
+  ];
+  const edges = [{ id: 'e1', from: 'r', to: 'c1', kind: 'branch', label: '' }];
+  const tree = CanvasLayout.tree(nodes, edges);
+  const currentBoard = {
+    id: 'b1',
+    name: '分区测试',
+    nodes,
+    edges,
+    settings: {
+      ...CanvasData.newSettings(),
+      folded: [],
+      frames: [
+        { id: 'f1', name: '核心分支', color: '#2b7a52', members: ['r'], box: null },
+        { id: 'f2', name: '高亮分组', color: '#fde047', members: ['solo'], box: null },
+      ],
+    },
+  };
+  const rectStrokeCalls = [];
+  const fakeCtx = {
+    font: '',
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    globalAlpha: 1,
+    measureText: (t) => ({ width: [...String(t)].length * 8 }),
+    save() {},
+    restore() {},
+    scale() {},
+    translate() {},
+    fillRect() {},
+    beginPath() {},
+    moveTo() {},
+    arcTo() {},
+    closePath() {},
+    fill() {},
+    stroke(pathArg) {
+      if (!pathArg) rectStrokeCalls.push({ strokeStyle: this.strokeStyle, globalAlpha: this.globalAlpha });
+    },
+    setLineDash() {},
+    fillText() {},
+  };
+  const fakeDoc = {
+    documentElement: { dataset: { chrome: 'light' } },
+    createElement: (tag) => ({
+      width: 0,
+      height: 0,
+      getContext: () => fakeCtx,
+      toDataURL: () => (tag === 'canvas' ? 'data:image/png;base64,QQ==' : ''),
+    }),
+  };
+  const fakeViewport = {
+    classList: { contains: () => false, remove() {}, toggle() {} },
+  };
+  const makeCardView = (n) => ({
+    element: {
+      hidden: false,
+      dataset: { profile: 'title', tone: n.tone },
+      offsetWidth: n.w,
+      offsetHeight: n.h,
+      hasAttribute: () => false,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: n.w, height: n.h }),
+      querySelector: () => null,
+    },
+    status: { hidden: true },
+    title: { hidden: false, textContent: n.title, offsetLeft: 12, offsetTop: 12, offsetWidth: 140, offsetHeight: 24, offsetParent: null },
+    body: { hidden: true, childNodes: [], querySelector: () => null, querySelectorAll: () => [] },
+    doneToggle: { hidden: true, textContent: '', offsetLeft: 12, offsetTop: 48, offsetWidth: 100, offsetHeight: 18, offsetParent: null },
+    meta: { hidden: true, children: [] },
+    cover: { hidden: true, querySelector: () => null },
+  });
+  const cardIndex = new Map(nodes.map((n) => [n.id, makeCardView(n)]));
+  for (const v of cardIndex.values()) {
+    v.title.offsetParent = v.element;
+    v.doneToggle.offsetParent = v.element;
+  }
+  const nodeBy = (id) => nodes.find((n) => n.id === id) || null;
+  const cardRect = (n) => ({ x: n.x, y: n.y, w: n.w, h: n.h, id: n.id });
+  const boundsOf = (rects) => rects.length ? {
+    left: Math.min(...rects.map((r) => r.x)),
+    top: Math.min(...rects.map((r) => r.y)),
+    right: Math.max(...rects.map((r) => r.x + r.w)),
+    bottom: Math.max(...rects.map((r) => r.y + r.h)),
+    w: Math.max(...rects.map((r) => r.x + r.w)) - Math.min(...rects.map((r) => r.x)),
+    h: Math.max(...rects.map((r) => r.y + r.h)) - Math.min(...rects.map((r) => r.y)),
+  } : null;
+
+  const { CanvasViews } = new Function(
+    'board', 'hierarchy', 'cardRect', 'cardIndex', 'nodeBy', 'boundsOf', 'CanvasLayout', 'CanvasData',
+    `${viewsSrc.slice(viewsStart)}\nreturn { CanvasViews };`,
+  )(() => currentBoard, tree, cardRect, cardIndex, nodeBy, boundsOf, CanvasLayout, CanvasData);
+
+  const { CanvasExport } = new Function(
+    'document', 'getComputedStyle', 'viewport', 'board', 'displayedLayout', 'visibility', 'cardRect',
+    'boundsOf', 'CanvasViews', 'CanvasLayout', 'matrixTrackAt', 'hierarchy', 'edgeStyle', 'branchEdgeCurve',
+    'lineDashes', 'cardIndex', 'titleOf', 'clamp', 'Path2D',
+    `${exportSrc.slice(exportStart)}\nreturn { CanvasExport };`,
+  )(
+    fakeDoc,
+    () => ({
+      fontFamily: 'sans-serif', fontStyle: 'normal', fontWeight: '600', fontSize: '14px', lineHeight: '20px',
+      color: '#0f172a', backgroundColor: '#ffffff', backgroundImage: 'none', borderTopColor: '#e2e8f0',
+      borderTopLeftRadius: '12px', borderTopWidth: '1px', paddingBottom: '12px', paddingLeft: '7px', display: 'inline-flex', opacity: '1',
+      getPropertyValue: (k) => ({ '--ink': '#0f172a', '--ink-soft': '#475569', '--paper': '#ffffff', '--line': '#e2e8f0' }[k] || ''),
+    }),
+    fakeViewport,
+    () => currentBoard,
+    () => ({ options: currentBoard.settings.layout, guides: [] }),
+    { hidden: new Set(), dimmed: new Set() },
+    cardRect,
+    boundsOf,
+    CanvasViews,
+    CanvasLayout,
+    () => null,
+    tree,
+    () => ({ color: '#64748b', width: 1.5, shape: 'curve', dash: 'solid', arrow: 'none' }),
+    branchEdgeCurve,
+    { dashed: '7 5', dotted: '1 5' },
+    cardIndex,
+    (n) => n.title,
+    (value, low, high) => Math.max(low, Math.min(high, value)),
+    function FakePath2D(d) { this.d = d; },
+  );
+
+  expect(CanvasViews.frameLabelInk('#2b7a52')).toBe('#ffffff');
+  expect(CanvasViews.frameLabelInk('#fde047')).toBe('#0f172a');
+  expect(CanvasViews.frameLabelInk('#fff')).toBe('#ffffff');
+  expect(CanvasViews.frameLabelInk('not-hex')).toBe('#ffffff');
+
+  expect(CanvasViews.paddedBounds([])).toBeNull();
+  const baseBox = CanvasViews.paddedBounds([nodes[0]]);
+  expect(baseBox).toEqual({ x: 80, y: 104, w: 240, h: 134 });
+
+  currentBoard.settings.folded = ['r', 'solo'];
+  cardIndex.get('r').element.dataset.foldSide = 'right';
+  expect(CanvasViews.paddedBounds([nodes[0]])).toEqual({ x: 80, y: 104, w: 274, h: 134 });
+  cardIndex.get('r').element.dataset.foldSide = 'left';
+  expect(CanvasViews.paddedBounds([nodes[0]])).toEqual({ x: 46, y: 104, w: 274, h: 134 });
+  cardIndex.get('r').element.dataset.foldSide = 'down';
+  expect(CanvasViews.paddedBounds([nodes[0]])).toEqual({ x: 80, y: 104, w: 240, h: 168 });
+  cardIndex.get('r').element.dataset.foldSide = 'up';
+  expect(CanvasViews.paddedBounds([nodes[0]])).toEqual({ x: 80, y: 70, w: 240, h: 168 });
+  cardIndex.get('r').element.dataset.foldSide = 'right';
+
+  expect(CanvasViews.paddedBounds([nodes[2]])).toEqual({ x: 80, y: 304, w: 220, h: 114 });
+  currentBoard.settings.folded = [];
+
+  const scene = CanvasExport.scene(null);
+  const f1Container = scene.shapes.find((s) => s.type === 'rect' && s.fill === '#f0f1f4' && s.strokeWidth === 1);
+  expect(f1Container).toMatchObject({ x: 80, y: 104, w: 240, h: 134, r: 14, fill: '#f0f1f4', stroke: '#0f172a', strokeOpacity: 0.09, strokeWidth: 1 });
+
+  const f1Pill = scene.shapes.find((s) => s.type === 'rect' && s.fill === '#2b7a52' && s.strokeWidth === undefined);
+  expect(f1Pill.x).toBe(f1Container.x);
+  expect(f1Pill.y).toBe(f1Container.y - 5 - 22);
+  expect(f1Pill.h).toBe(22);
+  expect(f1Pill.r).toBe(5);
+
+  const f1Text = scene.shapes.find((s) => s.type === 'text' && s.lines[0] === '核心分支');
+  expect(f1Text.font.color).toBe('#ffffff');
+  const f2Text = scene.shapes.find((s) => s.type === 'text' && s.lines[0] === '高亮分组');
+  expect(f2Text.font.color).toBe('#0f172a');
+
+  expect(scene.y).toBe(f1Pill.y - 48);
+
+  const svg = CanvasExport.toSVG(scene);
+  expect(svg).toContain('fill="#f0f1f4"');
+  expect(svg).toContain('stroke-opacity="0.09"');
+
+  await CanvasExport.toPNG(scene);
+  expect(rectStrokeCalls).toContainEqual({ strokeStyle: '#0f172a', globalAlpha: 0.09 });
+
+  fakeDoc.documentElement.dataset.chrome = 'dark';
+  currentBoard.settings.folded = ['r'];
+  const darkSubset = CanvasExport.scene(['r']);
+  const darkContainer = darkSubset.shapes.find((s) => s.type === 'rect' && s.fill === '#151921' && s.strokeWidth === 1);
+  expect(darkContainer.w).toBe(274);
+  expect(darkContainer.fill).toBe('#151921');
+  expect(darkContainer.stroke).toBe('#ffffff');
+  expect(darkContainer.strokeOpacity).toBe(0.09);
+  expect(CanvasExport.toSVG(darkSubset)).toContain('fill="#151921"');
+  expect(CanvasExport.toSVG(darkSubset)).toContain('stroke-opacity="0.09"');
+});
+
+test('CanvasData.parse preserves 80-char frame names and 600-byte source labels', () => {
+  const ws80 = {
+    version: 3, activeId: 'b1',
+    boards: [{
+      id: 'b1', name: '契约测试', view: null,
+      nodes: [{
+        id: 'n1', x: 0, y: 0, w: 240, h: 120, tone: 'topic', title: 'T', body: '',
+        sources: [{ label: 'S'.repeat(200), url: 'https://example.com' }],
+      }],
+      edges: [],
+      settings: {
+        ...CanvasData.newSettings(),
+        frames: [{ id: 'f80', name: '区'.repeat(80), color: '#2b7a52', members: ['n1'] }],
+      },
+    }],
+    themes: [],
+  };
+  const parsed80 = CanvasData.parse(JSON.stringify(ws80));
+  expect(parsed80.boards[0].settings.frames[0].name.length).toBe(80);
+  expect(parsed80.boards[0].nodes[0].sources[0].label.length).toBe(200);
+});
+
+test('CanvasViews frame stacking, selection, resize, folded membership, and tab sync hold invariants', () => {
+  const viewsSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/06-views.js', import.meta.url)), 'utf8');
+  const exportSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/09-export.js', import.meta.url)), 'utf8');
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const nodes = [
+    { id: 'p', x: 100, y: 100, w: 200, h: 100, tone: 'topic', title: 'P', body: '' },
+    { id: 'c', x: 400, y: 100, w: 200, h: 100, tone: 'idea', title: 'C', body: '' },
+    { id: 'out', x: 100, y: 400, w: 200, h: 100, tone: 'idea', title: 'Out', body: '' },
+  ];
+  const edges = [{ id: 'e1', from: 'p', to: 'c', kind: 'branch', label: '' }];
+  const currentBoard = { id: 'b1', name: 'T', view: null, nodes, edges, settings: CanvasData.newSettings() };
+  let hierarchy = CanvasLayout.tree(nodes, edges);
+  let visibility = { hidden: new Set(), dimmed: new Set() };
+  let selectedIds = [];
+  const makeEl = () => {
+    const ch = [];
+    const props = new Map();
+    const classes = new Set();
+    return {
+      hidden: false, dataset: {}, style: { setProperty: (k, v) => props.set(k, v), getPropertyValue: (k) => props.get(k) || '', zIndex: '' },
+      children: ch, childNodes: ch,
+      classList: {
+        toggle: (k, f) => (f === undefined ? (classes.has(k) ? classes.delete(k) : classes.add(k)) : (f ? classes.add(k) : classes.delete(k))),
+        add: (k) => classes.add(k), remove: (k) => classes.delete(k), contains: (k) => classes.has(k),
+      },
+      setAttribute() {}, append(...a) { ch.push(...a); }, replaceChildren(...a) { ch.length = 0; ch.push(...a); }, remove() {},
+      querySelector: () => ({ hidden: false, disabled: false, setAttribute() {} }), querySelectorAll: () => [], addEventListener() {},
+    };
+  };
+  const selMap = {
+    '#frames': makeEl(), '#views-panel': Object.assign(makeEl(), { hidden: true }),
+    '#view-frame-select': Object.assign(makeEl(), { options: [] }), '#view-frame-edit': makeEl(),
+    '#view-frame-name': makeEl(), '#view-frame-color': makeEl(), '#view-frame-summary': makeEl(),
+    '#view-outline-list': makeEl(), '#view-focus-strip': makeEl(), '#view-filter-strip': makeEl(),
+    '#view-status': Object.assign(makeEl(), { options: [] }), '#view-tag': Object.assign(makeEl(), { options: [] }),
+    '#view-filter-mode': makeEl(), '#view-filter-summary': makeEl(), '#view-focus-name': makeEl(), '#view-filter-strip-text': makeEl(),
+  };
+  const cardIndex = new Map(nodes.map((n) => [n.id, {
+    element: { hidden: false, dataset: { foldSide: 'right', profile: 'title', tone: n.tone }, offsetWidth: n.w, offsetHeight: n.h, hasAttribute: () => false, getBoundingClientRect: () => ({ left: 0, top: 0, width: n.w, height: n.h }), querySelector: () => null },
+    status: { hidden: true }, title: { hidden: false, textContent: n.title, offsetLeft: 12, offsetTop: 12, offsetWidth: 160, offsetHeight: 24, offsetParent: null },
+    body: { hidden: true, childNodes: [], querySelector: () => null, querySelectorAll: () => [] },
+    doneToggle: { hidden: true, textContent: '', offsetLeft: 12, offsetTop: 48, offsetWidth: 120, offsetHeight: 18, offsetParent: null },
+    meta: { hidden: true, children: [] }, cover: { hidden: true, querySelector: () => null },
+  }]));
+  const cardRect = (n) => ({ x: n.x, y: n.y, w: n.w, h: n.h, id: n.id });
+  const nodeBy = (id) => nodes.find((n) => n.id === id) || null;
+  const boundsOf = (list) => {
+    const rects = list.map(cardRect);
+    if (!rects.length) return null;
+    const left = Math.min(...rects.map((r) => r.x)), top = Math.min(...rects.map((r) => r.y));
+    const right = Math.max(...rects.map((r) => r.x + r.w)), bottom = Math.max(...rects.map((r) => r.y + r.h));
+    return { left, top, right, bottom, w: right - left, h: bottom - top };
+  };
+  const fakeDoc = { documentElement: { dataset: { chrome: 'light' } }, activeElement: null, createElement: makeEl, querySelector: (s) => selMap[s] || null, querySelectorAll: () => [] };
+  const ctx = {
+    document: fakeDoc, $: (s) => selMap[s] || null, controls: { 'view-options': makeEl(), outline: makeEl() },
+    board: () => currentBoard, get hierarchy() { return hierarchy; }, get visibility() { return visibility; },
+    cardRect, cardIndex, nodeBy, noteIds: () => selectedIds, setSelected: (ids) => { selectedIds = [...ids]; },
+    boundsOf, coordinate: (v) => v, camera: { x: 0, y: 0, scale: 1 },
+    applyChange: (fn) => { fn(); visibility = CanvasViews.visibility(hierarchy); CanvasViews.renderFrames(null, visibility.hidden); },
+    render: () => { visibility = CanvasViews.visibility(hierarchy); CanvasViews.renderFrames(null, visibility.hidden); },
+    CanvasLayout, CanvasData, CanvasInspector: { close() {} }, Option: function (t, v) { return { text: t, value: v }; },
+    icon: () => '', toast() {}, focusCanvas() {}, animateCamera() {}, fitNodes() {},
+    capturePositions: () => new Map(), animatePositions() {}, layoutAnchor: () => null, titleOf: (n) => n.title,
+    viewport: { classList: { remove() {}, contains: () => false, toggle() {} } }, scheduleMap() {},
+  };
+  const CanvasViews = new Function('ctx', `with(ctx){\n${viewsSrc}\nreturn CanvasViews;\n}`)(ctx);
+
+  selectedIds = ['p', 'c'];
+  const fInner = CanvasViews.addFrame();
+  expect(fInner.box).toBeUndefined();
+
+  selectedIds = ['p', 'c', 'out'];
+  const fOuter = CanvasViews.addFrame();
+  fOuter.box = { x: 20, y: 20, w: 900, h: 600 };
+  ctx.render();
+  const zById = Object.fromEntries(selMap['#frames'].children.map((el) => [el.dataset.frame, Number(el.style.zIndex)]));
+  expect(zById[fOuter.id]).toBeLessThan(zById[fInner.id]);
+
+  const measureCtx = { font: '', measureText: (s) => ({ width: [...String(s)].length * 8 }) };
+  const expDoc = { documentElement: { dataset: { chrome: 'light' } }, createElement: () => ({ getContext: () => measureCtx }) };
+  const { CanvasExport } = new Function(
+    'document', 'getComputedStyle', 'viewport', 'board', 'displayedLayout', 'visibility', 'cardRect',
+    'boundsOf', 'CanvasViews', 'CanvasLayout', 'matrixTrackAt', 'hierarchy', 'edgeStyle', 'branchEdgeCurve',
+    'lineDashes', 'cardIndex', 'titleOf', 'clamp',
+    `${exportSrc.slice(exportSrc.indexOf('const CanvasExport ='))}\nreturn { CanvasExport };`,
+  )(
+    expDoc,
+    () => ({
+      fontFamily: 'sans-serif', fontStyle: 'normal', fontWeight: '600', fontSize: '14px', lineHeight: '20px',
+      color: '#0f172a', backgroundColor: '#ffffff', backgroundImage: 'none', borderTopColor: '#e2e8f0',
+      borderTopLeftRadius: '12px', borderTopWidth: '1px', paddingBottom: '12px', paddingLeft: '7px', display: 'inline-flex', opacity: '1',
+      getPropertyValue: () => '',
+    }),
+    ctx.viewport, () => currentBoard, () => ({ options: currentBoard.settings.layout, guides: [] }),
+    visibility, cardRect, boundsOf, CanvasViews, CanvasLayout, () => null, hierarchy,
+    () => ({ color: '#64748b', width: 1.5, shape: 'curve', dash: 'solid', arrow: 'none' }),
+    branchEdgeCurve, { dashed: '7 5', dotted: '1 5' }, cardIndex, (n) => n.title, clamp,
+  );
+  const frameRectsInExport = CanvasExport.scene(null).shapes.filter((s) => s.type === 'rect' && s.fill === '#f0f1f4');
+  expect(frameRectsInExport[0].w).toBeGreaterThan(frameRectsInExport[1].w);
+
+  const dragUnrelated = new Map([['unrelated', { x: 999, y: 999 }]]);
+  CanvasViews.renderFrames(dragUnrelated, visibility.hidden, null, false);
+  const outerEl = selMap['#frames'].children.find((el) => el.dataset.frame === fOuter.id);
+  expect(outerEl.style.width).toBe('900px');
+  const previewMove = new Map([['p', { x: 100, y: 100 }], ['c', { x: 400, y: 100 }], ['out', { x: 100, y: 400 }]]);
+  CanvasViews.renderFrames(previewMove, visibility.hidden, null, true);
+  expect(parseFloat(outerEl.style.width)).toBeLessThan(900);
+
+  CanvasViews.open('view');
+  expect(outerEl.classList.contains('is-selected')).toBe(false);
+  CanvasViews.open('frames');
+  expect(outerEl.classList.contains('is-selected')).toBe(true);
+  CanvasViews.close();
+  expect(outerEl.classList.contains('is-selected')).toBe(false);
+
+  CanvasViews.resetFrameBoxesForMoved(['out']);
+  expect(fOuter.box).toBeUndefined();
+
+  currentBoard.settings.folded = ['p'];
+  ctx.render();
+  CanvasViews.selectFrame(fInner.id);
+  expect(selectedIds).toEqual(['p']);
+
+  const shrunk = CanvasViews.resolveFrameResize(fInner, { x: 80, y: 84, w: 160, h: 110 });
+  expect(shrunk.members).toContain('p');
+  expect(shrunk.box.w).toBeGreaterThanOrEqual(274);
+
+  const fHiddenOnly = { id: 'f-hidden-only', name: 'HiddenOnly', color: '#2b7a52', members: ['c'] };
+  currentBoard.settings.frames.push(fHiddenOnly);
+  const preDrag = new Map(currentBoard.settings.frames.map((frame) => [frame.id, CanvasViews.frameRect(frame, null, visibility.hidden)]));
+  nodeBy('p').x += 1200;
+  nodeBy('c').x += 1200;
+  CanvasViews.syncMembershipAfterDrag([nodeBy('p')], preDrag);
+  expect(fInner.members).toEqual([]);
+  expect(fHiddenOnly.members).toEqual(['c']);
+});
+
+test('toggle-dark preserves user layout/grid/accent/line customizations and SVG wrap avoids lone surrogates', () => {
+  const exportSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/09-export.js', import.meta.url)), 'utf8');
+  const inputSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/11-input-and-startup.js', import.meta.url)), 'utf8');
+  const renderSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/07-render.js', import.meta.url)), 'utf8');
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+  const { isDarkHex } = new Function('clamp', `${renderSrc.slice(renderSrc.indexOf('function connectionSide('), renderSrc.indexOf('function paintAppearance('))}\nreturn { isDarkHex };`)(clamp);
+  const toggleMatch = inputSrc.slice(inputSrc.indexOf('const action = {'), inputSrc.indexOf('const layoutSafeActions =')).match(/'toggle-dark':\s*(\(\)\s*=>\s*\{[\s\S]*?\n  \}),/);
+  const customBoard = {
+    settings: {
+      appearance: {
+        background: '#f1f5f9', grid: 'lines', gridColor: '#94a3b8', gridSize: 32, accent: '#2563eb',
+        card: { shape: 'pill', size: 16, fill: '#fffdf7' }, branch: { shape: 'elbow', width: 2 }, link: { dash: 'dashed' },
+      },
+    },
+  };
+  const runToggle = new Function('board', 'isDarkHex', 'applyChange', 'CanvasData', 'toast', 'focusCanvas', `return (${toggleMatch[1]});`)(
+    () => customBoard, isDarkHex, (fn) => fn(), CanvasData, () => {}, () => {},
+  );
+  runToggle();
+  expect(customBoard.settings.appearance).toMatchObject({
+    background: '#101216', grid: 'lines', gridSize: 32, accent: '#2563eb',
+    card: { shape: 'pill', size: 16 }, branch: { shape: 'elbow', width: 2, color: '#475569' }, link: { dash: 'dashed', color: '#64748b' },
+  });
+  expect(customBoard.settings.appearance.card.fill).toBeUndefined();
+
+  const utf16LengthMeasure = {
+    font: '',
+    measureText: (s) => ({ width: s.length * 10 }),
+  };
+  const expDoc = { documentElement: { dataset: { chrome: 'light' } }, createElement: () => ({ getContext: () => utf16LengthMeasure }) };
+  const emojiBoard = {
+    id: 'eb', name: 'Emoji', view: null,
+    nodes: [{ id: 'e1', x: 0, y: 0, w: 120, h: 80, tone: 'idea', title: 'AAAA🔥BBBB🔥CCCC', body: '' }],
+    edges: [],
+    settings: { ...CanvasData.newSettings(), frames: [{ id: 'ef', name: '🔥🔥🔥超长测试分组名🔥🔥🔥', color: '#2b7a52', members: ['e1'] }] },
+  };
+  const emojiCardIndex = new Map([['e1', {
+    element: { hidden: false, dataset: { profile: 'title', tone: 'idea' }, offsetWidth: 120, offsetHeight: 80, hasAttribute: () => false, getBoundingClientRect: () => ({ left: 0, top: 0, width: 120, height: 80 }), querySelector: () => null },
+    status: { hidden: true }, title: { hidden: false, textContent: 'AAAA🔥BBBB🔥CCCC', offsetLeft: 10, offsetTop: 10, offsetWidth: 75, offsetHeight: 20, offsetParent: null },
+    body: { hidden: true, childNodes: [], querySelector: () => null, querySelectorAll: () => [] },
+    doneToggle: { hidden: true }, meta: { hidden: true, children: [] }, cover: { hidden: true, querySelector: () => null },
+  }]]);
+  emojiCardIndex.get('e1').title.offsetParent = emojiCardIndex.get('e1').element;
+  const cardRect = (n) => ({ x: n.x, y: n.y, w: n.w, h: n.h, id: n.id });
+  const boundsOf = (list) => {
+    const rects = list.map(cardRect);
+    if (!rects.length) return null;
+    const left = Math.min(...rects.map((r) => r.x)), top = Math.min(...rects.map((r) => r.y));
+    const right = Math.max(...rects.map((r) => r.x + r.w)), bottom = Math.max(...rects.map((r) => r.y + r.h));
+    return { left, top, right, bottom, w: right - left, h: bottom - top };
+  };
+  const { CanvasExport } = new Function(
+    'document', 'getComputedStyle', 'viewport', 'board', 'displayedLayout', 'visibility', 'cardRect',
+    'boundsOf', 'CanvasViews', 'CanvasLayout', 'matrixTrackAt', 'hierarchy', 'edgeStyle', 'branchEdgeCurve',
+    'lineDashes', 'cardIndex', 'titleOf', 'clamp',
+    `${exportSrc.slice(exportSrc.indexOf('const CanvasExport ='))}\nreturn { CanvasExport };`,
+  )(
+    expDoc,
+    () => ({
+      fontFamily: 'sans-serif', fontStyle: 'normal', fontWeight: '600', fontSize: '14px', lineHeight: '20px',
+      color: '#0f172a', backgroundColor: '#ffffff', backgroundImage: 'none', borderTopColor: '#e2e8f0',
+      borderTopLeftRadius: '12px', borderTopWidth: '1px', paddingBottom: '12px', paddingLeft: '7px', display: 'inline-flex', opacity: '1',
+      getPropertyValue: () => '',
+    }),
+    { classList: { remove() {}, contains: () => false, toggle() {} } }, () => emojiBoard, () => ({ options: emojiBoard.settings.layout, guides: [] }),
+    { hidden: new Set(), dimmed: new Set() }, cardRect, boundsOf,
+    {
+      frameMetrics: { padX: 20, padTop: 16, padBottom: 18, minW: 120, minH: 90, radius: 14, labelHeight: 22, labelGap: 5, labelRadius: 5 },
+      frameLabelInk: () => '#ffffff',
+      paddedBounds: () => ({ x: -20, y: -16, w: 160, h: 114 }),
+      orderedFrames: (entries) => entries,
+      frameRect: () => ({ x: -20, y: -16, w: 160, h: 114 }),
+      isFocused: () => false,
+    },
+    CanvasLayout, () => null, CanvasLayout.tree(emojiBoard.nodes, []),
+    () => ({ color: '#64748b', width: 1.5, shape: 'curve', dash: 'solid', arrow: 'none' }),
+    branchEdgeCurve, { dashed: '7 5', dotted: '1 5' }, emojiCardIndex, (n) => n.title, clamp,
+  );
+  const emojiSvg = CanvasExport.toSVG(CanvasExport.scene(null));
+  const loneSurrogates = emojiSvg.match(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g);
+  expect(loneSurrogates).toBeNull();
 });

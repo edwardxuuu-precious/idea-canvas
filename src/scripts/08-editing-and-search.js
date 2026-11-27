@@ -152,7 +152,7 @@ function readNoteSourcesFromForm() {
   const items = [];
   for (const row of noteSourcesRows.children) {
     const [labelInput, urlInput] = row.querySelectorAll('input');
-    const label = utf8Slice([...labelInput.value.trim()].slice(0, 160).join(''), 600);
+    const label = utf8Slice(labelInput.value.trim(), 600);
     if (!label) continue;
     const url = cleanSourceUrl(urlInput.value);
     items.push(url ? { label, url } : { label });

@@ -608,3 +608,16 @@ test('MCP preserves <img> tags whose alt contains > and returns link-edge childr
     fs.rmSync(cfg.dataDir, { recursive: true, force: true });
   }
 }, 15000);
+
+test('MCP module can be imported from stdin script without crashing on realpathSync("-")', async () => {
+  const child = spawn(process.execPath, ['-'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+  child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+  child.stdin.end(`import { validateWorkspace } from ${JSON.stringify(mcpEntry)}; console.log(typeof validateWorkspace);`);
+  const code = await new Promise((resolve) => child.on('close', resolve));
+  expect(stderr).toBe('');
+  expect(code).toBe(0);
+  expect(stdout.trim()).toBe('function');
+}, 10000);

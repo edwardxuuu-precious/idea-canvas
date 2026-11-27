@@ -880,7 +880,7 @@ function animatePositions(beforeMap, targetPositions = null, { duration = 230 } 
       if (view) placeCard(view.element, { ...nodeBy(id), x, y });
     }
     renderEdges(currentPos, movingIds);
-    CanvasViews.renderFrames(currentPos, visibility.hidden);
+    CanvasViews.renderFrames(currentPos, visibility.hidden, null, !!layoutDraft);
     positionSelectionBar();
     scheduleMap();
     if (p < 1) {
@@ -895,7 +895,7 @@ function animatePositions(beforeMap, targetPositions = null, { duration = 230 } 
         if (node && view) placeCard(view.element, settled?.has(id) ? { ...node, ...settled.get(id) } : node);
       }
       renderEdges(settled);
-      CanvasViews.renderFrames(settled, visibility.hidden);
+      CanvasViews.renderFrames(settled, visibility.hidden, null, !!layoutDraft);
       positionSelectionBar();
       scheduleMap();
     }
@@ -1017,6 +1017,7 @@ function applyLayout(ids, { scope, options, result, edits, anchorId }, targetCam
   checkpoint(true);
   for (const node of moved) Object.assign(edits?.get(node.id) || node, result.positions.get(node.id));
   if (edits?.size) current.nodes = current.nodes.map(node => edits.get(node.id) || node);
+  if (moved.length) CanvasViews.resetFrameBoxesForMoved(moved.map(node => node.id));
   settings.layout = nextLayout;
   settings.guides = nextGuides;
   camera = targetCamera;
@@ -1039,6 +1040,7 @@ function alignSelection(command) {
     for (const [id, position] of result) {
       Object.assign(nodeBy(id), { x: coordinate(position.x), y: coordinate(position.y) });
     }
+    CanvasViews.resetFrameBoxesForMoved([...result.keys()]);
   });
   animatePositions(before);
   focusCanvas();
@@ -1178,7 +1180,7 @@ function paintLayoutGuides() {
 }
 
 function alignmentSnap(active, dx, dy) {
-  const box = boundsOf([...active.nodes.values()]);
+  const box = boundsOf([...active.nodes.values()].filter(node => !visibility.hidden.has(node.id)));
   if (!box) return { dx: 0, dy: 0, lines: [] };
   const threshold = 7 / camera.scale;
   const moving = [

@@ -124,14 +124,130 @@ export function makeRichBody(body) {
   return bodyToRichHtml(body);
 }
 
-function estimateCardHeight(title, body, hasMeta = false) {
-  const wrapCount = (text, perLine) =>
-    (text || '')
-      .split('\n')
-      .reduce((sum, line) => sum + Math.max(1, Math.ceil([...line.trim()].length / perLine)), 0);
-  const titleLines = title?.trim() ? wrapCount(title, 14) : 1;
-  const bodyLines = body?.trim() ? wrapCount(body, 19) : 0;
-  return Math.max(96, 54 + titleLines * 24 + bodyLines * 23 + (hasMeta ? 34 : 0));
+const CHECKLIST_LINE_RE = /^\s*[-*]\s*\[([ xX✓])\]\s+(.*)$/;
+
+function stripInlineLinks(text) {
+  return String(text || '')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1')
+    .replace(/([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）/g, '$1');
+}
+
+function visualCharUnits(text) {
+  let units = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (cp > 255) units += 1;
+    else if (' .,:;!|ilI()/'.includes(ch)) units += 0.36;
+    else units += 0.58;
+  }
+  return units;
+}
+
+function wrappedLineCount(text, maxPx, fontPx, slack = 0.95) {
+  if (!text || !text.trim()) return 0;
+  const usable = Math.max(fontPx * 2, maxPx * slack);
+  let total = 0;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) {
+      total += 1;
+      continue;
+    }
+    total += Math.max(1, Math.ceil((visualCharUnits(line) * fontPx) / usable));
+  }
+  return total;
+}
+
+export function estimateCardHeight(cardOrTitle, bodyArg, hasMetaArg = false) {
+  const card =
+    cardOrTitle && typeof cardOrTitle === 'object'
+      ? cardOrTitle
+      : { title: cardOrTitle, body: bodyArg, note: hasMetaArg ? 'meta' : '' };
+  const options = cardOrTitle && typeof cardOrTitle === 'object' && bodyArg && typeof bodyArg === 'object' ? bodyArg : {};
+
+  const title = typeof card.title === 'string' ? card.title.trim() : '';
+  const rawBody = typeof card.body === 'string' ? card.body.trim() : '';
+  const tone = card.tone || 'reference';
+  const w = Number.isFinite(card.w) && card.w > 0 ? card.w : 310;
+  const depth = Number.isFinite(options.depth) ? options.depth : 3;
+  const validTagIds = options.validTagIds instanceof Set ? options.validTagIds : null;
+
+  const rawLines = rawBody ? rawBody.split(/\r?\n/) : [];
+  let doneCount = 0;
+  let openChecks = 0;
+  const visibleBodyLines = [];
+  for (const line of rawLines) {
+    const match = line.match(CHECKLIST_LINE_RE);
+    if (match) {
+      if (match[1] !== ' ') {
+        doneCount += 1;
+      } else {
+        openChecks += 1;
+        visibleBodyLines.push({ text: stripInlineLinks(match[2]), indent: 22 });
+      }
+    } else {
+      visibleBodyLines.push({ text: stripInlineLinks(line), indent: 0 });
+    }
+  }
+
+  const tagCount = Array.isArray(card.tags)
+    ? validTagIds
+      ? card.tags.filter((id) => validTagIds.has(id)).length
+      : card.tags.length
+    : 0;
+  const hasChecklist = doneCount + openChecks > 0;
+  const hasSourceOrNote =
+    (Array.isArray(card.sources) && card.sources.length > 0) ||
+    (typeof card.note === 'string' && card.note.trim().length > 0);
+  const chips =
+    (card.subBoardId ? 1 : 0) +
+    tagCount +
+    (card.priority && card.priority !== 'none' ? 1 : 0) +
+    (card.pinned ? 1 : 0) +
+    (hasSourceOrNote ? 1 : 0) +
+    (hasChecklist ? 1 : 0);
+
+  if (!rawBody) {
+    if (!title) return 38;
+    const isTopic = tone === 'topic';
+    let textWidth = 0;
+    for (const ch of title) textWidth += ch.codePointAt(0) > 255 ? (isTopic ? 24 : 20) : (isTopic ? 13 : 11);
+    const base = (isTopic ? 52 : 42) + (textWidth + 56 > 254 ? 18 : 0);
+    return Math.min(SIZE_LIMIT, chips > 0 ? base + 30 : base);
+  }
+
+  const isHeroTopic = tone === 'topic' && depth < 3;
+  const padY = isHeroTopic ? 36 : 29;
+  const padX = isHeroTopic ? 42 : 34;
+  const innerW = Math.max(120, w - padX);
+  const titleFont = isHeroTopic ? (depth === 0 ? 23 : depth === 2 ? 17 : 19) : 15.5;
+  const titleLineH = isHeroTopic ? titleFont * 1.3 : 15.5 * 1.38;
+  const titleW = innerW - (card.status ? 16 : 0);
+  const titleLines = title ? wrappedLineCount(title, titleW, titleFont, 0.96) : 0;
+  const titleH = titleLines > 0 ? titleLines * titleLineH + 6 : 0;
+
+  let bodyH = 0;
+  const bodyLineH = 13.5 * 1.66;
+  const hasRichLinks = rawBody !== stripInlineLinks(rawBody);
+  for (const item of visibleBodyLines) {
+    const t = item.text.trim();
+    if (!t) {
+      bodyH += bodyLineH;
+      continue;
+    }
+    const usable = Math.max(27, (innerW - item.indent) * 0.95);
+    bodyH += Math.max(1, Math.ceil((visualCharUnits(t) * 13.5) / usable)) * bodyLineH + (hasRichLinks ? 6 : 0);
+  }
+  if (hasRichLinks && visibleBodyLines.length > 0) bodyH -= 6;
+  if (doneCount > 0) bodyH += 26;
+
+  let metaH = 0;
+  if (chips > 0) {
+    const metaRows = Math.max(1, Math.ceil((chips * 68) / innerW));
+    metaH = 19 + metaRows * 22 + (metaRows - 1) * 5;
+  }
+
+  return Math.min(SIZE_LIMIT, Math.max(38, Math.round(padY + titleH + bodyH + metaH)));
 }
 
 export function isValidId(value) {
@@ -1149,6 +1265,25 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           }
         }
 
+        const validTagIds = new Set((board.settings?.tags || []).map((t) => t.id));
+        const layout = board.settings?.layout || {};
+        const levelGap = Number.isFinite(layout.levelGap) ? layout.levelGap : 76;
+        const nodeGap = Number.isFinite(layout.nodeGap) ? layout.nodeGap : 24;
+
+        function depthOf(id) {
+          let depth = 0;
+          let cur = id;
+          const seen = new Set([id]);
+          while (depth < 3) {
+            const incoming = board.edges.find((e) => e.kind === 'branch' && e.to === cur);
+            if (!incoming || seen.has(incoming.from)) break;
+            seen.add(incoming.from);
+            cur = incoming.from;
+            depth += 1;
+          }
+          return depth;
+        }
+
         if (board.nodes.some((n) => typeof n.order !== 'number' || !Number.isFinite(n.order))) {
           recomputeBoardOrder(board);
         }
@@ -1164,48 +1299,34 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           }
           let node = nodeMap.get(spec.id);
           const isNew = !node;
+          const heightFieldsChanged =
+            spec.title !== undefined ||
+            spec.body !== undefined ||
+            spec.tone !== undefined ||
+            spec.w !== undefined ||
+            spec.note !== undefined ||
+            spec.sources !== undefined ||
+            spec.status !== undefined ||
+            spec.priority !== undefined ||
+            spec.tags !== undefined ||
+            spec.pinned !== undefined;
+
           if (isNew) {
+            if (spec.parentId && !nodeMap.has(spec.parentId)) {
+              throw new CanvasToolError(`找不到父卡片：${spec.parentId}`, 'node_not_found');
+            }
             const body = typeof spec.body === 'string' ? spec.body : '';
             const title = typeof spec.title === 'string' ? spec.title : spec.id;
             const tone = spec.tone ?? 'reference';
             if (!VALID_TONES.has(tone)) {
               throw new CanvasToolError(`无效卡片 tone：${tone}`, 'invalid_tone');
             }
-            const lines = body ? body.split('\n').length : 1;
-            let x = Number.isFinite(spec.x) ? spec.x : 0;
-            let y = Number.isFinite(spec.y) ? spec.y : 0;
-            if (spec.parentId && (!Number.isFinite(spec.x) || !Number.isFinite(spec.y))) {
-              const parent = nodeMap.get(spec.parentId);
-              if (!parent) throw new CanvasToolError(`找不到父卡片：${spec.parentId}`, 'node_not_found');
-              const sibIds = getChildrenIds(spec.parentId);
-              if (!Number.isFinite(spec.x)) x = parent.x + (parent.w || 305) + 108;
-              if (!Number.isFinite(spec.y)) {
-                if (spec.beforeSiblingId && nodeMap.has(spec.beforeSiblingId)) {
-                  y = nodeMap.get(spec.beforeSiblingId).y - 200;
-                } else if (spec.afterSiblingId && nodeMap.has(spec.afterSiblingId)) {
-                  const ref = nodeMap.get(spec.afterSiblingId);
-                  y = ref.y + (ref.h || 160) + 30;
-                } else if (sibIds.length > 0) {
-                  const last = nodeMap.get(sibIds[sibIds.length - 1]);
-                  y = last.y + (last.h || 160) + 30;
-                } else {
-                  y = parent.y;
-                }
-              }
-            }
-            const hasMeta =
-              Boolean(spec.status) ||
-              Boolean(spec.priority) ||
-              Boolean(spec.tags?.length) ||
-              Boolean(spec.pinned) ||
-              Boolean(spec.note && String(spec.note).trim()) ||
-              Boolean(Array.isArray(spec.sources) && spec.sources.length);
             node = {
               id: spec.id,
-              x,
-              y,
+              x: Number.isFinite(spec.x) ? spec.x : 0,
+              y: Number.isFinite(spec.y) ? spec.y : 0,
               w: Number.isFinite(spec.w) ? spec.w : 310,
-              h: Number.isFinite(spec.h) ? spec.h : estimateCardHeight(title, body, hasMeta),
+              h: Number.isFinite(spec.h) ? spec.h : 120,
               tone,
               title,
               body,
@@ -1295,10 +1416,46 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           if (spec.afterSiblingId !== undefined && spec.afterSiblingId !== null && !nodeMap.has(spec.afterSiblingId)) {
             throw new CanvasToolError(`找不到参照同级卡片 afterSiblingId：${spec.afterSiblingId}`, 'node_not_found');
           }
+
+          const existingSibs = isNew && spec.parentId ? getChildrenIds(spec.parentId).filter((cid) => cid !== node.id) : [];
+
           if (spec.parentId === null || spec.parentId === '') {
             board.edges = board.edges.filter((e) => !(e.kind === 'branch' && e.to === node.id));
           } else if (spec.parentId) {
             ensureBranchEdge(spec.parentId, node.id);
+          }
+
+          if (!Number.isFinite(spec.h) && (isNew || (heightFieldsChanged && !node.richBody?.includes('<img ')))) {
+            node.h = estimateCardHeight(node, { depth: depthOf(node.id), validTagIds });
+          }
+
+          if (isNew && spec.parentId && (!Number.isFinite(spec.x) || !Number.isFinite(spec.y))) {
+            const parent = nodeMap.get(spec.parentId);
+            if (!Number.isFinite(spec.x)) {
+              const root = layout.mode === 'double' && layout.rootId ? nodeMap.get(layout.rootId) : null;
+              const growLeft =
+                root &&
+                parent.id !== root.id &&
+                parent.x + (parent.w || 310) / 2 < root.x + (root.w || 310) / 2;
+              node.x = growLeft
+                ? parent.x - node.w - levelGap
+                : parent.x + (parent.w || 310) + levelGap;
+            }
+            if (!Number.isFinite(spec.y)) {
+              if (spec.beforeSiblingId && nodeMap.has(spec.beforeSiblingId)) {
+                node.y = nodeMap.get(spec.beforeSiblingId).y - node.h - nodeGap;
+              } else if (spec.afterSiblingId && nodeMap.has(spec.afterSiblingId)) {
+                const ref = nodeMap.get(spec.afterSiblingId);
+                const refH = Number.isFinite(ref.h) ? ref.h : estimateCardHeight(ref, { depth: depthOf(ref.id), validTagIds });
+                node.y = ref.y + refH + nodeGap;
+              } else if (existingSibs.length > 0) {
+                const last = nodeMap.get(existingSibs[existingSibs.length - 1]);
+                const lastH = Number.isFinite(last.h) ? last.h : estimateCardHeight(last, { depth: depthOf(last.id), validTagIds });
+                node.y = last.y + lastH + nodeGap;
+              } else {
+                node.y = parent.y;
+              }
+            }
           }
           if (spec.beforeSiblingId) {
             node.order = (nodeMap.get(spec.beforeSiblingId).order ?? 0) - 0.5;
@@ -1398,12 +1555,13 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
       if (nextSpace.boards.some((b) => b.id === boardId)) {
         throw new CanvasToolError(`画布 ID 已存在：${boardId}`, 'duplicate_board');
       }
+      const rootH = estimateCardHeight({ title: rootTitle, body: rootBody, tone: 'topic', w: 275 }, { depth: 0 });
       const rootNode = {
         id: rootId,
         x: 0,
-        y: -70,
+        y: -Math.round(rootH / 2),
         w: 275,
-        h: 160,
+        h: rootH,
         tone: 'topic',
         title: rootTitle,
         body: rootBody,

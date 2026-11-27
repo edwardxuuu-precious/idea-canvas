@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handleRpcMessage, readLocalApiToken, runTool } from './idea-canvas-mcp.mjs';
+import { estimateCardHeight, handleRpcMessage, readLocalApiToken, runTool } from './idea-canvas-mcp.mjs';
 
 const mcpEntry = fileURLToPath(new URL('./idea-canvas-mcp.mjs', import.meta.url));
 
@@ -621,3 +621,93 @@ test('MCP module can be imported from stdin script without crashing on realpathS
   expect(code).toBe(0);
   expect(stdout.trim()).toBe('function');
 }, 10000);
+
+test('estimateCardHeight and canvas_upsert_cards calibrate height and respect board layout gaps', async () => {
+  const stepBase = {
+    tone: 'reference',
+    w: 310,
+    title: '第 1 步 · 准备开工：拆盒到第一刀之间',
+    body: '3–5 岁见散件和多步纸图易畏难；大人一帮忙找件就变全程指挥，没空陪就吃灰。',
+  };
+  const hPlain = estimateCardHeight(stepBase, { depth: 3 });
+  const hStatus = estimateCardHeight({ ...stepBase, status: 'recorded' }, { depth: 3 });
+  const hWithMeta = estimateCardHeight({ ...stepBase, note: '详细说明' }, { depth: 3 });
+  expect(hPlain).toBeGreaterThanOrEqual(115);
+  expect(hPlain).toBeLessThanOrEqual(135);
+  expect(hStatus).toBe(hPlain);
+  expect(hWithMeta).toBeGreaterThan(hPlain + 30);
+
+  expect(estimateCardHeight({ title: '短标题', body: '', tone: 'idea' })).toBe(42);
+  expect(estimateCardHeight({ title: '短主题', body: '', tone: 'topic' })).toBe(52);
+  expect(estimateCardHeight({ title: '', body: '', tone: 'idea' })).toBe(38);
+
+  const linkH = estimateCardHeight({
+    title: '链接测试',
+    body: '参考 [简短链接](https://example.com/' + 'a'.repeat(180) + ') 结论',
+    w: 310,
+  });
+  expect(linkH).toBeLessThan(120);
+
+  const checkedH = estimateCardHeight({
+    title: '已完成清单',
+    body: '- [x] 第一项\n- [x] 第二项\n- [x] 第三项\n- [x] 第四项',
+    w: 310,
+  });
+  expect(checkedH).toBeLessThan(165);
+
+  const cfg = makeTempEnv();
+  try {
+    await runTool('canvas_create_board', { name: '间距校准', boardId: 'gap-board', rootTitle: '根', rootBody: '简要说明' }, cfg);
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    const ws = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    ws.boards[0].settings.layout = { mode: 'double', nodeGap: 18, levelGap: 60, rootId: 'home', rows: 'status', columns: 'tone' };
+    ws.boards[0].nodes.push({ id: 'left-branch', x: -400, y: 0, w: 300, h: 100, tone: 'idea', title: '左侧分支', body: '内容', order: 1 });
+    ws.boards[0].edges.push({ id: 'e-left', from: 'home', to: 'left-branch', kind: 'branch', label: '' });
+    fs.writeFileSync(dataPath, JSON.stringify(ws), 'utf8');
+
+    await runTool('canvas_upsert_cards', {
+      boardId: 'gap-board',
+      cards: [
+        { id: 's1', parentId: 'home', title: stepBase.title, body: stepBase.body, status: 'pending' },
+        { id: 's2', parentId: 'home', title: stepBase.title, body: stepBase.body, status: 'pending' },
+        { id: 's0', parentId: 'home', beforeSiblingId: 's1', title: '前置卡片', body: '一行正文' },
+        { id: 'left-child', parentId: 'left-branch', title: '左子树子节点', body: '向左延展' },
+      ],
+    }, cfg);
+
+    const after = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    const byId = new Map(after.boards[0].nodes.map((n) => [n.id, n]));
+    const home = byId.get('home');
+    const s0 = byId.get('s0');
+    const s1 = byId.get('s1');
+    const s2 = byId.get('s2');
+    const leftChild = byId.get('left-child');
+
+    expect(s1.x).toBe(home.x + home.w + 60);
+    expect(s2.y).toBe(s1.y + s1.h + 18);
+    expect(s0.y).toBe(s1.y - s0.h - 18);
+    expect(leftChild.x).toBe(-400 - leftChild.w - 60);
+
+    const oldS2H = s2.h;
+    await runTool('canvas_upsert_cards', {
+      boardId: 'gap-board',
+      cards: [{ id: 's2', body: '第一行\n第二行\n第三行\n第四行\n第五行\n第六行' }],
+    }, cfg);
+    const afterEdit = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    const s2Edited = afterEdit.boards[0].nodes.find((n) => n.id === 's2');
+    expect(s2Edited.h).toBeGreaterThan(oldS2H + 60);
+
+    const imgCard = afterEdit.boards[0].nodes.find((n) => n.id === 's0');
+    imgCard.h = 340;
+    imgCard.richBody = '<img alt="pic.png" src="data:image/png;base64,iVBORw0KGgo="><p>一行正文</p>';
+    fs.writeFileSync(dataPath, JSON.stringify(afterEdit), 'utf8');
+    await runTool('canvas_upsert_cards', {
+      boardId: 'gap-board',
+      cards: [{ id: 's0', body: '更新说明' }],
+    }, cfg);
+    const afterImgEdit = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    expect(afterImgEdit.boards[0].nodes.find((n) => n.id === 's0').h).toBe(340);
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);

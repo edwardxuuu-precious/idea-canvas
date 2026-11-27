@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { estimateCardHeight, handleRpcMessage, readLocalApiToken, runTool } from './idea-canvas-mcp.mjs';
+import { canonicalJSON, estimateCardHeight, handleRpcMessage, readLocalApiToken, runTool } from './idea-canvas-mcp.mjs';
 
 const mcpEntry = fileURLToPath(new URL('./idea-canvas-mcp.mjs', import.meta.url));
 
@@ -731,6 +731,117 @@ test('estimateCardHeight and canvas_upsert_cards calibrate height and respect bo
     await expect(
       runTool('canvas_upsert_cards', { boardId: 'gap-board', cards: [{ id: 's1', afterSiblingId: 's1' }] }, cfg),
     ).rejects.toThrow(/不能指向卡片自身/);
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('MCP handles orderless UI cards, link roundtrip, non-root layout.rootId, canonicalJSON undefined, cross-branch siblings, CRLF, emoji preview, and malformed settings', async () => {
+  expect(canonicalJSON({ a: 1, b: undefined })).toBe('{"a":1}');
+  expect(canonicalJSON([1, undefined, 2])).toBe('[1,null,2]');
+  expect(canonicalJSON(undefined)).toBe('null');
+
+  const cfg = makeTempEnv();
+  try {
+    const ws = {
+      version: 3,
+      activeId: 'b1',
+      boards: [
+        {
+          id: 'b1',
+          name: '回归二轮',
+          view: null,
+          nodes: [
+            { id: 'home', x: 0, y: 0, w: 260, h: 100, tone: 'topic', title: '根', body: '', order: 0 },
+            { id: 'a', x: 320, y: 0, w: 260, h: 100, tone: 'idea', title: 'A', body: '参考 官网', richBody: '<p>参考 <a href="https://example.com/doc">官网</a></p>', order: 1 },
+            { id: 'b', x: 320, y: 140, w: 260, h: 100, tone: 'idea', title: 'B', body: 'a'.repeat(119) + '🚀', order: 2 },
+            { id: 'ui-card', x: 320, y: 280, w: 260, h: 100, tone: 'idea', title: 'UI新建', body: '' },
+            { id: 'p2', x: 320, y: 420, w: 260, h: 100, tone: 'idea', title: 'P2', body: '', order: 3 },
+            { id: 'p2-c1', x: 640, y: 420, w: 260, h: 100, tone: 'idea', title: 'P2子1', body: '', order: 4 },
+          ],
+          edges: [
+            { id: 'e1', from: 'home', to: 'a', kind: 'branch', label: '' },
+            { id: 'e2', from: 'home', to: 'b', kind: 'branch', label: '' },
+            { id: 'e3', from: 'home', to: 'ui-card', kind: 'branch', label: '' },
+            { id: 'e4', from: 'home', to: 'p2', kind: 'branch', label: '' },
+            { id: 'e5', from: 'p2', to: 'p2-c1', kind: 'branch', label: '' },
+          ],
+          settings: {
+            layout: { mode: 'right', nodeGap: 24, levelGap: 76, rootId: 'a', rows: 'status', columns: 'tone' },
+            guides: [],
+            appearance: { background: '#f8f9fb', grid: 'none', gridColor: '#94a3b8', gridSize: 24, accent: '#0f766e', card: {}, branch: {}, link: {} },
+            statuses: [],
+            tags: 'malformed-not-array',
+            folded: [],
+            singleBranch: false,
+            detail: 'full',
+            frames: [],
+          },
+        },
+      ],
+      themes: [],
+    };
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    fs.writeFileSync(dataPath, JSON.stringify(ws), 'utf8');
+
+    const outline = await runTool('canvas_get_outline', { boardId: 'b1', maxDepth: 3 }, cfg);
+    expect(outline.outline.map((n) => n.id)).toEqual(['home']);
+    expect(outline.outline[0].children.map((n) => n.id)).toEqual(['a', 'b', 'p2', 'ui-card']);
+    const bPreview = outline.outline[0].children.find((n) => n.id === 'b').preview;
+    expect(/[\uD800-\uDFFF]/.test(bPreview) && !/🚀/.test(bPreview)).toBe(false);
+
+    const got = await runTool('canvas_get_cards', { boardId: 'b1', cardIds: ['a'] }, cfg);
+    expect(got.cards[0].body).toContain('[官网](https://example.com/doc)');
+
+    await runTool('canvas_upsert_cards', {
+      boardId: 'b1',
+      cards: [{ id: 'a', body: got.cards[0].body + '\r\n第二行' }],
+    }, cfg);
+    const afterLink = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    const nodeA = afterLink.boards[0].nodes.find((n) => n.id === 'a');
+    expect(nodeA.richBody).toContain('https://example.com/doc');
+    expect(nodeA.richBody).not.toContain('\r');
+    const childrenAfterOrder = afterLink.boards[0].edges
+      .filter((e) => e.from === 'home')
+      .map((e) => afterLink.boards[0].nodes.find((n) => n.id === e.to))
+      .sort((x, y) => x.order - y.order)
+      .map((n) => n.id);
+    expect(childrenAfterOrder).toEqual(['a', 'b', 'p2', 'ui-card']);
+
+    await runTool('canvas_upsert_cards', { boardId: 'b1', cards: [{ id: 'a', parentId: 'p2' }] }, cfg);
+    const afterMove = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    const p2Kids = afterMove.boards[0].edges
+      .filter((e) => e.from === 'p2')
+      .map((e) => afterMove.boards[0].nodes.find((n) => n.id === e.to))
+      .sort((x, y) => x.order - y.order)
+      .map((n) => n.id);
+    expect(p2Kids).toEqual(['p2-c1', 'a']);
+
+    await expect(
+      runTool('canvas_upsert_cards', { boardId: 'b1', cards: [{ id: 'b', beforeSiblingId: 'p2-c1' }] }, cfg),
+    ).rejects.toThrow(/不在目标父卡片下/);
+    await expect(
+      runTool('canvas_upsert_cards', { boardId: 'b1', cards: [{ id: 'b', style: 'bad' }] }, cfg),
+    ).rejects.toThrow(/必须是对象/);
+    await expect(
+      runTool('canvas_upsert_cards', { boardId: 'b1', cards: [{ id: 'b', sources: [{ label: 'bad', url: 'javascript:alert(1)' }] }] }, cfg),
+    ).rejects.toThrow(/来源链接无效/);
+    await runTool('canvas_upsert_cards', { boardId: 'b1', cards: [{ id: 'b', tags: ['bad tag!'] }] }, cfg);
+    expect(JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0].nodes.find((n) => n.id === 'b').tags).toBeUndefined();
+
+    const srv404 = net.createServer((sock) => {
+      sock.on('data', () => {
+        sock.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+      });
+    });
+    await new Promise((resolve) => srv404.listen(0, '127.0.0.1', resolve));
+    try {
+      fs.writeFileSync(path.join(cfg.dataDir, 'local-api.key'), Buffer.from('a'.repeat(64), 'hex'), { mode: 0o600 });
+      const st = await runTool('canvas_status', {}, { dataDir: cfg.dataDir, port: srv404.address().port });
+      expect(st.mode).toBe('offline');
+    } finally {
+      srv404.close();
+    }
   } finally {
     fs.rmSync(cfg.dataDir, { recursive: true, force: true });
   }

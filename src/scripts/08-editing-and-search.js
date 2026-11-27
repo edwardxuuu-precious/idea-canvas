@@ -1159,10 +1159,47 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
     e.preventDefault();
     const text = transfer.getData('text/plain');
     if (text) {
-      const fragment = plainFragment(text);
-      const temp = document.createElement('div');
-      temp.append(fragment);
-      document.execCommand('insertHTML', false, temp.innerHTML);
+      const lines = text.split(/\r?\n/);
+      const sel = window.getSelection();
+      const anchorEl = sel?.anchorNode?.nodeType === 3 ? sel.anchorNode.parentElement : sel?.anchorNode;
+      const activeLi = anchorEl?.closest?.('li');
+      const inList = activeLi && bodyEditor.contains(activeLi);
+      if (lines.length === 1 && !checklistLineRe.test(lines[0])) {
+        document.execCommand('insertText', false, lines[0]);
+      } else if (inList) {
+        const isChecklist = activeLi.hasAttribute('data-done');
+        const stripCheck = line => {
+          const match = line.match(checklistLineRe);
+          return {
+            done: match ? match[2] !== ' ' : false,
+            content: match ? line.replace(/^\s*[-*]\s*\[[ xX✓]\]\s+/, '') : line,
+          };
+        };
+        const first = stripCheck(lines[0]);
+        if (first.content) document.execCommand('insertText', false, first.content);
+        let cursorLi = activeLi;
+        for (let i = 1; i < lines.length; i++) {
+          const parsed = stripCheck(lines[i]);
+          const nextLi = document.createElement('li');
+          if (isChecklist) nextLi.setAttribute('data-done', String(parsed.done));
+          if (parsed.content) nextLi.textContent = parsed.content;
+          else nextLi.append(document.createElement('br'));
+          cursorLi.after(nextLi);
+          cursorLi = nextLi;
+        }
+        if (sel && cursorLi !== activeLi) {
+          const range = document.createRange();
+          range.selectNodeContents(cursorLi);
+          range.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      } else {
+        const fragment = plainFragment(text);
+        const temp = document.createElement('div');
+        temp.append(fragment);
+        document.execCommand('insertHTML', false, temp.innerHTML);
+      }
       editInlineBody();
     }
   });

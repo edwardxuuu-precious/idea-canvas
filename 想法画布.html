@@ -271,7 +271,7 @@ svg { display: block; }
   border-radius: 14px;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 16px -4px rgba(15, 23, 42, 0.06);
   cursor: grab; pointer-events: auto;
-  transition: box-shadow .16s ease, border-color .16s ease, opacity .16s ease;
+  transition: box-shadow .16s ease, opacity .16s ease;
 }
 .card:not([data-tone="topic"]):not([data-shape="plain"]):not([data-profile="empty"]):not([data-custom-fill]) {
   background-image: linear-gradient(180deg, color-mix(in srgb, var(--card-accent) 5%, transparent) 0%, transparent 48px);
@@ -941,7 +941,7 @@ dialog::backdrop { background: rgba(15, 23, 42, 0.42); backdrop-filter: blur(4px
   position: absolute; left: 0; top: 0; border-radius: 14px; pointer-events: none;
   background: var(--frame-bg);
   border: 1px solid var(--frame-border);
-  transition: border-color .14s ease, background-color .14s ease, box-shadow .14s ease;
+  transition: box-shadow .14s ease;
 }
 .canvas-frame:hover, .canvas-frame.is-selected {
   border-color: color-mix(in srgb, var(--frame-tint) 58%, transparent);
@@ -4413,6 +4413,23 @@ function autoArrange() {
   if (result) applyLayout(ids, { options, scope, result });
 }
 
+function shiftFoldedDescendants(movedDeltas) {
+  const current = board();
+  if (!current.settings.folded.length || !movedDeltas.size) return;
+  const tree = hierarchy || CanvasLayout.tree(current.nodes, current.edges);
+  const foldedSet = new Set(current.settings.folded);
+  for (const [id, delta] of movedDeltas) {
+    if (!foldedSet.has(id) || (!delta.dx && !delta.dy)) continue;
+    for (const descId of CanvasLayout.foldedDescendants(tree, [id])) {
+      if (movedDeltas.has(descId)) continue;
+      const desc = nodeBy(descId);
+      if (!desc) continue;
+      desc.x = coordinate(desc.x + delta.dx);
+      desc.y = coordinate(desc.y + delta.dy);
+    }
+  }
+}
+
 function applyLayout(ids, { scope, options, result, edits, anchorId }, targetCamera = camera, beforeOverride = null) {
   const before = beforeOverride || capturePositions();
   const current = board();
@@ -4438,8 +4455,14 @@ function applyLayout(ids, { scope, options, result, edits, anchorId }, targetCam
     return;
   }
   checkpoint(true);
-  for (const node of moved) Object.assign(edits?.get(node.id) || node, result.positions.get(node.id));
+  const movedDeltas = new Map();
+  for (const node of moved) {
+    const nextPos = result.positions.get(node.id);
+    movedDeltas.set(node.id, { dx: nextPos.x - node.x, dy: nextPos.y - node.y });
+    Object.assign(edits?.get(node.id) || node, nextPos);
+  }
   if (edits?.size) current.nodes = current.nodes.map(node => edits.get(node.id) || node);
+  if (movedDeltas.size) shiftFoldedDescendants(movedDeltas);
   if (moved.length) CanvasViews.resetFrameBoxesForMoved(moved.map(node => node.id));
   settings.layout = nextLayout;
   settings.guides = nextGuides;
@@ -4460,9 +4483,17 @@ function alignSelection(command) {
   if (nodes.every(node => result.get(node.id).x === node.x && result.get(node.id).y === node.y)) return;
   const before = capturePositions();
   applyChange(() => {
+    const movedDeltas = new Map();
     for (const [id, position] of result) {
-      Object.assign(nodeBy(id), { x: coordinate(position.x), y: coordinate(position.y) });
+      const node = nodeBy(id);
+      const nextX = coordinate(position.x);
+      const nextY = coordinate(position.y);
+      if (nextX !== node.x || nextY !== node.y) {
+        movedDeltas.set(id, { dx: nextX - node.x, dy: nextY - node.y });
+      }
+      Object.assign(node, { x: nextX, y: nextY });
     }
+    shiftFoldedDescendants(movedDeltas);
     CanvasViews.resetFrameBoxesForMoved([...result.keys()]);
   });
   animatePositions(before);
@@ -5462,7 +5493,10 @@ const CanvasInspector = (() => {
     body = $('#inspector-body');
     if (!panel) return;
     // A field can save on blur while the pointer is still down on another control.
-    panel.addEventListener('pointerdown', event => { activePointer = event.pointerId; }, true);
+    panel.addEventListener('pointerdown', event => {
+      if (inlineEdit) finishInline({ keepFocus: true });
+      activePointer = event.pointerId;
+    }, true);
     window.addEventListener('pointerup', finishPointer, true);
     window.addEventListener('pointercancel', finishPointer, true);
     window.addEventListener('blur', () => {
@@ -6063,8 +6097,10 @@ const CanvasViews = (() => {
     dropTarget = null;
   }
 
+  const targetEl = event => event.target instanceof Element ? event.target : event.target?.parentElement;
+
   function startDrag(event) {
-    const grip = event.target.closest('[data-view-drag]');
+    const grip = targetEl(event)?.closest('[data-view-drag]');
     if (!grip || !event.dataTransfer) return;
     clearDrag();
     const id = grip.dataset.viewDrag;
@@ -6079,7 +6115,7 @@ const CanvasViews = (() => {
 
   function dragOver(event) {
     if (!dragging) return;
-    const row = event.target.closest('[data-view-row]');
+    const row = targetEl(event)?.closest('[data-view-row]');
     const id = row?.dataset.viewRow;
     if (dropTarget) delete dropTarget.dataset.dropSide;
     dropTarget = null;
@@ -6250,7 +6286,7 @@ const CanvasViews = (() => {
 
   function drop(event) {
     if (!dragging) return;
-    const row = event.target.closest('[data-view-row]');
+    const row = targetEl(event)?.closest('[data-view-row]');
     if (!row || row !== dropTarget) return clearDrag();
     event.preventDefault();
     const source = dragging.id;
@@ -6674,8 +6710,15 @@ const CanvasViews = (() => {
 
   function mount() {
     const panel = $('#views-panel');
+    panel.tabIndex = -1;
+    panel.addEventListener('pointerdown', event => {
+      if (inlineEdit) finishInline({ keepFocus: true });
+      if (!targetEl(event)?.closest('button, input, select, textarea, a, [tabindex], [draggable="true"]')) {
+        panel.focus({ preventScroll: true });
+      }
+    }, true);
     const listener = event => {
-      const button = event.target.closest('button');
+      const button = targetEl(event)?.closest('button');
       if (!button) return;
       if (button.dataset.frameSwatch) {
         updateFrame('color', button.dataset.frameSwatch);
@@ -6693,6 +6736,7 @@ const CanvasViews = (() => {
     $('#view-focus-strip').addEventListener('click', listener);
     $('#view-filter-strip')?.addEventListener('click', listener);
     panel.addEventListener('change', event => {
+      if (inlineEdit) finishInline({ keepFocus: true });
       const { id, value } = event.target;
       switch (id) {
         case 'view-status': filter.status = value; render(); break;
@@ -6704,15 +6748,20 @@ const CanvasViews = (() => {
       }
     });
     panel.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && isFocused()) {
+      const mod = event.metaKey || event.ctrlKey;
+      const key = event.key.toLowerCase();
+      if (mod && key === 'k') return;
+      if (mod && ['z', 'y', 's'].includes(key) && !targetEl(event)?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+      event.stopPropagation();
+      if (event.key === 'Escape') {
         event.preventDefault();
-        event.stopPropagation();
-        exitFocus();
+        if (isFocused()) exitFocus();
+        else close();
         focusCanvas();
       }
     });
     $('#frames').addEventListener('click', event => {
-      const id = event.target.closest('[data-frame-handle]')?.dataset.frameHandle;
+      const id = targetEl(event)?.closest('[data-frame-handle]')?.dataset.frameHandle;
       if (id && event.detail === 0) selectFrame(id);
     });
     const outline = $('#view-outline-list');
@@ -8024,10 +8073,14 @@ function setSelected(ids, edgeId = null) {
   CanvasViews.refresh();
 }
 
+function setPreviewHidden(hidden) {
+  preview.toggleAttribute('hidden', hidden);
+}
+
 function setMode(next) {
   mode = next;
   linkSource = null;
-  preview.hidden = true;
+  setPreviewHidden(true);
   for (const tool of ['select', 'hand', 'link']) controls['mode-' + tool].setAttribute('aria-pressed', tool === next);
   paintMode();
   renderSelection();
@@ -8054,6 +8107,10 @@ function render() {
   controls.redo.disabled = !future.length;
   hierarchy = CanvasLayout.tree(current.nodes, current.edges);
   visibility = CanvasViews.visibility(hierarchy);
+  if (inlineEdit && !inlineEdit.isNew && (!nodeBy(inlineEdit.node.id) || visibility.hidden.has(inlineEdit.node.id))) {
+    finishInline({ keepFocus: true });
+    return;
+  }
   if (selection.kind === 'cards') selection.ids = new Set([...selection.ids].filter(id => nodeBy(id) && !visibility.hidden.has(id)));
   else {
     const edge = chosenEdge();
@@ -9381,10 +9438,47 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
     e.preventDefault();
     const text = transfer.getData('text/plain');
     if (text) {
-      const fragment = plainFragment(text);
-      const temp = document.createElement('div');
-      temp.append(fragment);
-      document.execCommand('insertHTML', false, temp.innerHTML);
+      const lines = text.split(/\r?\n/);
+      const sel = window.getSelection();
+      const anchorEl = sel?.anchorNode?.nodeType === 3 ? sel.anchorNode.parentElement : sel?.anchorNode;
+      const activeLi = anchorEl?.closest?.('li');
+      const inList = activeLi && bodyEditor.contains(activeLi);
+      if (lines.length === 1 && !checklistLineRe.test(lines[0])) {
+        document.execCommand('insertText', false, lines[0]);
+      } else if (inList) {
+        const isChecklist = activeLi.hasAttribute('data-done');
+        const stripCheck = line => {
+          const match = line.match(checklistLineRe);
+          return {
+            done: match ? match[2] !== ' ' : false,
+            content: match ? line.replace(/^\s*[-*]\s*\[[ xX✓]\]\s+/, '') : line,
+          };
+        };
+        const first = stripCheck(lines[0]);
+        if (first.content) document.execCommand('insertText', false, first.content);
+        let cursorLi = activeLi;
+        for (let i = 1; i < lines.length; i++) {
+          const parsed = stripCheck(lines[i]);
+          const nextLi = document.createElement('li');
+          if (isChecklist) nextLi.setAttribute('data-done', String(parsed.done));
+          if (parsed.content) nextLi.textContent = parsed.content;
+          else nextLi.append(document.createElement('br'));
+          cursorLi.after(nextLi);
+          cursorLi = nextLi;
+        }
+        if (sel && cursorLi !== activeLi) {
+          const range = document.createRange();
+          range.selectNodeContents(cursorLi);
+          range.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      } else {
+        const fragment = plainFragment(text);
+        const temp = document.createElement('div');
+        temp.append(fragment);
+        document.execCommand('insertHTML', false, temp.innerHTML);
+      }
       editInlineBody();
     }
   });
@@ -10010,13 +10104,21 @@ const CanvasExport = (() => {
     return {
       css: `${style.fontStyle === 'italic' ? 'italic ' : ''}${style.fontWeight} ${size}px ${style.fontFamily}`,
       size, weight: style.fontWeight, family: style.fontFamily,
+      letterSpacing: parseFloat(style.letterSpacing) || 0,
       lineHeight: parseFloat(style.lineHeight) || size * 1.4, color: color(style.color, '#0f172a'),
     };
   }
 
   function wrap(text, font, width, maxLines = Infinity) {
     measure.font = font.css;
-    const fits = line => measure.measureText(line).width <= width;
+    const spacing = font.letterSpacing || 0;
+    const textWidth = line => {
+      const base = measure.measureText(line).width;
+      if (!spacing) return base;
+      const count = [...line].length;
+      return count > 1 ? Math.max(0, base + spacing * (count - 1)) : base;
+    };
+    const fits = line => textWidth(line) <= width;
     const lines = [];
     for (const paragraph of text.split(/\r?\n/)) {
       let line = '';
@@ -10141,7 +10243,7 @@ const CanvasExport = (() => {
         }
       } else {
         const bottomPad = parseFloat(getComputedStyle(card.querySelector('.card-copy')).paddingBottom) || 12;
-        const maxBottom = h - bottomPad;
+        const maxBottom = Math.min(bodyBox.y + bodyBox.h, h - bottomPad);
         const cardRectBox = card.getBoundingClientRect();
         const domScale = cardRectBox.width && card.offsetWidth ? cardRectBox.width / card.offsetWidth : 1;
         const emitBodyNode = item => {
@@ -10159,14 +10261,22 @@ const CanvasExport = (() => {
               h: Math.max(14, r.height / domScale),
             };
             const font = fontOf(item.parentElement || view.body);
-            const maxLines = Math.max(1, Math.floor(Math.min(relBox.h, maxBottom - relBox.y) / font.lineHeight + 0.25));
-            if (relBox.y < maxBottom) shapes.push(textShape(x, y, relBox, view.body, text, maxLines, font));
+            const room = Math.min(relBox.h, maxBottom - relBox.y);
+            if (relBox.y < maxBottom - 2 && room >= font.lineHeight * 0.5) {
+              const maxLines = Math.max(1, Math.floor(room / font.lineHeight + 0.25));
+              shapes.push(textShape(x, y, relBox, view.body, text, maxLines, font));
+            }
             return;
           }
           if (item.nodeType !== Node.ELEMENT_NODE) return;
           if (item.tagName === 'IMG') {
             const bImgBox = boxIn(item, card);
-            if (bImgBox?.w && bImgBox.h) shapes.push({ type: 'image', x: x + bImgBox.x, y: y + bImgBox.y, w: bImgBox.w, h: bImgBox.h, r: 7, src: item.src });
+            if (bImgBox?.w && bImgBox.h && bImgBox.y < maxBottom - 1) {
+              const availH = Math.min(bImgBox.h, maxBottom - bImgBox.y);
+              if (availH >= 8) {
+                shapes.push({ type: 'image', x: x + bImgBox.x, y: y + bImgBox.y, w: bImgBox.w, h: availH, r: 7, src: item.src });
+              }
+            }
             return;
           }
           if (item.querySelector('img')) {
@@ -10175,10 +10285,13 @@ const CanvasExport = (() => {
           }
           const subBox = boxIn(item, card);
           const subText = exportBodyText(item);
-          if (subBox && subText && subBox.y < maxBottom) {
+          if (subBox && subText && subBox.y < maxBottom - 2) {
             const font = fontOf(item);
-            const maxLines = Math.max(1, Math.floor(Math.min(subBox.h, maxBottom - subBox.y) / font.lineHeight + 0.25));
-            shapes.push(textShape(x, y, subBox, item, subText, maxLines, font));
+            const room = Math.min(subBox.h, maxBottom - subBox.y);
+            if (room >= font.lineHeight * 0.5) {
+              const maxLines = Math.max(1, Math.floor(room / font.lineHeight + 0.25));
+              shapes.push(textShape(x, y, subBox, item, subText, maxLines, font));
+            }
           }
         };
         for (const child of view.body.childNodes) emitBodyNode(child);
@@ -11185,7 +11298,7 @@ function previewLink(id, local, target = null, forceRight = false, startSide = n
   const here = worldPoint(local);
   const to = target ? cardRect(nodeBy(target)) : { x: here.x, y: here.y, w: 0, h: 0 };
   preview.setAttribute('d', linkCurve(from, to, forceRight, 'curve', undefined, startSide).path);
-  preview.hidden = false;
+  setPreviewHidden(false);
 }
 
 function updateDrag(active, dx, dy) {
@@ -11578,7 +11691,7 @@ function endPointer(event) {
     }
   } else if (active.kind === 'port') {
     for (const view of cardIndex.values()) view.element.classList.remove('link-target');
-    preview.hidden = true;
+    setPreviewHidden(true);
     const target = cardUnder(event);
     if (active.moved && target && target !== active.from) connect(active.from, target);
     else if (active.moved && !target && viewport.contains(document.elementFromPoint(event.clientX, event.clientY))) {
@@ -11605,7 +11718,7 @@ function cancelGesture() {
   if (active?.matrix) paintMatrixDrop(null);
   $('#alignment-layer').replaceChildren();
   box.hidden = true;
-  preview.hidden = true;
+  setPreviewHidden(true);
   for (const view of cardIndex.values()) view.element.classList.remove('link-target');
   paintMode();
   if (wasCameraGesture) paintView(true);
@@ -11621,11 +11734,17 @@ function nudge(key, shift) {
     return;
   }
   checkpoint();
+  const movedDeltas = new Map();
   for (const id of ids) {
     const node = nodeBy(id);
-    node.x = coordinate(node.x + x * amount);
-    node.y = coordinate(node.y + y * amount);
+    const nextX = coordinate(node.x + x * amount);
+    const nextY = coordinate(node.y + y * amount);
+    movedDeltas.set(id, { dx: nextX - node.x, dy: nextY - node.y });
+    node.x = nextX;
+    node.y = nextY;
   }
+  shiftFoldedDescendants(movedDeltas);
+  CanvasViews.resetFrameBoxesForMoved(ids);
   render();
   queueSave();
 }
@@ -11962,7 +12081,7 @@ viewport.addEventListener('pointermove', movePointer);
 window.addEventListener('pointerup', endPointer);
 window.addEventListener('pointercancel', endPointer);
 viewport.addEventListener('pointerleave', () => {
-  if (!gesture) preview.hidden = true;
+  if (!gesture) setPreviewHidden(true);
   clearTimeout(hoverFocusTimer);
   if (hoveredCardId) { hoveredCardId = null; updateHoverHighlight(); }
 });
@@ -12101,6 +12220,7 @@ function navigateMap(event, geometry) {
 }
 minimap.addEventListener('pointerdown', event => {
   if (event.button !== 0 || !mapGeometry) return;
+  if (inlineEdit) finishInline({ keepFocus: false });
   cancelCameraAnimation();
   mapDrag = { id: event.pointerId, geometry: { ...mapGeometry } };
   minimap.setPointerCapture(event.pointerId);
@@ -12223,13 +12343,13 @@ document.addEventListener('keydown', event => {
     return;
   }
   if (event.target.closest?.('button:not([data-card-fold]), summary, a')) return;
-  if (event.key.startsWith('Arrow') && !event.target.closest('[data-card-fold]')) {
+  if (event.key.startsWith('Arrow') && !event.target.closest?.('[data-card-fold]')) {
     event.preventDefault();
     if (event.altKey) nudge(event.key, event.shiftKey);
     else navigateSelection(event.key, event.shiftKey);
     return;
   }
-  if (event.altKey || event.target.closest('[data-card-fold]')) return;
+  if (event.altKey || event.target.closest?.('[data-card-fold]')) return;
   if (event.code === 'Space') {
     event.preventDefault();
     if (!spaceHeld) {

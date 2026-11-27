@@ -36,14 +36,17 @@ export function sha256Hex(value) {
 }
 
 export function canonicalJSON(value) {
-  if (Array.isArray(value)) return `[${value.map(canonicalJSON).join(',')}]`;
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => (item === undefined ? 'null' : canonicalJSON(item))).join(',')}]`;
+  }
   if (value !== null && typeof value === 'object') {
     const entries = Object.keys(value)
+      .filter((key) => value[key] !== undefined)
       .sort()
       .map((key) => `${JSON.stringify(key)}:${canonicalJSON(value[key])}`);
     return `{${entries.join(',')}}`;
   }
-  return JSON.stringify(value);
+  return value === undefined ? 'null' : JSON.stringify(value);
 }
 
 export function boardDigest(board) {
@@ -71,6 +74,55 @@ function safeLinkHref(url) {
   }
 }
 
+function cleanSourceUrl(rawUrl) {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!trimmed || Buffer.byteLength(trimmed, 'utf8') > 4096) return null;
+  const ext = safeLinkHref(trimmed);
+  if (ext) return Buffer.byteLength(ext, 'utf8') <= 4096 ? ext : null;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/[\u0000-\u001f\u007f]/.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+function unescapeHtml(text) {
+  return String(text || '')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&amp;', '&');
+}
+
+function extractBodyWithLinks(node) {
+  const plain = typeof node?.body === 'string' ? node.body : '';
+  const rich = typeof node?.richBody === 'string' ? node.richBody : '';
+  if (!rich || !/<a\b/i.test(rich)) return plain;
+  const anchorRe = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>/gi;
+  const hrefs = [];
+  for (const m of rich.matchAll(anchorRe)) {
+    const href = safeLinkHref(unescapeHtml(m[1] ?? m[2] ?? ''));
+    if (href) hrefs.push(href);
+  }
+  if (!hrefs.length || hrefs.every((href) => plain.includes(href) || plain.includes(href.replace(/\/$/, '')))) {
+    return plain;
+  }
+  const withMdLinks = rich
+    .replace(/<img\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi, '')
+    .replace(anchorRe, (_, dHref, sHref, inner) => {
+      const href = safeLinkHref(unescapeHtml(dHref ?? sHref ?? ''));
+      const label = unescapeHtml(inner.replace(/<[^>]+>/g, '')).trim();
+      return href && label ? `[${label}](${href})` : label;
+    })
+    .replace(/<li\b[^>]*\bdata-done\s*=\s*(?:"true"|'true')[^>]*>/gi, '\n- [x] ')
+    .replace(/<li\b[^>]*\bdata-done\s*=\s*(?:"false"|'false')[^>]*>/gi, '\n- [ ] ')
+    .replace(/<li\b[^>]*>/gi, '\n- ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|h[1-6]|blockquote|pre)>/gi, '\n')
+    .replace(/<[^>]+>/g, '');
+  return unescapeHtml(withMdLinks).replace(/^\n+/, '').replace(/\n+$/, '').replace(/\n{3,}/g, '\n\n');
+}
+
 function renderInlineLinksHtml(text) {
   const linkRe = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）/g;
   let out = '';
@@ -91,7 +143,7 @@ function renderInlineLinksHtml(text) {
 
 function bodyToRichHtml(body) {
   if (!body) return '';
-  const lines = body.split('\n');
+  const lines = body.split(/\r?\n/);
   const checklistRe = /^(\s*[-*]\s*\[)([ xX✓])(\]\s+)(.*)$/;
   const out = [];
   let inList = false;
@@ -918,6 +970,12 @@ export function resolveBoard(space, { boardId, boardName } = {}) {
   return space.boards.find((b) => b.id === space.activeId) ?? space.boards[0];
 }
 
+function compareNodeOrder(a, b) {
+  const oa = Number.isFinite(a?.order) ? a.order : Infinity;
+  const ob = Number.isFinite(b?.order) ? b.order : Infinity;
+  return oa - ob || (a?.y ?? 0) - (b?.y ?? 0) || (a?.x ?? 0) - (b?.x ?? 0) || String(a?.id ?? '').localeCompare(String(b?.id ?? ''));
+}
+
 function buildBranchChildrenMap(board) {
   const nodeMap = new Map(board.nodes.map((n) => [n.id, n]));
   const children = new Map();
@@ -929,7 +987,7 @@ function buildBranchChildrenMap(board) {
     if (!parentOf.has(e.to)) parentOf.set(e.to, e.from);
   }
   for (const [, list] of children) {
-    list.sort((a, b) => (nodeMap.get(a)?.order ?? 0) - (nodeMap.get(b)?.order ?? 0));
+    list.sort((a, b) => compareNodeOrder(nodeMap.get(a), nodeMap.get(b)));
   }
   return { nodeMap, children, parentOf };
 }
@@ -937,13 +995,13 @@ function buildBranchChildrenMap(board) {
 function findRootIds(board, parentOf) {
   const configuredRoot = board.settings?.layout?.rootId;
   const roots = [];
-  if (configuredRoot && board.nodes.some((n) => n.id === configuredRoot)) {
+  if (configuredRoot && !parentOf.has(configuredRoot) && board.nodes.some((n) => n.id === configuredRoot)) {
     roots.push(configuredRoot);
   }
-  for (const n of [...board.nodes].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))) {
+  for (const n of [...board.nodes].sort(compareNodeOrder)) {
     if (!parentOf.has(n.id) && !roots.includes(n.id)) roots.push(n.id);
   }
-  if (roots.length === 0 && board.nodes.length > 0) roots.push(board.nodes[0].id);
+  if (roots.length === 0 && board.nodes.length > 0) roots.push([...board.nodes].sort(compareNodeOrder)[0].id);
   return roots;
 }
 
@@ -961,7 +1019,7 @@ function recomputeBoardOrder(board) {
     for (const c of children.get(id) || []) walk(c);
   }
   for (const r of roots) walk(r);
-  for (const n of board.nodes) {
+  for (const n of [...board.nodes].sort(compareNodeOrder)) {
     if (!visited.has(n.id)) n.order = nextOrder++;
   }
 }
@@ -990,7 +1048,7 @@ function buildOutlineTree(board) {
     }
   }
   for (const [, list] of children) {
-    list.sort((a, b) => (nodeMap.get(a)?.order ?? 0) - (nodeMap.get(b)?.order ?? 0));
+    list.sort((a, b) => compareNodeOrder(nodeMap.get(a), nodeMap.get(b)));
   }
   return { nodeMap, children, parentOf };
 }
@@ -1041,7 +1099,8 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           health = JSON.parse(h.body);
           mode = 'live';
         } catch (err) {
-          if (err instanceof CanvasToolError && err.code !== 'unauthorized') throw err;
+          const isMissingHealth = err instanceof CanvasToolError && err.code === 'http_error' && /\b404\b/.test(err.message);
+          if (err instanceof CanvasToolError && err.code !== 'unauthorized' && !isMissingHealth) throw err;
           mode = checkDirectoryLock(cfg.dataDir) ? 'locked_or_unauthorized' : 'offline';
         }
       } else if (checkDirectoryLock(cfg.dataDir)) {
@@ -1110,7 +1169,7 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         seen.add(id);
         const n = nodeMap.get(id);
         const kids = children.get(id) || [];
-        const firstLine = (n.body || '').split('\n')[0]?.slice(0, 120) || '';
+        const firstLine = [...((n.body || '').split(/\r?\n/)[0] || '')].slice(0, 120).join('');
         const item = {
           id: n.id,
           title: n.title,
@@ -1159,7 +1218,7 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         collect(args.branchRootId, 0);
         candidateIds = collected;
       } else {
-        candidateIds = [...board.nodes].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map((n) => n.id);
+        candidateIds = [...board.nodes].sort(compareNodeOrder).map((n) => n.id);
       }
 
       const q = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
@@ -1170,15 +1229,16 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         if (!n) continue;
         if (args.status && n.status !== args.status) continue;
         if (args.tone && n.tone !== args.tone) continue;
+        const bodyText = extractBodyWithLinks(n);
         if (q) {
           const sourceText = (n.sources || []).map((s) => `${s.label} ${s.url || ''}`).join(' ');
-          const hay = `${n.id}\n${n.title}\n${n.body}\n${n.note || ''}\n${sourceText}\n${(n.tags || []).join(' ')}`.toLowerCase();
+          const hay = `${n.id}\n${n.title}\n${bodyText}\n${n.note || ''}\n${sourceText}\n${(n.tags || []).join(' ')}`.toLowerCase();
           if (!hay.includes(q)) continue;
         }
         matched.push({
           id: n.id,
           title: n.title,
-          body: n.body,
+          body: bodyText,
           tone: n.tone,
           parentId: parentOf.get(n.id) ?? null,
           childIds: children.get(n.id) || [],
@@ -1218,7 +1278,11 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           return board.edges
             .filter((e) => e.kind === 'branch' && e.from === parentId)
             .map((e) => e.to)
-            .sort((a, b) => (nodeMap.get(a)?.order ?? 0) - (nodeMap.get(b)?.order ?? 0));
+            .sort((a, b) => compareNodeOrder(nodeMap.get(a), nodeMap.get(b)));
+        }
+
+        function currentParentOf(cardId) {
+          return board.edges.find((e) => e.kind === 'branch' && e.to === cardId)?.from ?? null;
         }
 
         function wouldCreateCycle(fromId, toId) {
@@ -1265,8 +1329,12 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           }
         }
 
-        const validTagIds = new Set((board.settings?.tags || []).map((t) => t.id));
-        const layout = board.settings?.layout || {};
+        const rawBoardTags = Array.isArray(board.settings?.tags) ? board.settings.tags : [];
+        const validTagIds = new Set(rawBoardTags.filter((t) => t && typeof t.id === 'string').map((t) => t.id));
+        const layout =
+          board.settings?.layout && typeof board.settings.layout === 'object' && !Array.isArray(board.settings.layout)
+            ? board.settings.layout
+            : {};
         const levelGap = Number.isFinite(layout.levelGap) ? layout.levelGap : 76;
         const nodeGap = Number.isFinite(layout.nodeGap) ? layout.nodeGap : 24;
 
@@ -1373,12 +1441,17 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
               delete node.sources;
             } else {
               if (!Array.isArray(spec.sources)) throw new CanvasToolError('sources 必须是数组。', 'invalid_args');
-              const cleaned = spec.sources
-                .filter((s) => s && typeof s.label === 'string' && s.label.trim())
-                .map((s) => ({
-                  label: s.label.trim(),
-                  ...(typeof s.url === 'string' && s.url.trim() ? { url: s.url.trim() } : {}),
-                }));
+              const cleaned = [];
+              for (const s of spec.sources) {
+                if (!s || typeof s.label !== 'string' || !s.label.trim()) continue;
+                const entry = { label: s.label.trim() };
+                if (typeof s.url === 'string' && s.url.trim()) {
+                  const safeUrl = cleanSourceUrl(s.url);
+                  if (!safeUrl) throw new CanvasToolError(`来源链接无效或不安全：${s.url}`, 'invalid_args');
+                  entry.url = safeUrl;
+                }
+                cleaned.push(entry);
+              }
               if (cleaned.length === 0) delete node.sources;
               else node.sources = cleaned;
             }
@@ -1395,8 +1468,9 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           }
           if (spec.tags !== undefined) {
             if (!Array.isArray(spec.tags)) throw new CanvasToolError('tags 必须是数组。', 'invalid_args');
-            if (spec.tags.length === 0) delete node.tags;
-            else node.tags = spec.tags.filter(isValidId);
+            const cleanTags = spec.tags.filter(isValidId);
+            if (cleanTags.length === 0) delete node.tags;
+            else node.tags = cleanTags;
           }
           if (spec.pinned !== undefined) {
             if (spec.pinned) node.pinned = true;
@@ -1404,18 +1478,32 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           }
           if (spec.style !== undefined) {
             if (spec.style === null) delete node.style;
-            else node.style = spec.style;
+            else if (typeof spec.style === 'object' && !Array.isArray(spec.style)) node.style = spec.style;
+            else throw new CanvasToolError(`卡片 style 必须是对象：${spec.id}`, 'invalid_args');
           }
           if (spec.branchStyle !== undefined) {
             if (spec.branchStyle === null) delete node.branchStyle;
-            else node.branchStyle = spec.branchStyle;
+            else if (typeof spec.branchStyle === 'object' && !Array.isArray(spec.branchStyle)) node.branchStyle = spec.branchStyle;
+            else throw new CanvasToolError(`卡片 branchStyle 必须是对象：${spec.id}`, 'invalid_args');
           }
+
+          const prevParentId = isNew ? null : currentParentOf(node.id);
+          const targetParentId =
+            spec.parentId === null || spec.parentId === ''
+              ? null
+              : spec.parentId !== undefined
+                ? spec.parentId
+                : prevParentId;
+
           if (spec.beforeSiblingId !== undefined && spec.beforeSiblingId !== null) {
             if (spec.beforeSiblingId === node.id) {
               throw new CanvasToolError(`beforeSiblingId 不能指向卡片自身：${spec.beforeSiblingId}`, 'invalid_args');
             }
             if (!nodeMap.has(spec.beforeSiblingId)) {
               throw new CanvasToolError(`找不到参照同级卡片 beforeSiblingId：${spec.beforeSiblingId}`, 'node_not_found');
+            }
+            if (currentParentOf(spec.beforeSiblingId) !== targetParentId) {
+              throw new CanvasToolError(`beforeSiblingId 不在目标父卡片下：${spec.beforeSiblingId}`, 'invalid_args');
             }
           }
           if (spec.afterSiblingId !== undefined && spec.afterSiblingId !== null) {
@@ -1424,6 +1512,9 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
             }
             if (!nodeMap.has(spec.afterSiblingId)) {
               throw new CanvasToolError(`找不到参照同级卡片 afterSiblingId：${spec.afterSiblingId}`, 'node_not_found');
+            }
+            if (currentParentOf(spec.afterSiblingId) !== targetParentId) {
+              throw new CanvasToolError(`afterSiblingId 不在目标父卡片下：${spec.afterSiblingId}`, 'invalid_args');
             }
           }
 
@@ -1436,6 +1527,7 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
             ensureBranchEdge(spec.parentId, node.id);
           }
 
+          const parentChanged = !isNew && prevParentId !== currentParentOf(node.id);
           const depthChanged = !isNew && node.tone === 'topic' && depthOf(node.id) !== prevDepth;
           if (!Number.isFinite(spec.h) && (isNew || ((heightFieldsChanged || depthChanged) && !node.richBody?.includes('<img ')))) {
             node.h = estimateCardHeight(node, { depth: depthOf(node.id), validTagIds });
@@ -1473,7 +1565,7 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
             node.order = (nodeMap.get(spec.beforeSiblingId).order ?? 0) - 0.5;
           } else if (spec.afterSiblingId) {
             node.order = (nodeMap.get(spec.afterSiblingId).order ?? 0) + 0.5;
-          } else if (spec.parentId && isNew) {
+          } else if (spec.parentId && (isNew || parentChanged)) {
             const sibOrders = getChildrenIds(spec.parentId)
               .filter((cid) => cid !== node.id)
               .map((cid) => nodeMap.get(cid)?.order ?? 0);

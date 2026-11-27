@@ -990,6 +990,23 @@ function autoArrange() {
   if (result) applyLayout(ids, { options, scope, result });
 }
 
+function shiftFoldedDescendants(movedDeltas) {
+  const current = board();
+  if (!current.settings.folded.length || !movedDeltas.size) return;
+  const tree = hierarchy || CanvasLayout.tree(current.nodes, current.edges);
+  const foldedSet = new Set(current.settings.folded);
+  for (const [id, delta] of movedDeltas) {
+    if (!foldedSet.has(id) || (!delta.dx && !delta.dy)) continue;
+    for (const descId of CanvasLayout.foldedDescendants(tree, [id])) {
+      if (movedDeltas.has(descId)) continue;
+      const desc = nodeBy(descId);
+      if (!desc) continue;
+      desc.x = coordinate(desc.x + delta.dx);
+      desc.y = coordinate(desc.y + delta.dy);
+    }
+  }
+}
+
 function applyLayout(ids, { scope, options, result, edits, anchorId }, targetCamera = camera, beforeOverride = null) {
   const before = beforeOverride || capturePositions();
   const current = board();
@@ -1015,8 +1032,14 @@ function applyLayout(ids, { scope, options, result, edits, anchorId }, targetCam
     return;
   }
   checkpoint(true);
-  for (const node of moved) Object.assign(edits?.get(node.id) || node, result.positions.get(node.id));
+  const movedDeltas = new Map();
+  for (const node of moved) {
+    const nextPos = result.positions.get(node.id);
+    movedDeltas.set(node.id, { dx: nextPos.x - node.x, dy: nextPos.y - node.y });
+    Object.assign(edits?.get(node.id) || node, nextPos);
+  }
   if (edits?.size) current.nodes = current.nodes.map(node => edits.get(node.id) || node);
+  if (movedDeltas.size) shiftFoldedDescendants(movedDeltas);
   if (moved.length) CanvasViews.resetFrameBoxesForMoved(moved.map(node => node.id));
   settings.layout = nextLayout;
   settings.guides = nextGuides;
@@ -1037,9 +1060,17 @@ function alignSelection(command) {
   if (nodes.every(node => result.get(node.id).x === node.x && result.get(node.id).y === node.y)) return;
   const before = capturePositions();
   applyChange(() => {
+    const movedDeltas = new Map();
     for (const [id, position] of result) {
-      Object.assign(nodeBy(id), { x: coordinate(position.x), y: coordinate(position.y) });
+      const node = nodeBy(id);
+      const nextX = coordinate(position.x);
+      const nextY = coordinate(position.y);
+      if (nextX !== node.x || nextY !== node.y) {
+        movedDeltas.set(id, { dx: nextX - node.x, dy: nextY - node.y });
+      }
+      Object.assign(node, { x: nextX, y: nextY });
     }
+    shiftFoldedDescendants(movedDeltas);
     CanvasViews.resetFrameBoxesForMoved([...result.keys()]);
   });
   animatePositions(before);

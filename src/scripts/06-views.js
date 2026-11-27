@@ -561,8 +561,10 @@ const CanvasViews = (() => {
     dropTarget = null;
   }
 
+  const targetEl = event => event.target instanceof Element ? event.target : event.target?.parentElement;
+
   function startDrag(event) {
-    const grip = event.target.closest('[data-view-drag]');
+    const grip = targetEl(event)?.closest('[data-view-drag]');
     if (!grip || !event.dataTransfer) return;
     clearDrag();
     const id = grip.dataset.viewDrag;
@@ -577,7 +579,7 @@ const CanvasViews = (() => {
 
   function dragOver(event) {
     if (!dragging) return;
-    const row = event.target.closest('[data-view-row]');
+    const row = targetEl(event)?.closest('[data-view-row]');
     const id = row?.dataset.viewRow;
     if (dropTarget) delete dropTarget.dataset.dropSide;
     dropTarget = null;
@@ -748,7 +750,7 @@ const CanvasViews = (() => {
 
   function drop(event) {
     if (!dragging) return;
-    const row = event.target.closest('[data-view-row]');
+    const row = targetEl(event)?.closest('[data-view-row]');
     if (!row || row !== dropTarget) return clearDrag();
     event.preventDefault();
     const source = dragging.id;
@@ -1172,8 +1174,15 @@ const CanvasViews = (() => {
 
   function mount() {
     const panel = $('#views-panel');
+    panel.tabIndex = -1;
+    panel.addEventListener('pointerdown', event => {
+      if (inlineEdit) finishInline({ keepFocus: true });
+      if (!targetEl(event)?.closest('button, input, select, textarea, a, [tabindex], [draggable="true"]')) {
+        panel.focus({ preventScroll: true });
+      }
+    }, true);
     const listener = event => {
-      const button = event.target.closest('button');
+      const button = targetEl(event)?.closest('button');
       if (!button) return;
       if (button.dataset.frameSwatch) {
         updateFrame('color', button.dataset.frameSwatch);
@@ -1191,6 +1200,7 @@ const CanvasViews = (() => {
     $('#view-focus-strip').addEventListener('click', listener);
     $('#view-filter-strip')?.addEventListener('click', listener);
     panel.addEventListener('change', event => {
+      if (inlineEdit) finishInline({ keepFocus: true });
       const { id, value } = event.target;
       switch (id) {
         case 'view-status': filter.status = value; render(); break;
@@ -1202,15 +1212,20 @@ const CanvasViews = (() => {
       }
     });
     panel.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && isFocused()) {
+      const mod = event.metaKey || event.ctrlKey;
+      const key = event.key.toLowerCase();
+      if (mod && key === 'k') return;
+      if (mod && ['z', 'y', 's'].includes(key) && !targetEl(event)?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+      event.stopPropagation();
+      if (event.key === 'Escape') {
         event.preventDefault();
-        event.stopPropagation();
-        exitFocus();
+        if (isFocused()) exitFocus();
+        else close();
         focusCanvas();
       }
     });
     $('#frames').addEventListener('click', event => {
-      const id = event.target.closest('[data-frame-handle]')?.dataset.frameHandle;
+      const id = targetEl(event)?.closest('[data-frame-handle]')?.dataset.frameHandle;
       if (id && event.detail === 0) selectFrame(id);
     });
     const outline = $('#view-outline-list');

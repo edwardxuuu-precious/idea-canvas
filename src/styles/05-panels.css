@@ -280,7 +280,7 @@
   position: absolute; left: 0; top: 0; border-radius: 14px; pointer-events: none;
   background: var(--frame-bg);
   border: 1px solid var(--frame-border);
-  transition: border-color .14s ease, background-color .14s ease, box-shadow .14s ease;
+  transition: box-shadow .14s ease;
 }
 .canvas-frame:hover, .canvas-frame.is-selected {
   border-color: color-mix(in srgb, var(--frame-tint) 58%, transparent);

@@ -30,7 +30,7 @@
   border-radius: 14px;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 16px -4px rgba(15, 23, 42, 0.06);
   cursor: grab; pointer-events: auto;
-  transition: box-shadow .16s ease, border-color .16s ease, opacity .16s ease;
+  transition: box-shadow .16s ease, opacity .16s ease;
 }
 .card:not([data-tone="topic"]):not([data-shape="plain"]):not([data-profile="empty"]):not([data-custom-fill]) {
   background-image: linear-gradient(180deg, color-mix(in srgb, var(--card-accent) 5%, transparent) 0%, transparent 48px);

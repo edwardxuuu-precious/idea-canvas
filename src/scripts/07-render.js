@@ -1287,10 +1287,14 @@ function setSelected(ids, edgeId = null) {
   CanvasViews.refresh();
 }
 
+function setPreviewHidden(hidden) {
+  preview.toggleAttribute('hidden', hidden);
+}
+
 function setMode(next) {
   mode = next;
   linkSource = null;
-  preview.hidden = true;
+  setPreviewHidden(true);
   for (const tool of ['select', 'hand', 'link']) controls['mode-' + tool].setAttribute('aria-pressed', tool === next);
   paintMode();
   renderSelection();
@@ -1317,6 +1321,10 @@ function render() {
   controls.redo.disabled = !future.length;
   hierarchy = CanvasLayout.tree(current.nodes, current.edges);
   visibility = CanvasViews.visibility(hierarchy);
+  if (inlineEdit && !inlineEdit.isNew && (!nodeBy(inlineEdit.node.id) || visibility.hidden.has(inlineEdit.node.id))) {
+    finishInline({ keepFocus: true });
+    return;
+  }
   if (selection.kind === 'cards') selection.ids = new Set([...selection.ids].filter(id => nodeBy(id) && !visibility.hidden.has(id)));
   else {
     const edge = chosenEdge();

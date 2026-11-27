@@ -130,7 +130,7 @@ function previewLink(id, local, target = null, forceRight = false, startSide = n
   const here = worldPoint(local);
   const to = target ? cardRect(nodeBy(target)) : { x: here.x, y: here.y, w: 0, h: 0 };
   preview.setAttribute('d', linkCurve(from, to, forceRight, 'curve', undefined, startSide).path);
-  preview.hidden = false;
+  setPreviewHidden(false);
 }
 
 function updateDrag(active, dx, dy) {
@@ -523,7 +523,7 @@ function endPointer(event) {
     }
   } else if (active.kind === 'port') {
     for (const view of cardIndex.values()) view.element.classList.remove('link-target');
-    preview.hidden = true;
+    setPreviewHidden(true);
     const target = cardUnder(event);
     if (active.moved && target && target !== active.from) connect(active.from, target);
     else if (active.moved && !target && viewport.contains(document.elementFromPoint(event.clientX, event.clientY))) {
@@ -550,7 +550,7 @@ function cancelGesture() {
   if (active?.matrix) paintMatrixDrop(null);
   $('#alignment-layer').replaceChildren();
   box.hidden = true;
-  preview.hidden = true;
+  setPreviewHidden(true);
   for (const view of cardIndex.values()) view.element.classList.remove('link-target');
   paintMode();
   if (wasCameraGesture) paintView(true);
@@ -566,11 +566,17 @@ function nudge(key, shift) {
     return;
   }
   checkpoint();
+  const movedDeltas = new Map();
   for (const id of ids) {
     const node = nodeBy(id);
-    node.x = coordinate(node.x + x * amount);
-    node.y = coordinate(node.y + y * amount);
+    const nextX = coordinate(node.x + x * amount);
+    const nextY = coordinate(node.y + y * amount);
+    movedDeltas.set(id, { dx: nextX - node.x, dy: nextY - node.y });
+    node.x = nextX;
+    node.y = nextY;
   }
+  shiftFoldedDescendants(movedDeltas);
+  CanvasViews.resetFrameBoxesForMoved(ids);
   render();
   queueSave();
 }
@@ -907,7 +913,7 @@ viewport.addEventListener('pointermove', movePointer);
 window.addEventListener('pointerup', endPointer);
 window.addEventListener('pointercancel', endPointer);
 viewport.addEventListener('pointerleave', () => {
-  if (!gesture) preview.hidden = true;
+  if (!gesture) setPreviewHidden(true);
   clearTimeout(hoverFocusTimer);
   if (hoveredCardId) { hoveredCardId = null; updateHoverHighlight(); }
 });
@@ -1046,6 +1052,7 @@ function navigateMap(event, geometry) {
 }
 minimap.addEventListener('pointerdown', event => {
   if (event.button !== 0 || !mapGeometry) return;
+  if (inlineEdit) finishInline({ keepFocus: false });
   cancelCameraAnimation();
   mapDrag = { id: event.pointerId, geometry: { ...mapGeometry } };
   minimap.setPointerCapture(event.pointerId);
@@ -1168,13 +1175,13 @@ document.addEventListener('keydown', event => {
     return;
   }
   if (event.target.closest?.('button:not([data-card-fold]), summary, a')) return;
-  if (event.key.startsWith('Arrow') && !event.target.closest('[data-card-fold]')) {
+  if (event.key.startsWith('Arrow') && !event.target.closest?.('[data-card-fold]')) {
     event.preventDefault();
     if (event.altKey) nudge(event.key, event.shiftKey);
     else navigateSelection(event.key, event.shiftKey);
     return;
   }
-  if (event.altKey || event.target.closest('[data-card-fold]')) return;
+  if (event.altKey || event.target.closest?.('[data-card-fold]')) return;
   if (event.code === 'Space') {
     event.preventDefault();
     if (!spaceHeld) {

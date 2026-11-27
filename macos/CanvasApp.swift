@@ -219,7 +219,7 @@ final class CanvasApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
                 "return window.ideaCanvasBeforeQuit ? await window.ideaCanvasBeforeQuit() : true;",
                 arguments: [:], in: nil, contentWorld: .page
             )
-            if saved as? Bool == true {
+            if saved as? Bool == true || self.webView == nil {
                 self.terminationPending = false
                 sender.reply(toApplicationShouldTerminate: true)
                 return
@@ -449,6 +449,7 @@ final class CanvasApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         self.webView = nil
+        if terminationPending { return }
         stopLaunching(message: "画布窗口意外关闭。重新打开桌面入口可以读取已保存到本机的内容。")
     }
 

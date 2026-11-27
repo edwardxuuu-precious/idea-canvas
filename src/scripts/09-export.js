@@ -127,13 +127,21 @@ const CanvasExport = (() => {
     return {
       css: `${style.fontStyle === 'italic' ? 'italic ' : ''}${style.fontWeight} ${size}px ${style.fontFamily}`,
       size, weight: style.fontWeight, family: style.fontFamily,
+      letterSpacing: parseFloat(style.letterSpacing) || 0,
       lineHeight: parseFloat(style.lineHeight) || size * 1.4, color: color(style.color, '#0f172a'),
     };
   }
 
   function wrap(text, font, width, maxLines = Infinity) {
     measure.font = font.css;
-    const fits = line => measure.measureText(line).width <= width;
+    const spacing = font.letterSpacing || 0;
+    const textWidth = line => {
+      const base = measure.measureText(line).width;
+      if (!spacing) return base;
+      const count = [...line].length;
+      return count > 1 ? Math.max(0, base + spacing * (count - 1)) : base;
+    };
+    const fits = line => textWidth(line) <= width;
     const lines = [];
     for (const paragraph of text.split(/\r?\n/)) {
       let line = '';
@@ -258,7 +266,7 @@ const CanvasExport = (() => {
         }
       } else {
         const bottomPad = parseFloat(getComputedStyle(card.querySelector('.card-copy')).paddingBottom) || 12;
-        const maxBottom = h - bottomPad;
+        const maxBottom = Math.min(bodyBox.y + bodyBox.h, h - bottomPad);
         const cardRectBox = card.getBoundingClientRect();
         const domScale = cardRectBox.width && card.offsetWidth ? cardRectBox.width / card.offsetWidth : 1;
         const emitBodyNode = item => {
@@ -276,14 +284,22 @@ const CanvasExport = (() => {
               h: Math.max(14, r.height / domScale),
             };
             const font = fontOf(item.parentElement || view.body);
-            const maxLines = Math.max(1, Math.floor(Math.min(relBox.h, maxBottom - relBox.y) / font.lineHeight + 0.25));
-            if (relBox.y < maxBottom) shapes.push(textShape(x, y, relBox, view.body, text, maxLines, font));
+            const room = Math.min(relBox.h, maxBottom - relBox.y);
+            if (relBox.y < maxBottom - 2 && room >= font.lineHeight * 0.5) {
+              const maxLines = Math.max(1, Math.floor(room / font.lineHeight + 0.25));
+              shapes.push(textShape(x, y, relBox, view.body, text, maxLines, font));
+            }
             return;
           }
           if (item.nodeType !== Node.ELEMENT_NODE) return;
           if (item.tagName === 'IMG') {
             const bImgBox = boxIn(item, card);
-            if (bImgBox?.w && bImgBox.h) shapes.push({ type: 'image', x: x + bImgBox.x, y: y + bImgBox.y, w: bImgBox.w, h: bImgBox.h, r: 7, src: item.src });
+            if (bImgBox?.w && bImgBox.h && bImgBox.y < maxBottom - 1) {
+              const availH = Math.min(bImgBox.h, maxBottom - bImgBox.y);
+              if (availH >= 8) {
+                shapes.push({ type: 'image', x: x + bImgBox.x, y: y + bImgBox.y, w: bImgBox.w, h: availH, r: 7, src: item.src });
+              }
+            }
             return;
           }
           if (item.querySelector('img')) {
@@ -292,10 +308,13 @@ const CanvasExport = (() => {
           }
           const subBox = boxIn(item, card);
           const subText = exportBodyText(item);
-          if (subBox && subText && subBox.y < maxBottom) {
+          if (subBox && subText && subBox.y < maxBottom - 2) {
             const font = fontOf(item);
-            const maxLines = Math.max(1, Math.floor(Math.min(subBox.h, maxBottom - subBox.y) / font.lineHeight + 0.25));
-            shapes.push(textShape(x, y, subBox, item, subText, maxLines, font));
+            const room = Math.min(subBox.h, maxBottom - subBox.y);
+            if (room >= font.lineHeight * 0.5) {
+              const maxLines = Math.max(1, Math.floor(room / font.lineHeight + 0.25));
+              shapes.push(textShape(x, y, subBox, item, subText, maxLines, font));
+            }
           }
         };
         for (const child of view.body.childNodes) emitBodyNode(child);

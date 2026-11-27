@@ -6,6 +6,30 @@
 
 ---
 
+## [2.2.5] (Build 23) - 2026-11-27
+
+完成全栈三路并行对抗代码审计（前端 + macOS Swift 宿主 + MCP 与三端契约），复现并一次性根治全部 20 项交互、WebKit 渲染、导出、崩溃退出与 MCP 数据契约缺陷。
+
+### 更新与修复清单（更新了什么 / 为什么更新 / 具体做了什么）
+
+1. **前端交互、WebKit 深色边框与导出修复（[src/styles/03-cards.css](src/styles/03-cards.css)、[src/styles/05-panels.css](src/styles/05-panels.css)、[src/scripts/04-layout.js](src/scripts/04-layout.js)、[src/scripts/05-inspector.js](src/scripts/05-inspector.js)、[src/scripts/06-views.js](src/scripts/06-views.js)、[src/scripts/07-render.js](src/scripts/07-render.js)、[src/scripts/08-editing-and-search.js](src/scripts/08-editing-and-search.js)、[src/scripts/09-export.js](src/scripts/09-export.js)、[src/scripts/11-input-and-startup.js](src/scripts/11-input-and-startup.js)）**
+   - **为什么**：`SVGPathElement` 不支持 `.hidden` 布尔属性导致 `#edge-preview` 连线预览线全程不可见；`WKWebView` 对 CSS 自定义变量 `--card-line` 执行 `border-color` 过渡会冻结边框色导致深色模式与导出残留亮白边框；`CanvasExport` 测宽忽略负字距会把单行英文标题截成 `…`，且含正文图片卡片在摘要模式下未按 `bodyBox` 裁切；点击小地图/侧栏或筛选隐藏不会提交 `inlineEdit`；微调/对齐/非树布局移动折叠父卡时未同步移动折叠子孙；`#views-panel` 允许 `Backspace` 误删画布卡片且大纲拖拽文本节点会抛 `TypeError`；行内纯文本粘贴在待办列表内会套入 `<div>` 并泄漏 `font-family`。
+   - **做了什么**：改用 `toggleAttribute('hidden', ...)` 控制 `#edge-preview`；移除 `.card` 与 `.canvas-frame` 上针对自定义颜色变量的 `border-color`/`background-color` 过渡；`CanvasExport` 测宽计入 `letter-spacing` 并对 `hasBodyImages` 严格裁切至 `bodyBox`；小地图/样式/视图侧栏操作及卡片被隐藏时自动提交 `inlineEdit`；新增 `shiftFoldedDescendants` 统一同步折叠子孙坐标并重置过期分区框；`#views-panel` 增加聚焦与按键拦截并用 `targetEl` 保护所有 `.closest` 调用；行内粘贴对单行纯文本走 `insertText`、在列表内多行粘贴生成干净同级 `<li>`。
+2. **macOS 桌面宿主退出竞态修复（[macos/CanvasApp.swift](macos/CanvasApp.swift)）**
+   - **为什么**：按 `⌘Q` 等待前端落盘期间若 `WKWebView` 进程意外崩溃，`webViewWebContentProcessDidTerminate` 与 `applicationShouldTerminate` 会各自弹窗，点「返回画布」后应用会残留无网页的僵尸空窗。
+   - **做了什么**：退出等待期间忽略重复崩溃弹窗，并在 `callAsyncJavaScript` 返回后检查 `self.webView == nil` 直接完成退出。
+3. **MCP 排序、超链接往返、状态探测与输入契约加固（[mcp/idea-canvas-mcp.mjs](mcp/idea-canvas-mcp.mjs)、[mcp/idea-canvas-mcp.test.mjs](mcp/idea-canvas-mcp.test.mjs)）**
+   - **为什么**：UI 新建无 `order` 卡片被按 `0` 排到最前、非根节点 `layout.rootId` 会破坏大纲与 `order`、`canvas_get_cards` 丢弃 `richBody` 超链接导致二次编辑丢失链接、`canonicalJSON` 遇到 `undefined` 输出非法 JSON、`canvas_status` 遇老版 HTTP `404` 直接报错、跨分支 `beforeSiblingId`/`afterSiblingId` 与改挂父卡未更新顺序、摘要 `slice(0, 120)` 劈断 Emoji 代理对、`bodyToRichHtml` 残留 `\r`、畸形 `settings`/`style`/`javascript:` 来源链接缺少边界校验。
+   - **做了什么**：统一 `compareNodeOrder`（`Infinity` + `(y, x, id)` 兜底），仅对真根节点前置 `layout.rootId`，新增 `extractBodyWithLinks` 还原 Markdown 链接实现无损读写往返，修复 `canonicalJSON` 跳过 `undefined` 键并映射数组项为 `null`，`canvas_status` 对 404 回落离线/锁检测，`canvas_get_outline` 改按码点截断、`bodyToRichHtml` 兼容 `\r\n`，并补全跨分支兄弟校验、改挂父卡尾序更新与 `style`/`tags`/`sources[].url` 安全边界校验。
+
+- **验证与回归测试**
+  - `bun test` 扩至 **34 条用例、21,635 次断言**，全部通过；无头 Chrome 与真实 macOS `WKWebView` 全部实测通过，零报错、零残留缺陷。
+- **版本标记与备份**
+  - Git 提交及标签：`v2.2.5`
+  - 备份归档目录：`dist/releases/v2.2.5-b23/`
+
+---
+
 ## [2.2.4] (Build 22) - 2026-11-27
 
 解决桌面端在 `> 100%` 放大浏览时因 `translate3d + scale` 位图拉伸导致的文字发虚问题，并按 947 张真实卡片 DOM 实测校准 MCP 卡片高度估算与默认间距。

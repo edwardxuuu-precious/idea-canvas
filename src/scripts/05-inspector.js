@@ -815,7 +815,10 @@ const CanvasInspector = (() => {
     body = $('#inspector-body');
     if (!panel) return;
     // A field can save on blur while the pointer is still down on another control.
-    panel.addEventListener('pointerdown', event => { activePointer = event.pointerId; }, true);
+    panel.addEventListener('pointerdown', event => {
+      if (inlineEdit) finishInline({ keepFocus: true });
+      activePointer = event.pointerId;
+    }, true);
     window.addEventListener('pointerup', finishPointer, true);
     window.addEventListener('pointercancel', finishPointer, true);
     window.addEventListener('blur', () => {

@@ -208,7 +208,7 @@ export function estimateCardHeight(cardOrTitle, bodyArg, hasMetaArg = false) {
     (hasChecklist ? 1 : 0);
 
   if (!rawBody) {
-    if (!title) return 38;
+    if (!title) return chips > 0 ? 76 : 38;
     const isTopic = tone === 'topic';
     let textWidth = 0;
     for (const ch of title) textWidth += ch.codePointAt(0) > 255 ? (isTopic ? 24 : 20) : (isTopic ? 13 : 11);
@@ -1410,13 +1410,24 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
             if (spec.branchStyle === null) delete node.branchStyle;
             else node.branchStyle = spec.branchStyle;
           }
-          if (spec.beforeSiblingId !== undefined && spec.beforeSiblingId !== null && !nodeMap.has(spec.beforeSiblingId)) {
-            throw new CanvasToolError(`找不到参照同级卡片 beforeSiblingId：${spec.beforeSiblingId}`, 'node_not_found');
+          if (spec.beforeSiblingId !== undefined && spec.beforeSiblingId !== null) {
+            if (spec.beforeSiblingId === node.id) {
+              throw new CanvasToolError(`beforeSiblingId 不能指向卡片自身：${spec.beforeSiblingId}`, 'invalid_args');
+            }
+            if (!nodeMap.has(spec.beforeSiblingId)) {
+              throw new CanvasToolError(`找不到参照同级卡片 beforeSiblingId：${spec.beforeSiblingId}`, 'node_not_found');
+            }
           }
-          if (spec.afterSiblingId !== undefined && spec.afterSiblingId !== null && !nodeMap.has(spec.afterSiblingId)) {
-            throw new CanvasToolError(`找不到参照同级卡片 afterSiblingId：${spec.afterSiblingId}`, 'node_not_found');
+          if (spec.afterSiblingId !== undefined && spec.afterSiblingId !== null) {
+            if (spec.afterSiblingId === node.id) {
+              throw new CanvasToolError(`afterSiblingId 不能指向卡片自身：${spec.afterSiblingId}`, 'invalid_args');
+            }
+            if (!nodeMap.has(spec.afterSiblingId)) {
+              throw new CanvasToolError(`找不到参照同级卡片 afterSiblingId：${spec.afterSiblingId}`, 'node_not_found');
+            }
           }
 
+          const prevDepth = isNew ? -1 : depthOf(node.id);
           const existingSibs = isNew && spec.parentId ? getChildrenIds(spec.parentId).filter((cid) => cid !== node.id) : [];
 
           if (spec.parentId === null || spec.parentId === '') {
@@ -1425,7 +1436,8 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
             ensureBranchEdge(spec.parentId, node.id);
           }
 
-          if (!Number.isFinite(spec.h) && (isNew || (heightFieldsChanged && !node.richBody?.includes('<img ')))) {
+          const depthChanged = !isNew && node.tone === 'topic' && depthOf(node.id) !== prevDepth;
+          if (!Number.isFinite(spec.h) && (isNew || ((heightFieldsChanged || depthChanged) && !node.richBody?.includes('<img ')))) {
             node.h = estimateCardHeight(node, { depth: depthOf(node.id), validTagIds });
           }
 

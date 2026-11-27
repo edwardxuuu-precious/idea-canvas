@@ -219,9 +219,10 @@ const CanvasExport = (() => {
       fill = color(gradient[0]);
       fill2 = color(gradient.at(-1));
     }
+    const rawStroke = parseFloat(style.borderTopWidth) || 0;
     shapes.push({
       type: 'rect', x, y, w, h, r: Math.min(parseFloat(style.borderTopLeftRadius) || 0, w / 2, h / 2),
-      fill, fill2, stroke: color(style.borderTopColor), strokeWidth: parseFloat(style.borderTopWidth) || 0,
+      fill, fill2, stroke: color(style.borderTopColor), strokeWidth: rawStroke > 0 ? Math.max(1, rawStroke) : 0,
       shadow: !isTransparent(fill),
     });
     const before = getComputedStyle(card, '::before');

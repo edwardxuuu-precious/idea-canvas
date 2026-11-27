@@ -1,22 +1,63 @@
+const supportsCrispZoom = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('zoom', '1.5');
+let worldZoom = 1;
+let crispZoomTimer = 0;
+
+function applyWorldTransform(left, top, settle = false) {
+  const s = camera.scale;
+  const wantCrisp = supportsCrispZoom && s > 1 + 1e-4;
+  const scaleMatches = Math.abs(s - worldZoom) < 1e-4;
+  const activeZoom = Boolean(cameraAnim?.zooming || nativeGesture || gesture?.kind === 'pinch');
+  if (settle || (!activeZoom && scaleMatches && (wantCrisp || worldZoom === 1))) {
+    clearTimeout(crispZoomTimer);
+    crispZoomTimer = 0;
+    const snapLeft = Math.round(left);
+    const snapTop = Math.round(top);
+    if (wantCrisp) {
+      worldZoom = s;
+      world.style.zoom = String(s);
+      world.style.transform = 'translate(' + (snapLeft / s) + 'px,' + (snapTop / s) + 'px)';
+    } else {
+      worldZoom = 1;
+      world.style.zoom = '';
+      world.style.transform = Math.abs(s - 1) < 1e-4
+        ? 'translate(' + snapLeft + 'px,' + snapTop + 'px)'
+        : 'translate(' + snapLeft + 'px,' + snapTop + 'px) scale(' + s + ')';
+    }
+    return;
+  }
+  worldZoom = 1;
+  world.style.zoom = '';
+  world.style.transform = 'translate3d(' + left + 'px,' + top + 'px,0) scale(' + s + ')';
+  clearTimeout(crispZoomTimer);
+  crispZoomTimer = setTimeout(() => {
+    crispZoomTimer = 0;
+    if (cameraAnim?.zooming || panInertiaFrame || nativeGesture || gesture?.kind === 'pinch' || gesture?.kind === 'pan') return;
+    const { width, height } = viewportSize();
+    applyWorldTransform(width / 2 - camera.x * camera.scale, height / 2 - camera.y * camera.scale, true);
+    positionSelectionBar();
+    positionSourcePopover();
+  }, 140);
+}
+
 function showBoardView() {
   cancelCameraAnimation();
   const current = board();
   if (current.view) {
     camera = { ...current.view };
-    paintView();
+    paintView(true);
   } else if (current.id === 'starter' && viewport.clientWidth < 710 && nodeBy('subject')) {
     const subject = cardRect(nodeBy('subject'));
-    setCamera(subject.x + subject.w / 2, subject.y + subject.h / 2, .88);
+    setCamera(subject.x + subject.w / 2, subject.y + subject.h / 2, .88, true);
   } else {
     fitView({ instant: true });
   }
 }
 
-function paintView() {
+function paintView(settle = false) {
   const { width, height } = viewportSize();
   const left = width / 2 - camera.x * camera.scale;
   const top = height / 2 - camera.y * camera.scale;
-  world.style.transform = 'translate3d(' + left + 'px,' + top + 'px,0) scale(' + camera.scale + ')';
+  applyWorldTransform(left, top, settle);
   viewport.style.setProperty('--canvas-scale', camera.scale);
   const spacing = board().settings.appearance.gridSize * camera.scale * (camera.scale < .5 ? 2 : 1) * (camera.scale < .22 ? 2 : 1);
   viewport.style.backgroundSize = spacing + 'px ' + spacing + 'px';

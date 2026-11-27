@@ -640,6 +640,7 @@ test('estimateCardHeight and canvas_upsert_cards calibrate height and respect bo
   expect(estimateCardHeight({ title: '短标题', body: '', tone: 'idea' })).toBe(42);
   expect(estimateCardHeight({ title: '短主题', body: '', tone: 'topic' })).toBe(52);
   expect(estimateCardHeight({ title: '', body: '', tone: 'idea' })).toBe(38);
+  expect(estimateCardHeight({ title: '', body: '', tone: 'idea', note: '补充说明' })).toBe(76);
 
   const linkH = estimateCardHeight({
     title: '链接测试',
@@ -707,6 +708,29 @@ test('estimateCardHeight and canvas_upsert_cards calibrate height and respect bo
     }, cfg);
     const afterImgEdit = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
     expect(afterImgEdit.boards[0].nodes.find((n) => n.id === 's0').h).toBe(340);
+
+    await runTool('canvas_upsert_cards', {
+      boardId: 'gap-board',
+      cards: [
+        { id: 'd1', parentId: 'home', title: '一级', body: '内容' },
+        { id: 'd2', parentId: 'd1', title: '二级', body: '内容' },
+        { id: 'moved-topic', tone: 'topic', title: '主题卡片标题', body: '一段正文说明' },
+      ],
+    }, cfg);
+    const beforeReparent = JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0].nodes.find((n) => n.id === 'moved-topic');
+    await runTool('canvas_upsert_cards', {
+      boardId: 'gap-board',
+      cards: [{ id: 'moved-topic', parentId: 'd2' }],
+    }, cfg);
+    const afterReparent = JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0].nodes.find((n) => n.id === 'moved-topic');
+    expect(afterReparent.h).toBeLessThan(beforeReparent.h);
+
+    await expect(
+      runTool('canvas_upsert_cards', { boardId: 'gap-board', cards: [{ id: 'self-ref', parentId: 'home', beforeSiblingId: 'self-ref' }] }, cfg),
+    ).rejects.toThrow(/不能指向卡片自身/);
+    await expect(
+      runTool('canvas_upsert_cards', { boardId: 'gap-board', cards: [{ id: 's1', afterSiblingId: 's1' }] }, cfg),
+    ).rejects.toThrow(/不能指向卡片自身/);
   } finally {
     fs.rmSync(cfg.dataDir, { recursive: true, force: true });
   }

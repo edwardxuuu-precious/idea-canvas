@@ -6,6 +6,27 @@
 
 ---
 
+## [2.2.4] (Build 22) - 2026-11-27
+
+解决桌面端在 `> 100%` 放大浏览时因 `translate3d + scale` 位图拉伸导致的文字发虚问题，并按 947 张真实卡片 DOM 实测校准 MCP 卡片高度估算与默认间距。
+
+### 更新与修复清单（更新了什么 / 为什么更新 / 具体做了什么）
+
+1. **放大清晰度与平滑缩放双态渲染（[src/scripts/07-render.js](src/scripts/07-render.js)、[src/scripts/03-workspace-sync.js](src/scripts/03-workspace-sync.js)、[src/scripts/09-export.js](src/scripts/09-export.js)、[src/scripts/11-input-and-startup.js](src/scripts/11-input-and-startup.js)）**
+   - **为什么**：原先 `#world` 全程使用 `transform: translate3d(x, y, 0) scale(s)`，在非 Retina 屏或任意小数倍率放大（如 `124%`、`165%`）时，WebKit 会把 `1x` 栅格化文字位图直接双线性放大并叠加亚像素平移，造成笔画发虚、发灰。
+   - **做了什么**：新增 `applyWorldTransform` 双态策略，缩放动画或双指/滚轮缩放过程中继续使用 GPU `translate3d + scale` 保持高帧率流畅；停止缩放后（及初始加载、缩放结束、平移/惯性结束、手势取消或窗口失焦时），当倍率 `> 100%` 时切换为原生 CSS `zoom` 配合整像素 `translate` 让 CoreText 直接按放大后字号重绘矢量字形，`<= 100%` 保持整像素 2D `translate + scale` 避免小字号下限触发卡片换行膨胀；在 `cancelGesture()` 中同步清理 `nativeGesture` 并强制落稳清晰态，避免捏合失焦后卡在模糊模式；同步修正 `CanvasExport` 在 `zoom > 1` 下读取边框宽度的下限保护。
+2. **MCP 卡片高度估算与画布间距校准（[mcp/idea-canvas-mcp.mjs](mcp/idea-canvas-mcp.mjs)、[mcp/idea-canvas-mcp.test.mjs](mcp/idea-canvas-mcp.test.mjs)）**
+   - **为什么**：旧版 `estimateCardHeight` 把右上角状态圆点误算为 `+34px` 底部元信息行，且未区分中英文字符宽度、行内链接 URL 与折叠已完成待办，导致估算高度虚高 50–95px；`canvas_upsert_cards` 写死 `+108 / +30 / -200` 坐标偏移，未沿用画布 `levelGap / nodeGap`；空标题带元信息卡、改挂层级 `topic` 卡与自引用 `beforeSiblingId`/`afterSiblingId` 存在边界漏判。
+   - **做了什么**：按真实卡片 CSS 盒模型重写并导出 `estimateCardHeight`（含空标题带元信息卡 `data-intrinsic` 高度），947 张实测卡片平均绝对误差从 `52px` 降至 `7.1px`（中位数 `0px`、`97.1%` 落在 `±25px` 内）；`canvas_upsert_cards` 与 `canvas_create_board` 统一读取画布 `levelGap / nodeGap`、支持 `double` 模式左侧分支向左延展、改挂层级 `topic` 卡同步重算高度、拒绝自引用兄弟指针，并在内容更新时同步重算非图片卡片高度。
+
+- **验证与回归测试**
+  - `bun test` **33 条用例、21,619 次断言**全部通过；在真实 macOS `WKWebView` 与无头 Chrome 中完成缩放像素对比、窗口失焦/取消捏合回落、平移/拖拽/导出回归验证，跨模型审查确认零剩余缺陷。
+- **版本标记与备份**
+  - Git 提交及标签：`v2.2.4`
+  - 备份归档目录：`dist/releases/v2.2.4-b22/`
+
+---
+
 ## [2.2.3] (Build 21) - 2026-11-27
 
 将「分区」重构为不透明中性底色的 Figma Section 视觉（浅色 `#f0f1f4`、深色 `#151921` 配外置实色标题胶囊与折叠徽章自动留白），将默认浅色/深色主题与 MCP 新建画布切换为无点阵纯灰白/深灰黑，并通过三轮对抗代码与无头 Chrome E2E 审查清零 23 项分区交互、主题切换、导出、MCP 入口与三端契约缺陷。

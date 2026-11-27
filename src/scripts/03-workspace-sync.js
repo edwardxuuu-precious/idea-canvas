@@ -90,6 +90,7 @@ let mode = 'select';
 let spaceHeld = false;
 let linkSource = null;
 let gesture = null;
+let nativeGesture = null;
 let lastTouchTap = null;
 let suppressClickUntil = 0;
 let modalNote = null;
@@ -596,8 +597,8 @@ function queueSave() {
   saveTimer = setTimeout(save, 160);
 }
 
-function changeView() {
-  paintView();
+function changeView(settle = false) {
+  paintView(settle);
   if (layoutDraft || CanvasViews.isFocused()) return;
   board().view = { ...camera };
   if (!syncing) queueSave();
@@ -764,9 +765,9 @@ function cancelCameraAnimation() {
   panInertiaFrame = 0;
 }
 
-function setCamera(x, y, scale = camera.scale) {
+function setCamera(x, y, scale = camera.scale, settle = false) {
   camera = { x: coordinate(x), y: coordinate(y), scale: clamp(scale, .08, 3) };
-  changeView();
+  changeView(settle);
 }
 
 function animateCamera(target, { duration = 250, temporary = false } = {}) {
@@ -780,9 +781,9 @@ function animateCamera(target, { duration = 250, temporary = false } = {}) {
   if (prefersReducedMotion() || duration <= 0 || smallChange) {
     if (temporary) {
       camera = end;
-      paintView();
+      paintView(true);
     } else {
-      setCamera(end.x, end.y, end.scale);
+      setCamera(end.x, end.y, end.scale, true);
     }
     return;
   }
@@ -791,6 +792,7 @@ function animateCamera(target, { duration = 250, temporary = false } = {}) {
     if (!syncing) queueSave();
   }
   const start = { ...camera };
+  const zooming = Math.abs(end.scale - start.scale) >= 1e-4;
   const t0 = performance.now();
   const step = now => {
     const p = clamp((now - t0) / duration, 0, 1);
@@ -800,16 +802,16 @@ function animateCamera(target, { duration = 250, temporary = false } = {}) {
       y: start.y + (end.y - start.y) * ease,
       scale: start.scale + (end.scale - start.scale) * ease,
     };
-    paintView();
     if (p < 1) {
+      paintView();
       cameraAnim.frame = requestAnimationFrame(step);
     } else {
       cameraAnim = null;
       camera = end;
-      paintView();
+      paintView(true);
     }
   };
-  cameraAnim = { frame: requestAnimationFrame(step) };
+  cameraAnim = { frame: requestAnimationFrame(step), zooming };
 }
 
 function zoomTo(scale, local = null, anchor = null, { animate = false } = {}) {
@@ -933,8 +935,8 @@ function fitNodes(ids, temporary = false, anchorId = null, { instant = false } =
     cancelCameraAnimation();
     if (temporary) {
       camera = { x, y, scale };
-      paintView();
-    } else setCamera(x, y, scale);
+      paintView(true);
+    } else setCamera(x, y, scale, true);
   } else {
     animateCamera({ x, y, scale }, { duration: 260, temporary });
   }

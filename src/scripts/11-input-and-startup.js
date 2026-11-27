@@ -386,6 +386,7 @@ function endPointer(event) {
         distance: Math.max(1, Math.hypot(remaining[1][1].x - remaining[0][1].x, remaining[1][1].y - remaining[0][1].y)) };
     } else {
       gesture = null;
+      paintView(true);
     }
     return;
   }
@@ -410,31 +411,35 @@ function endPointer(event) {
   box.hidden = true;
   const here = point(event);
   if (active.moved) suppressClickUntil = performance.now() + 180;
-  if (active.kind === 'pan' && active.moved) {
-    dismissIdleTip();
-    const age = performance.now() - panVelocity.t;
-    const speed = age < 75 ? Math.hypot(panVelocity.vx, panVelocity.vy) : 0;
-    if (speed > 0.25 && !prefersReducedMotion()) {
-      let vx = clamp(panVelocity.vx, -3.5, 3.5);
-      let vy = clamp(panVelocity.vy, -3.5, 3.5);
-      let last = performance.now();
-      const glide = now => {
-        const dt = clamp(now - last, 4, 32);
-        last = now;
-        const factor = Math.pow(0.90, dt / 16);
-        vx *= factor;
-        vy *= factor;
-        if (Math.hypot(vx, vy) < 0.04) {
-          panInertiaFrame = 0;
-          setCamera(camera.x, camera.y);
-          return;
-        }
-        camera = { x: coordinate(camera.x - vx * dt / camera.scale), y: coordinate(camera.y - vy * dt / camera.scale), scale: camera.scale };
-        paintView();
+  if (active.kind === 'pan') {
+    if (active.moved) {
+      dismissIdleTip();
+      const age = performance.now() - panVelocity.t;
+      const speed = age < 75 ? Math.hypot(panVelocity.vx, panVelocity.vy) : 0;
+      if (speed > 0.25 && !prefersReducedMotion()) {
+        let vx = clamp(panVelocity.vx, -3.5, 3.5);
+        let vy = clamp(panVelocity.vy, -3.5, 3.5);
+        let last = performance.now();
+        const glide = now => {
+          const dt = clamp(now - last, 4, 32);
+          last = now;
+          const factor = Math.pow(0.90, dt / 16);
+          vx *= factor;
+          vy *= factor;
+          if (Math.hypot(vx, vy) < 0.04) {
+            panInertiaFrame = 0;
+            setCamera(camera.x, camera.y, camera.scale, true);
+            return;
+          }
+          camera = { x: coordinate(camera.x - vx * dt / camera.scale), y: coordinate(camera.y - vy * dt / camera.scale), scale: camera.scale };
+          paintView();
+          panInertiaFrame = requestAnimationFrame(glide);
+        };
         panInertiaFrame = requestAnimationFrame(glide);
-      };
-      panInertiaFrame = requestAnimationFrame(glide);
+        return;
+      }
     }
+    paintView(true);
     return;
   }
   if (active.kind === 'frame-resize' && active.rawBox) {
@@ -534,7 +539,9 @@ function endPointer(event) {
 
 function cancelGesture() {
   const active = gesture;
+  const wasCameraGesture = active?.kind === 'pinch' || active?.kind === 'pan' || Boolean(nativeGesture);
   gesture = null;
+  nativeGesture = null;
   clearDropParent(active);
   if (active?.nodes) for (const id of active.nodes.keys()) cardIndex.get(id)?.element.classList.remove('is-dragging');
   CanvasViews.markDropTargets(null, new Set());
@@ -546,6 +553,7 @@ function cancelGesture() {
   preview.hidden = true;
   for (const view of cardIndex.values()) view.element.classList.remove('link-target');
   paintMode();
+  if (wasCameraGesture) paintView(true);
 }
 
 function nudge(key, shift) {
@@ -1010,7 +1018,6 @@ viewport.addEventListener('wheel', event => {
   }
 }, { passive: false });
 
-let nativeGesture = null;
 viewport.addEventListener('gesturestart', event => {
   event.preventDefault();
   closeSelectionSubPopovers();
@@ -1029,6 +1036,7 @@ viewport.addEventListener('gesturechange', event => {
 viewport.addEventListener('gestureend', event => {
   event.preventDefault();
   nativeGesture = null;
+  paintView(true);
 });
 
 function navigateMap(event, geometry) {

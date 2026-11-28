@@ -356,7 +356,7 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
   expect(swiftControlUrl.code).toBe(10);
   expect(CanvasData.parse(JSON.stringify(wsControlUrl)).boards[0].nodes[0].sources[0].url).toBeUndefined();
 
-  // 4d. source.url validation parity: reject unsafe schemes, empty/whitespace URLs, invalid ports, backslashes, and percent-encoded > 4096 bytes
+  // 4d. source.url validation parity: raw UTF-8 <= 4096 and exact WHATWG HTTP(S) host/port rules (0 divergences vs new URL)
   for (const badUrl of [
     'javascript:alert(1)',
     'JAVASCRIPT:alert(1)',
@@ -383,21 +383,86 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
     'http://example.com:999999999999999999999999/x',
     'http://example.com:abc/x',
     'https://[::1]:99999/x',
-    'https://example.com/' + '中'.repeat(1358),
-    'https://example.com/' + '中'.repeat(453),
+    'https://example.com/' + '中'.repeat(1359),
+    'https://example.com/' + 'a'.repeat(4077),
+    // WHATWG IPv6 / zone ID / malformed bracket rejections
+    'https://[fe80::1%25en0]/',
+    'https://[fe80::1%en0]/',
+    'https://[not-ipv6]/',
+    'https://[::1::1]/',
+    'https://[::00001]/',
+    'https://[::ffff:01.2.3.4]/',
+    'https://[::ffff:127.1]/',
+    'https://[]/',
+    // WHATWG forbidden host bytes (raw & percent-decoded) + invalid UTF-8 / Punycode
+    'https://bad%20host.com/',
+    'https://bad%2fhost.com/',
+    'https://bad%25host.com/',
+    'https://a%ZZb.com/',
+    'https://a%ff.com/',
+    'https://ａ％６１ｂ.com/',
+    'https://xn--invalid---/',
+    'https://xn--a/',
+    'https://%78%6e%2d%2d%69%6e%76%61%6c%69%64%2d%2d%2d/',
+    // WHATWG IPv4 ends-in-number rejections
+    'https://1.2.3.4.5/',
+    'https://999.999.999.999/',
+    'https://1.2.3.256/',
+    'https://1.2.3.08/',
+    'https://1.2.3.0x100/',
+    'https://foo.123/',
+    'https://foo.0x1a/',
+    'https://foo.0x/',
+    'https://1..2/',
+    'https://1%2e2%2e3%2e4%2e5/',
+    'https://①。②。③。④。⑤/',
+    'https://4294967296/',
+    'https://127.16777216/',
   ]) {
     const wsBadUrl = makeBaseWorkspace();
     wsBadUrl.boards[0].nodes[0].sources = [{ label: '来源', url: badUrl }];
     const swiftBadUrl = runSwiftValidate(JSON.stringify(wsBadUrl));
     expect(swiftBadUrl.ok).toBe(false);
     expect(swiftBadUrl.code).toBe(10);
+    if (/^https?:\/\/[^/?#]/i.test(badUrl)
+        && !/[\s\u0000-\u001f\u007f\u0085\u200B\uFEFF\\]/.test(badUrl)
+        && Buffer.byteLength(badUrl, 'utf8') <= 4096) {
+      expect(() => new URL(badUrl)).toThrow();
+    }
   }
   for (const goodUrl of [
     'https://example.com/path?q=1#frag',
     'http://127.0.0.1:47471/api/agent/health',
     'https://example.com/中文',
     'https://example.com/' + '中'.repeat(452),
+    'https://example.com/' + '中'.repeat(453),
+    'https://example.com/' + '中'.repeat(1358),
+    'https://example.com/' + 'a'.repeat(4076),
+    // All 9 former Foundation vs WHATWG length-inflation divergences (now valid raw <= 4096)
+    'https://example.com?q=' + 'a'.repeat(4074),
+    'https://example.com#h=' + 'a'.repeat(4074),
+    "https://example.com/?q='" + 'a'.repeat(4069) + "'",
+    'https://example.com/' + 'a|'.repeat(2038),
+    'https://example.com/?a=' + '[1]'.repeat(1357),
+    'https://example.com/' + '[1]'.repeat(1358),
+    'https://example.com/100%real/' + 'a'.repeat(4067),
+    'https://example.com:443/' + '中'.repeat(1357),
+    'https://example.com/a/../' + '中'.repeat(1356),
+    // Valid WHATWG IPv6 / IPv4 / IDN / percent-host / path cases
     'https://[::1]:8080/x',
+    'https://[::ffff:192.0.2.1]/x',
+    'https://1.2.3.4./ok',
+    'https://1.2.3.4../ok',
+    'https://127.1/ok',
+    'https://1.2.3.010/ok',
+    'https://1.2.3.0x10/ok',
+    'https://1.2.3.0x/ok',
+    'https://1.2.3.0xGG/ok',
+    'https://a%61b.com/ok',
+    'https://a%c3%a9.com/ok',
+    'https://中文.com/ok',
+    'https://xn--bcher-kva.example/ok',
+    'https://a.xn--bcher-kva./ok',
     'https://example.com:65535/ok',
     'https://example.com:0/ok',
     'https://example.com:/ok',
@@ -408,6 +473,10 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
     const wsGoodUrl = makeBaseWorkspace();
     wsGoodUrl.boards[0].nodes[0].sources = [{ label: '来源', url: goodUrl }];
     expect(runSwiftValidate(JSON.stringify(wsGoodUrl)).ok).toBe(true);
+    if (/^https?:\/\//i.test(goodUrl)) {
+      expect(Buffer.byteLength(goodUrl, 'utf8')).toBeLessThanOrEqual(4096);
+      expect(() => new URL(goodUrl)).not.toThrow();
+    }
   }
 
   // 5. Missing main file while backup JSON exists is rejected by BOTH Swift DiskWorkspace and MCP
@@ -667,6 +736,22 @@ test('Real Swift CanvasApplication guards symlinked export paths, sanitizes file
     expect(checkGuard(`${relAliasToOtherSub}/../root/out.html`, otherRoot)).toBe('BLOCKED');
     expect(checkGuard(`${aliasToOtherSub}/../not-root/out.html`, otherRoot)).toBe('ALLOWED');
 
+    // APFS firmlink bypass guard: /System/Volumes/Data/<realpath> and outside symlink to firmlinked root
+    const realRootDir = fs.realpathSync(rootDir);
+    const firmlinkedRoot = `/System/Volumes/Data${realRootDir}`;
+    expect(fs.existsSync(firmlinkedRoot)).toBe(true);
+    expect(checkGuard(path.join(firmlinkedRoot, '画布数据.json'))).toBe('BLOCKED');
+    expect(checkGuard(path.join(firmlinkedRoot, 'newsub', 'out.html'))).toBe('BLOCKED');
+    const outsideToFirmlink = path.join(outsideDir, 'alias-to-firmlink-root');
+    fs.symlinkSync(firmlinkedRoot, outsideToFirmlink);
+    expect(checkGuard(path.join(outsideToFirmlink, '画布数据.json'))).toBe('BLOCKED');
+    expect(checkGuard(path.join(outsideToFirmlink, 'newsub', 'out.png'))).toBe('BLOCKED');
+    expect(checkGuard(`/System/Volumes/Data${fs.realpathSync(siblingDir)}/out.html`)).toBe('ALLOWED');
+    const missingUnderReal = path.join(realParent, 'firmlink-missing-root');
+    const firmlinkedRealParent = `/System/Volumes/Data${fs.realpathSync(realParent)}`;
+    expect(checkGuard(path.join(firmlinkedRealParent, 'firmlink-missing-root', 'out.html'), missingUnderReal)).toBe('BLOCKED');
+    expect(checkGuard(path.join(firmlinkedRealParent, 'firmlink-other-root', 'out.html'), missingUnderReal)).toBe('ALLOWED');
+
     const sanitize = (kind, raw) => execFileSync(
       swiftBin,
       ['sanitize-filename', kind, Buffer.from(raw, 'utf8').toString('base64')],
@@ -682,6 +767,22 @@ test('Real Swift CanvasApplication guards symlinked export paths, sanitizes file
     expect(sanitize('html', 'a\0b.html')).toBe('ab.html');
     expect(sanitize('png', 'dir/sub\\my:chart\n.png')).toBe('mychart.png');
     expect(sanitize('md', '合法画布.md')).toBe('合法画布.md');
+    expect(sanitize('html', '\uFEFF')).toBe('想法画布.html');
+    expect(sanitize('html', ' \uFEFF ')).toBe('想法画布.html');
+    expect(sanitize('html', '\u200B.html')).toBe('想法画布.html');
+    expect(sanitize('html', '..html')).toBe('想法画布.html');
+    expect(sanitize('html', '...')).toBe('想法画布.html');
+    const longAscii = sanitize('html', 'a'.repeat(300) + '.html');
+    expect(Buffer.byteLength(longAscii, 'utf8')).toBeLessThanOrEqual(255);
+    expect(longAscii.endsWith('.html')).toBe(true);
+    const longCjk = sanitize('png', '中'.repeat(120) + '.png');
+    expect(Buffer.byteLength(longCjk, 'utf8')).toBeLessThanOrEqual(255);
+    expect(longCjk.endsWith('.png')).toBe(true);
+    expect(longCjk).toBe('中'.repeat(83) + '.png');
+    const longZwj = sanitize('png', '👨‍👩‍👧‍👦'.repeat(20) + '.png');
+    expect(Buffer.byteLength(longZwj, 'utf8')).toBeLessThanOrEqual(255);
+    expect(longZwj.endsWith('.png')).toBe(true);
+    expect(longZwj).toBe('👨‍👩‍👧‍👦'.repeat(10) + '.png');
 
     const apiRoot = path.join(dir, 'api-root');
     fs.mkdirSync(apiRoot, { mode: 0o700 });

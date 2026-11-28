@@ -234,6 +234,86 @@ private struct DiskSnapshot {
         (-1_000_000_000...1_000_000_000).contains(value)
     }
 
+    private enum ICUHostIDNA {
+        private typealias OpenUTS46Fn = @convention(c) (UInt32, UnsafeMutablePointer<Int32>) -> OpaquePointer?
+        private typealias NameToASCIIUTF8Fn = @convention(c) (
+            OpaquePointer,
+            UnsafePointer<CChar>, Int32,
+            UnsafeMutablePointer<CChar>, Int32,
+            UnsafeMutableRawPointer,
+            UnsafeMutablePointer<Int32>
+        ) -> Int32
+
+        private struct Handle {
+            let idna: OpaquePointer
+            let nameToASCII: NameToASCIIUTF8Fn
+        }
+
+        private static let checkBidi: UInt32 = 4
+        private static let checkContextJ: UInt32 = 8
+        private static let nonTransitionalToASCII: UInt32 = 0x10
+        private static let nonStrictIgnoredErrors: UInt32 = 0x3F
+        private static let bufferOverflowError: Int32 = 15
+
+        private static let shared: Handle? = {
+            guard let lib = dlopen("/usr/lib/libicucore.A.dylib", RTLD_LAZY),
+                  let openSym = dlsym(lib, "uidna_openUTS46"),
+                  let asciiSym = dlsym(lib, "uidna_nameToASCII_UTF8") else {
+                return nil
+            }
+            let openFn = unsafeBitCast(openSym, to: OpenUTS46Fn.self)
+            let asciiFn = unsafeBitCast(asciiSym, to: NameToASCIIUTF8Fn.self)
+            var status: Int32 = 0
+            guard let idna = openFn(checkBidi | checkContextJ | nonTransitionalToASCII, &status),
+                  status <= 0 else {
+                return nil
+            }
+            return Handle(idna: idna, nameToASCII: asciiFn)
+        }()
+
+        static func toASCII(_ domain: String) -> String? {
+            let bytes = Array(domain.utf8)
+            guard !bytes.isEmpty, let handle = shared else { return nil }
+            var capacity = max(256, bytes.count * 4 + 16)
+            for _ in 0..<2 {
+                var out = [CChar](repeating: 0, count: capacity)
+                var infoBytes = [UInt8](repeating: 0, count: 16)
+                infoBytes.withUnsafeMutableBytes { raw in
+                    raw.storeBytes(of: Int16(16), toByteOffset: 0, as: Int16.self)
+                }
+                var err: Int32 = 0
+                let len = bytes.withUnsafeBufferPointer { buf -> Int32 in
+                    guard let srcBase = buf.baseAddress else { return -1 }
+                    return srcBase.withMemoryRebound(to: CChar.self, capacity: bytes.count) { ptr in
+                        infoBytes.withUnsafeMutableBytes { infoRaw in
+                            guard let infoBase = infoRaw.baseAddress else { return -1 }
+                            return handle.nameToASCII(
+                                handle.idna,
+                                ptr,
+                                Int32(bytes.count),
+                                &out,
+                                Int32(capacity),
+                                infoBase,
+                                &err
+                            )
+                        }
+                    }
+                }
+                if err == bufferOverflowError, len > 0, len <= 32_768 {
+                    capacity = Int(len) + 1
+                    continue
+                }
+                guard err <= 0, len >= 0 else { return nil }
+                let errors = infoBytes.withUnsafeBytes { raw in
+                    raw.load(fromByteOffset: 4, as: UInt32.self)
+                }
+                guard (errors & ~nonStrictIgnoredErrors) == 0 else { return nil }
+                return String(decoding: out.prefix(Int(len)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            }
+            return nil
+        }
+    }
+
     private static func validSourceURL(_ url: String) -> Bool {
         guard url.utf8.count <= 4096,
               !url.unicodeScalars.contains(where: { $0.value <= 0x1F || $0.value == 0x7F }) else {
@@ -251,22 +331,53 @@ private struct DiskSnapshot {
             let rest = afterScheme.dropFirst(3)
             guard let firstAfterSlashes = rest.first,
                   firstAfterSlashes != "/", firstAfterSlashes != "?", firstAfterSlashes != "#",
-                  !trimmed.unicodeScalars.contains(where: { sourceLabelTrimCharacters.contains($0) || $0 == "\\" }),
-                  validAuthorityPort(in: rest),
-                  let parsed = URL(string: trimmed),
-                  let host = parsed.host,
-                  !host.isEmpty else {
+                  !trimmed.unicodeScalars.contains(where: { sourceLabelTrimCharacters.contains($0) || $0 == "\\" }) else {
                 return false
             }
-            let encodedByteCount = parsed.absoluteString.unicodeScalars.reduce(0) { total, scalar in
-                total + (scalar.value > 0x7F ? scalar.utf8.count * 3 : scalar.utf8.count)
-            }
-            guard encodedByteCount <= 4096 else { return false }
+            return validWHATWGAuthority(in: rest)
         }
         return true
     }
 
-    private static func validAuthorityPort(in afterSchemeSlashes: Substring) -> Bool {
+    private static func hexDigitValue(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case 48...57: return byte - 48
+        case 65...70: return byte - 55
+        case 97...102: return byte - 87
+        default: return nil
+        }
+    }
+
+    private static func isForbiddenDomainByte(_ byte: UInt8) -> Bool {
+        if byte <= 0x20 || byte == 0x7F { return true }
+        switch byte {
+        case 0x23, 0x25, 0x2F, 0x3A, 0x3C, 0x3E, 0x3F, 0x40, 0x5B, 0x5C, 0x5D, 0x5E, 0x7C:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func percentDecodeHost(_ host: Substring) -> String? {
+        let bytes = Array(host.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var index = 0
+        while index < bytes.count {
+            if bytes[index] == 0x25, index + 2 < bytes.count,
+               let hi = hexDigitValue(bytes[index + 1]),
+               let lo = hexDigitValue(bytes[index + 2]) {
+                out.append((hi << 4) | lo)
+                index += 3
+            } else {
+                out.append(bytes[index])
+                index += 1
+            }
+        }
+        return String(bytes: out, encoding: .utf8)
+    }
+
+    private static func validWHATWGAuthority(in afterSchemeSlashes: Substring) -> Bool {
         let authorityEnd = afterSchemeSlashes.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" })
             ?? afterSchemeSlashes.endIndex
         let authority = afterSchemeSlashes[..<authorityEnd]
@@ -276,15 +387,180 @@ private struct DiskSnapshot {
         if hostPort.hasPrefix("[") {
             guard let closeBracket = hostPort.firstIndex(of: "]") else { return false }
             let afterBracket = hostPort[hostPort.index(after: closeBracket)...]
-            if afterBracket.isEmpty { return true }
-            guard afterBracket.hasPrefix(":") else { return false }
-            return validPort(afterBracket.dropFirst())
+            if !afterBracket.isEmpty {
+                guard afterBracket.hasPrefix(":"), validPort(afterBracket.dropFirst()) else {
+                    return false
+                }
+            }
+            let ipv6 = hostPort[hostPort.index(after: hostPort.startIndex)..<closeBracket]
+            return validWHATWGIPv6(ipv6)
         }
+        let host: Substring
         if let colon = hostPort.firstIndex(of: ":") {
-            guard colon > hostPort.startIndex else { return false }
-            return validPort(hostPort[hostPort.index(after: colon)...])
+            guard colon > hostPort.startIndex,
+                  validPort(hostPort[hostPort.index(after: colon)...]) else {
+                return false
+            }
+            host = hostPort[..<colon]
+        } else {
+            host = hostPort
         }
-        return true
+        guard !host.isEmpty,
+              let decodedHost = percentDecodeHost(host),
+              !decodedHost.isEmpty,
+              !decodedHost.utf8.contains(where: isForbiddenDomainByte) else {
+            return false
+        }
+        let asciiDomain: String
+        let isPureASCII = decodedHost.utf8.allSatisfy { $0 < 0x80 }
+        let hasPunycode = decodedHost.split(separator: ".", omittingEmptySubsequences: false)
+            .contains { $0.lowercased().hasPrefix("xn--") }
+        if isPureASCII && !hasPunycode {
+            asciiDomain = decodedHost.lowercased()
+        } else {
+            guard let converted = ICUHostIDNA.toASCII(decodedHost) else { return false }
+            asciiDomain = converted
+        }
+        return validWHATWGDomainOrIPv4(asciiDomain)
+    }
+
+    private static func validWHATWGIPv6(_ input: Substring) -> Bool {
+        let bytes = Array(input.utf8)
+        var pieceIndex = 0
+        var compress: Int?
+        var index = 0
+
+        if index < bytes.count && bytes[index] == 0x3A {
+            guard index + 1 < bytes.count && bytes[index + 1] == 0x3A else { return false }
+            index += 2
+            pieceIndex += 1
+            compress = pieceIndex
+        }
+
+        while index < bytes.count {
+            if pieceIndex == 8 { return false }
+            if bytes[index] == 0x3A {
+                if compress != nil { return false }
+                index += 1
+                pieceIndex += 1
+                compress = pieceIndex
+                continue
+            }
+            var length = 0
+            while length < 4 && index < bytes.count && hexDigitValue(bytes[index]) != nil {
+                index += 1
+                length += 1
+            }
+            if index < bytes.count && bytes[index] == 0x2E {
+                if length == 0 { return false }
+                index -= length
+                if pieceIndex > 6 { return false }
+                var numbersSeen = 0
+                while index < bytes.count {
+                    var ipv4Piece: Int?
+                    if numbersSeen > 0 {
+                        if bytes[index] == 0x2E && numbersSeen < 4 {
+                            index += 1
+                        } else {
+                            return false
+                        }
+                    }
+                    guard index < bytes.count && (48...57).contains(bytes[index]) else { return false }
+                    while index < bytes.count && (48...57).contains(bytes[index]) {
+                        let digit = Int(bytes[index] - 48)
+                        let nextValue: Int
+                        if let current = ipv4Piece {
+                            if current == 0 { return false }
+                            nextValue = current * 10 + digit
+                        } else {
+                            nextValue = digit
+                        }
+                        if nextValue > 255 { return false }
+                        ipv4Piece = nextValue
+                        index += 1
+                    }
+                    numbersSeen += 1
+                    if numbersSeen == 2 || numbersSeen == 4 {
+                        pieceIndex += 1
+                    }
+                }
+                if numbersSeen != 4 { return false }
+                break
+            } else if index < bytes.count && bytes[index] == 0x3A {
+                index += 1
+                if index == bytes.count { return false }
+            } else if index < bytes.count {
+                return false
+            }
+            pieceIndex += 1
+        }
+
+        return compress != nil || pieceIndex == 8
+    }
+
+    private static func parseWHATWGIPv4Number(_ part: Substring) -> UInt64? {
+        if part.isEmpty { return nil }
+        let bytes = Array(part.utf8)
+        var radix: UInt64 = 10
+        var start = 0
+        if bytes.count >= 2 && bytes[0] == 0x30 && (bytes[1] == 0x78 || bytes[1] == 0x58) {
+            radix = 16
+            start = 2
+        } else if bytes.count >= 2 && bytes[0] == 0x30 {
+            radix = 8
+            start = 1
+        }
+        if start == bytes.count { return 0 }
+        let overflowSentinel: UInt64 = 0x1_0000_0000
+        var value: UInt64 = 0
+        for byte in bytes[start...] {
+            let digit: UInt64
+            switch radix {
+            case 8:
+                guard (48...55).contains(byte) else { return nil }
+                digit = UInt64(byte - 48)
+            case 10:
+                guard (48...57).contains(byte) else { return nil }
+                digit = UInt64(byte - 48)
+            default:
+                guard let hex = hexDigitValue(byte) else { return nil }
+                digit = UInt64(hex)
+            }
+            if value < overflowSentinel {
+                value = value * radix + digit
+                if value > overflowSentinel { value = overflowSentinel }
+            }
+        }
+        return value
+    }
+
+    private static func validWHATWGDomainOrIPv4(_ asciiDomain: String) -> Bool {
+        guard !asciiDomain.isEmpty,
+              !asciiDomain.utf8.contains(where: isForbiddenDomainByte) else {
+            return false
+        }
+        var parts = asciiDomain.split(separator: ".", omittingEmptySubsequences: false)
+        if parts.last == "" {
+            if parts.count == 1 { return true }
+            parts.removeLast()
+        }
+        guard let last = parts.last else { return true }
+        let allDigits = !last.isEmpty && last.utf8.allSatisfy { (48...57).contains($0) }
+        guard allDigits || parseWHATWGIPv4Number(last) != nil else { return true }
+
+        guard parts.count <= 4 else { return false }
+        var numbers: [UInt64] = []
+        numbers.reserveCapacity(parts.count)
+        for part in parts {
+            guard let num = parseWHATWGIPv4Number(part) else { return false }
+            numbers.append(num)
+        }
+        for num in numbers.dropLast() {
+            if num > 255 { return false }
+        }
+        let lastLimit: UInt64 = 1 << (8 * (5 - numbers.count))
+        guard let lastNumber = numbers.last else { return false }
+        return lastNumber < lastLimit
     }
 
     private static func validPort(_ port: Substring) -> Bool {

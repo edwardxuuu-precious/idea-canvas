@@ -334,19 +334,70 @@ final class CanvasApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
         "png": ("导出 PNG 图片", .png),
     ]
 
+    private nonisolated static let exportFilenameTrimCharacters = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "\u{feff}\u{200b}"))
+
     nonisolated static func sanitizeExportFilename(_ filename: String, kind: String) -> String {
+        let fallback = "想法画布.\(kind)"
         let tail = filename.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
         let stripped = String(tail.unicodeScalars.filter { scalar in
             scalar.value > 0x1F && scalar.value != 0x7F && scalar != ":"
         })
-        let trimmed = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty || trimmed == "." || trimmed == ".." {
-            return "想法画布.\(kind)"
+        let trimmed = stripped.trimmingCharacters(in: exportFilenameTrimCharacters)
+        let kindSuffix = ".\(kind)"
+        let hasKindSuffix = trimmed.count >= kindSuffix.count
+            && String(trimmed.suffix(kindSuffix.count)).lowercased() == kindSuffix.lowercased()
+        let stem = hasKindSuffix ? String(trimmed.dropLast(kindSuffix.count)) : trimmed
+        let trimmedStem = stem.trimmingCharacters(in: exportFilenameTrimCharacters)
+        if trimmed.isEmpty || trimmed == "." || trimmed == ".."
+            || (trimmed.hasPrefix(".") && (trimmedStem.isEmpty || trimmedStem.allSatisfy { $0 == "." })) {
+            return fallback
         }
-        return trimmed
+        guard trimmed.utf8.count > 255 else {
+            return trimmed
+        }
+
+        let ext: String
+        let baseStem: String
+        if hasKindSuffix {
+            ext = String(trimmed.suffix(kindSuffix.count))
+            baseStem = stem
+        } else if let dot = trimmed.lastIndex(of: "."), dot > trimmed.startIndex {
+            let candidateExt = trimmed[dot...]
+            if candidateExt.utf8.count > 1 && candidateExt.utf8.count <= 16 {
+                ext = String(candidateExt)
+                baseStem = String(trimmed[..<dot])
+            } else {
+                ext = ""
+                baseStem = trimmed
+            }
+        } else {
+            ext = ""
+            baseStem = trimmed
+        }
+
+        let budget = 255 - ext.utf8.count
+        guard budget > 0 else { return fallback }
+        var truncated = ""
+        var usedBytes = 0
+        for ch in baseStem {
+            let chBytes = ch.utf8.count
+            if usedBytes + chBytes > budget { break }
+            truncated.append(ch)
+            usedBytes += chBytes
+        }
+        let finalStem = truncated.trimmingCharacters(in: exportFilenameTrimCharacters)
+        if finalStem.isEmpty || (finalStem.hasPrefix(".") && finalStem.allSatisfy { $0 == "." }) {
+            return fallback
+        }
+        let result = finalStem + ext
+        if result == "." || result == ".." {
+            return fallback
+        }
+        return result
     }
 
-    nonisolated static func canonicalPath(_ url: URL) -> String {
+    private nonisolated static func resolvedPath(_ url: URL) -> String {
         let manager = FileManager.default
         var resolved: [String] = []
         var pending: [String] = url.path.split(separator: "/", omittingEmptySubsequences: true)
@@ -381,14 +432,63 @@ final class CanvasApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
                 }
             }
         }
-        return ("/" + resolved.joined(separator: "/")).precomposedStringWithCanonicalMapping.lowercased()
+        return "/" + resolved.joined(separator: "/")
+    }
+
+    nonisolated static func canonicalPath(_ url: URL) -> String {
+        resolvedPath(url).precomposedStringWithCanonicalMapping.lowercased()
+    }
+
+    private nonisolated static func normalizedPathComponent(_ component: String) -> String {
+        component.precomposedStringWithCanonicalMapping.lowercased()
     }
 
     nonisolated static func isExportDestination(_ destination: URL, insideRoot root: URL) -> Bool {
-        let outputPath = canonicalPath(destination)
-        let rootPath = canonicalPath(root)
+        let resolvedDest = resolvedPath(destination)
+        let resolvedRoot = resolvedPath(root)
+        let outputPath = resolvedDest.precomposedStringWithCanonicalMapping.lowercased()
+        let rootPath = resolvedRoot.precomposedStringWithCanonicalMapping.lowercased()
         let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
-        return outputPath == rootPath || outputPath.hasPrefix(prefix)
+        if outputPath == rootPath || outputPath.hasPrefix(prefix) {
+            return true
+        }
+
+        var rootAnchorParts = resolvedRoot.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        var rootTail: [String] = []
+        var rootAnchorStat = stat()
+        while true {
+            let candidate = "/" + rootAnchorParts.joined(separator: "/")
+            if stat(candidate, &rootAnchorStat) == 0 {
+                break
+            }
+            guard let popped = rootAnchorParts.popLast() else {
+                return false
+            }
+            rootTail.append(popped)
+        }
+        rootTail.reverse()
+        let normalizedRootTail = rootTail.map(normalizedPathComponent)
+
+        let destParts = resolvedDest.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        var probeStat = stat()
+        for count in stride(from: destParts.count, through: 0, by: -1) {
+            if destParts.count - count < normalizedRootTail.count { continue }
+            let probePath = "/" + destParts[..<count].joined(separator: "/")
+            if stat(probePath, &probeStat) == 0,
+               probeStat.st_dev == rootAnchorStat.st_dev,
+               probeStat.st_ino == rootAnchorStat.st_ino {
+                if normalizedRootTail.isEmpty {
+                    return true
+                }
+                let matchesTail = zip(destParts[count...], normalizedRootTail).allSatisfy {
+                    normalizedPathComponent($0) == $1
+                }
+                if matchesTail {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private func export(_ body: [String: Any], replyHandler: @escaping (Any?, String?) -> Void) {

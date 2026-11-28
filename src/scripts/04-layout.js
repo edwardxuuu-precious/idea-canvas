@@ -990,10 +990,10 @@ function autoArrange() {
   if (result) applyLayout(ids, { options, scope, result });
 }
 
-function shiftFoldedDescendants(movedDeltas) {
+function shiftFoldedDescendants(movedDeltas, treeOverride = null) {
   const current = board();
   if (!current.settings.folded.length || !movedDeltas.size) return;
-  const tree = hierarchy || CanvasLayout.tree(current.nodes, current.edges);
+  const tree = treeOverride || hierarchy || CanvasLayout.tree(current.nodes, current.edges);
   const foldedSet = new Set(current.settings.folded);
   for (const [id, delta] of movedDeltas) {
     if (!foldedSet.has(id) || (!delta.dx && !delta.dy)) continue;

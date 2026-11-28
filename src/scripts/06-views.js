@@ -120,15 +120,18 @@ const CanvasViews = (() => {
 
   function applyBranchPositions(byId, positions) {
     if ([...positions.values()].some(({ x, y }) => x !== coordinate(x) || y !== coordinate(y))) return false;
-    const movedIds = [];
+    const movedDeltas = new Map();
     for (const [id, position] of positions) {
       const node = byId.get(id);
-      if (node.x === position.x && node.y === position.y) continue;
+      if (!node || (node.x === position.x && node.y === position.y)) continue;
+      movedDeltas.set(id, { dx: position.x - node.x, dy: position.y - node.y });
       Object.assign(node, position);
-      movedIds.push(id);
     }
-    if (movedIds.length) resetFrameBoxesForMoved(movedIds);
-    return movedIds.length > 0;
+    if (movedDeltas.size) {
+      shiftFoldedDescendants(movedDeltas);
+      resetFrameBoxesForMoved([...movedDeltas.keys()]);
+    }
+    return movedDeltas.size > 0;
   }
 
   function toggleFold(id, fromOutline = false, invertSingle = false) {
@@ -676,15 +679,23 @@ const CanvasViews = (() => {
       const placed = others.length
         ? CanvasLayout.avoidFixed(raw, layoutComponentNodes, Math.min(layout.nodeGap, 12), others, layout.mode === 'down')
         : raw;
-      const movedIds = [];
+      const movedDeltas = new Map();
       for (const [id, position] of placed) {
         const node = nodeBy(id);
         if (node && (!node.pinned || unpinIds?.has(id)) && position.x === coordinate(position.x) && position.y === coordinate(position.y)) {
-          if (node.x !== position.x || node.y !== position.y) movedIds.push(id);
+          if (node.x !== position.x || node.y !== position.y) {
+            movedDeltas.set(id, { dx: position.x - node.x, dy: position.y - node.y });
+          }
           Object.assign(node, position);
         }
       }
-      if (movedIds.length) resetFrameBoxesForMoved(movedIds);
+      if (movedDeltas.size) {
+        const shiftDeltas = unpinIds?.size
+          ? new Map([...movedDeltas].filter(([id]) => !unpinIds.has(id)))
+          : movedDeltas;
+        if (shiftDeltas.size) shiftFoldedDescendants(shiftDeltas, tree);
+        resetFrameBoxesForMoved([...movedDeltas.keys()]);
+      }
     }
   }
 

@@ -850,6 +850,11 @@ function maybeConvertChecklistShortcut(container, editCallback) {
 function resolveChecklistLi(container, sel) {
   if (!sel?.rangeCount) return null;
   const range = sel.getRangeAt(0);
+  if (!range.collapsed) {
+    const start = range.startContainer;
+    const direct = (start?.nodeType === Node.TEXT_NODE ? start.parentElement : start)?.closest?.('li[data-done]');
+    return direct && container.contains(direct) ? direct : null;
+  }
   const candidates = [range.startContainer, sel.anchorNode, sel.focusNode].filter(Boolean);
   for (const node of candidates) {
     const direct = (node.nodeType === Node.TEXT_NODE ? node.parentElement : node)?.closest?.('li[data-done]');
@@ -928,8 +933,9 @@ function handleChecklistEnter(event, container, editCallback) {
           for (let cur = lineFirst; cur && !isLineBreak(cur); cur = cur.nextSibling) {
             lineNodes.push(cur);
           }
+          const endInLine = range.collapsed || lineNodes.some(n => n === range.endContainer || n.contains?.(range.endContainer));
           const lineText = lineNodes.map(n => n.textContent).join('');
-          const lineMatch = lineText.match(checklistLineRe);
+          const lineMatch = endInLine ? lineText.match(checklistLineRe) : null;
           if (lineMatch) {
             event.preventDefault();
             event.stopImmediatePropagation?.();

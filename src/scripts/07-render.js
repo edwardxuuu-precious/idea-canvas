@@ -583,7 +583,7 @@ function scanMarkdownLink(text, start) {
   }
   if (bracketDepth !== 0) return null;
   const label = text.slice(start + 1, j);
-  if (!label || text[j + 1] !== '(') return null;
+  if (!label.trim() || text[j + 1] !== '(') return null;
   const urlStart = j + 2;
   if (!/^https?:\/\//i.test(text.slice(urlStart))) return null;
   let parenDepth = 1;

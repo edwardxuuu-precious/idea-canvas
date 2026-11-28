@@ -677,12 +677,18 @@ function invalidateCrossBoardUndo(exceptBoardId = null, clearThemes = false) {
     name: entry.name, nodes: entry.nodes, edges: entry.edges, settings: entry.settings,
     ...(withView ? { view: entry.view } : {}),
   });
+  const truncateAtWorkspaceBoundary = list => {
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].workspaceBoards) return list.slice(i + 1);
+    }
+    return list;
+  };
   const scrubStack = (list, target) => {
     const kept = [];
     let next = target;
     for (let i = list.length - 1; i >= 0; i--) {
       const entry = list[i];
-      if (entry.workspaceBoards) continue;
+      if (entry.workspaceBoards) break;
       if (clearThemes && 'themes' in entry) {
         delete entry.themes;
         if (next && boardKey(entry, 'view' in entry) === boardKey(next, 'view' in entry)) continue;
@@ -699,14 +705,14 @@ function invalidateCrossBoardUndo(exceptBoardId = null, clearThemes = false) {
       stack.past = scrubStack(stack.past, target);
       stack.future = scrubStack(stack.future, target);
     } else {
-      stack.past = stack.past.filter(entry => !entry.workspaceBoards);
-      stack.future = stack.future.filter(entry => !entry.workspaceBoards);
+      stack.past = truncateAtWorkspaceBoundary(stack.past);
+      stack.future = truncateAtWorkspaceBoundary(stack.future);
     }
   }
 }
 
 function checkpoint(withView = false, withThemes = false, withWorkspace = false) {
-  invalidateCrossBoardUndo(withWorkspace ? null : workspace.activeId, withThemes);
+  invalidateCrossBoardUndo(workspace.activeId, withThemes);
   const { past, future } = selectedBoardHistory();
   past.push(snapshot(withView, withThemes, withWorkspace));
   if (past.length > 60) past.shift();

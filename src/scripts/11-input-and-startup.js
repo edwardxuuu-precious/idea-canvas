@@ -1006,6 +1006,7 @@ $('#palette-backdrop')?.addEventListener('click', () => {
 });
 viewport.addEventListener('contextmenu', openContextMenu);
 viewport.addEventListener('focusin', event => {
+  if (!contextMenu.hidden) return;
   const id = event.target.dataset.card;
   if (id && nodeBy(id) && !noteIds().includes(id)) setSelected([id]);
 });
@@ -1156,11 +1157,17 @@ document.addEventListener('keydown', event => {
     togglePopover('search', true);
     return;
   }
-  if (!contextMenu.hidden && key === 'escape') {
-    event.preventDefault();
-    closeContextMenu();
-    focusCanvas();
-    return;
+  if (!contextMenu.hidden) {
+    if (key === 'escape') {
+      event.preventDefault();
+      closeContextMenu();
+      focusCanvas();
+      return;
+    }
+    if (key === 'tab') {
+      event.preventDefault();
+      return;
+    }
   }
   if (inlineEdit) {
     if (key === 'escape') {
@@ -1509,8 +1516,36 @@ $('#note-form').addEventListener('submit', event => {
   event.preventDefault();
   finishNote();
 });
-noteDialog.addEventListener('cancel', event => { if (modalNote?.imageJob) event.preventDefault(); });
+let noteDialogComposing = false;
+let noteDialogImeEscape = false;
+let noteDialogImeTimer = 0;
+function markNoteDialogImeEscape() {
+  noteDialogImeEscape = true;
+  clearTimeout(noteDialogImeTimer);
+  noteDialogImeTimer = setTimeout(() => { noteDialogImeEscape = false; }, 0);
+}
+noteDialog.addEventListener('compositionstart', () => {
+  noteDialogComposing = true;
+  clearTimeout(noteDialogImeTimer);
+  noteDialogImeEscape = false;
+});
+noteDialog.addEventListener('compositionend', () => {
+  noteDialogComposing = false;
+  markNoteDialogImeEscape();
+});
+noteDialog.addEventListener('keydown', event => {
+  if ((event.isComposing || event.keyCode === 229 || noteDialogComposing) &&
+      (event.key === 'Escape' || event.code === 'Escape' || event.keyCode === 27 || event.keyCode === 229)) {
+    markNoteDialogImeEscape();
+  }
+}, true);
+noteDialog.addEventListener('cancel', event => {
+  if (modalNote?.imageJob || noteDialogComposing || noteDialogImeEscape) event.preventDefault();
+});
 noteDialog.addEventListener('close', () => {
+  noteDialogComposing = false;
+  noteDialogImeEscape = false;
+  clearTimeout(noteDialogImeTimer);
   syncNote();
   modalNote = null;
   save();

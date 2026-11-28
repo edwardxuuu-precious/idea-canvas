@@ -1406,6 +1406,7 @@ test('CanvasViews.adoptAsChildren removes stale link parent edge and dropParentC
     get hierarchy() { return hierarchy; }, get visibility() { return visibility; },
     cardRect, cardIndex, nodeBy, noteIds: () => [], setSelected() {}, boundsOf,
     coordinate: (v) => Math.round(v * 100) / 100, camera: { x: 0, y: 0, scale: 1 },
+    shiftFoldedDescendants() {},
     applyChange: (fn) => { fn(); hierarchy = CanvasLayout.tree(currentBoard.nodes, currentBoard.edges); },
     render() {}, CanvasLayout, CanvasData, CanvasInspector: { close() {} },
     icon: () => '', toast() {}, focusCanvas() {}, animateCamera() {}, fitNodes() {},
@@ -1658,6 +1659,7 @@ test('CanvasViews.adoptAsChildren avoids overlapping unfolded siblings in free m
       get hierarchy() { return hierarchy; }, get visibility() { return visibility; },
       cardRect, cardIndex, nodeBy, noteIds: () => [], setSelected() {}, boundsOf,
       coordinate: (v) => Math.round(v * 100) / 100, camera: { x: 0, y: 0, scale: 1 },
+      shiftFoldedDescendants() {},
       applyChange: (fn) => { fn(); hierarchy = CanvasLayout.tree(currentBoard.nodes, currentBoard.edges); visibility = CanvasViews.visibility(hierarchy); },
       render() {}, CanvasLayout, CanvasData, CanvasInspector: { close() {} },
       icon: () => '', toast() {}, focusCanvas() {}, animateCamera() {}, fitNodes() {},
@@ -1754,7 +1756,7 @@ test('Round-2: U+200B trimming parity and checklistStats strict richBody handlin
       }],
     }],
   }));
-  expect(parsed.boards[0].nodes[0].sources).toEqual([{ label: '零宽空格', url: 'https://example.com/' }]);
+  expect(parsed.boards[0].nodes[0].sources).toEqual([{ label: '零宽空格', url: 'https://example.com' }]);
 
   const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
   const fakeDoc = {
@@ -1850,6 +1852,7 @@ test('Round-2: CanvasViews relayoutAround unhides hidden non-folded cards, prese
     get visibility() { return visibility; },
     cardRect, cardIndex, nodeBy, noteIds: () => [], setSelected() {}, boundsOf,
     coordinate: (v) => Math.round(v * 100) / 100, camera: { x: 0, y: 0, scale: 1 },
+    shiftFoldedDescendants() {},
     applyChange: (fn) => { fn(); hierarchy = CanvasLayout.tree(currentBoard.nodes, currentBoard.edges); visibility = CanvasViews.visibility(hierarchy); },
     render() {}, CanvasLayout, CanvasData, CanvasInspector: { close() {} },
     icon: () => '', toast: (m) => toasts.push(m), focusCanvas() {}, animateCamera() {}, fitNodes() {},
@@ -1891,9 +1894,12 @@ test('Round-2: CanvasViews relayoutAround unhides hidden non-folded cards, prese
 
 test('Round-2: CanvasExport sanitizes surrogates, emits checklist markers on li/img items, and crops clipped summary images', async () => {
   const exportSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/09-export.js', import.meta.url)), 'utf8');
-  const { fileSafe } = new Function(`${exportSrc.slice(0, exportSrc.indexOf('async function saveFile('))}\nreturn { fileSafe };`)();
+  const { fileSafe } = new Function('trimUnicode', `${exportSrc.slice(0, exportSrc.indexOf('async function saveFile('))}\nreturn { fileSafe };`)(trimUnicode);
   expect(fileSafe('标题\u0000\u0007\u001f\u007f测试')).toBe('标题测试');
   expect(fileSafe('\u0000\u001f\u007f')).toBe('想法画布');
+  expect(fileSafe('\u200B')).toBe('想法画布');
+  expect(fileSafe('\uFEFF')).toBe('想法画布');
+  expect(fileSafe('\u0085 \u200B \uFEFF')).toBe('想法画布');
 
   const pngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
   const nodes = [
@@ -2355,9 +2361,11 @@ test('Round-3 (R3-F3, R3-F4, R3-F10): Inspector preserves pinned matrix guides, 
     querySelectorAll: () => [],
   };
   const fakeWorkspace = { themes: [] };
+  const winListeners = {};
+  let fakeInlineEdit = null;
   const CanvasInspector = new Function('ctx', `with(ctx){\n${inspSrc}\nreturn CanvasInspector;\n}`)({
     document: fakeDoc,
-    window: { addEventListener() {} },
+    window: { addEventListener: (ev, fn) => { winListeners[ev] = fn; } },
     $: (s) => inspSel[s] || null,
     board: () => mBoard,
     workspace: fakeWorkspace,
@@ -2375,7 +2383,8 @@ test('Round-3 (R3-F3, R3-F4, R3-F10): Inspector preserves pinned matrix guides, 
     applyChange: (fn) => { fn(); CanvasInspector.refresh(); },
     scheduleMap() {}, toast() {},
     isDarkHex: () => false, mixHex: (a) => a, nodeDepths: new Map(),
-    inlineEdit: null, finishInline() {},
+    get inlineEdit() { return fakeInlineEdit; },
+    finishInline() { fakeInlineEdit = null; CanvasInspector.refresh(); },
   });
 
   // 1. R3-F3: deleting a status when all visible cards are pinned must NOT wipe matrix guides
@@ -2387,14 +2396,19 @@ test('Round-3 (R3-F3, R3-F4, R3-F10): Inspector preserves pinned matrix guides, 
   expect(mBoard.settings.statuses.map((s) => s.id)).toEqual(['s2']);
   expect(mBoard.settings.guides.length).toBe(initialMatrix.guides.length);
 
-  // 2. R3-F4: refresh() defers DOM rebuild when focus is in an inspector <input> for the same binding, flushes on focusout, rebuilds on selection change
+  // 2. R3-F4 + R4-F2: pointerdown during inlineEdit preserves focused control once and flushes on focusout,
+  //    while direct mutations rebuild immediately (no stale DOM)
   CanvasInspector.open('card');
   const sizeInput = inspBody.querySelectorAll('input').find((i) => i.attrs['aria-label'] === '文字字号');
   expect(sizeInput).toBeDefined();
   const rootBefore = inspBody.children[0];
-  fakeDoc.activeElement = sizeInput;
+  fakeInlineEdit = { node: mNodes[0] };
+  winListeners.pointerdown({ button: 0, pointerId: 1, target: sizeInput });
   mNodes[0].title = 'M1-Updated';
-  CanvasInspector.refresh();
+  inspPanel.listeners.pointerdown[0]({ target: sizeInput }); // triggers finishInline -> refresh() deferred by activePointer
+  fakeDoc.activeElement = sizeInput;
+  winListeners.pointerup({ pointerId: 1 });
+  await new Promise((r) => setTimeout(r, 15));
   expect(inspBody.children[0]).toBe(rootBefore);
   expect(inspScope.textContent).toBe('M1-Updated');
 
@@ -2403,9 +2417,19 @@ test('Round-3 (R3-F3, R3-F4, R3-F10): Inspector preserves pinned matrix guides, 
   await new Promise((r) => setTimeout(r, 15));
   expect(inspBody.children[0]).not.toBe(rootBefore);
 
+  // Direct mutation while focused rebuilds immediately instead of deferring
   const sizeInput2 = inspBody.querySelectorAll('input').find((i) => i.attrs['aria-label'] === '文字字号');
-  const rootBeforeSwitch = inspBody.children[0];
+  const rootBeforeDirect = inspBody.children[0];
   fakeDoc.activeElement = sizeInput2;
+  sizeInput2.value = '22';
+  sizeInput2.listeners.change[0]({ target: sizeInput2 });
+  expect(mNodes[0].style.size).toBe(22);
+  expect(inspBody.children[0]).not.toBe(rootBeforeDirect);
+
+  // Selection change also rebuilds immediately
+  const sizeInput3 = inspBody.querySelectorAll('input').find((i) => i.attrs['aria-label'] === '文字字号');
+  const rootBeforeSwitch = inspBody.children[0];
+  fakeDoc.activeElement = sizeInput3;
   selectedIds = ['m2'];
   CanvasInspector.refresh();
   expect(inspBody.children[0]).not.toBe(rootBeforeSwitch);
@@ -2455,4 +2479,358 @@ test('Round-3 (R3-F3, R3-F4, R3-F10): Inspector preserves pinned matrix guides, 
   expect(viewsPanel.hidden).toBe(false);
   viewsPanel.listeners.keydown[0]({ key: 'Escape', isComposing: false, keyCode: 229, target: { closest: () => null }, stopPropagation() {}, preventDefault() {} });
   expect(viewsPanel.hidden).toBe(false);
+});
+
+test('Round-4 (R4-F1): consecutive cross-board checkpoints preserve active WS stack and invalidation truncates across workspace boundaries', () => {
+  const syncSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/03-workspace-sync.js', import.meta.url)), 'utf8');
+  const start = syncSrc.indexOf('function selectedBoardHistory(');
+  const end = syncSrc.indexOf('function undoRedo(');
+  const snippet = syncSrc.slice(start, end);
+
+  // Vector A: 2 consecutive workspace checkpoints on active board keep BOTH WS entries on active board's past
+  const historyA = new Map();
+  const wsA = {
+    activeId: 'starter',
+    boards: [
+      { id: 'starter', name: 'Starter', nodes: [{ id: 'n1', title: 'A' }, { id: 'n2', title: 'B' }], edges: [], settings: { parentId: null } },
+    ],
+    themes: [],
+  };
+  const hA = new Function(
+    'history', 'workspace', 'board', 'camera',
+    `${snippet}\nreturn { checkpoint, invalidateCrossBoardUndo, selectedBoardHistory };`,
+  )(historyA, wsA, () => wsA.boards.find((b) => b.id === wsA.activeId), { x: 0, y: 0, scale: 1 });
+
+  hA.checkpoint(true, false, true);
+  wsA.boards.push({ id: 'sub1', name: 'Sub1', nodes: [{ id: 'n1', title: 'A' }], edges: [], settings: { parentId: 'starter' } });
+  wsA.boards[0].nodes = [{ id: 'n1', title: 'A', subBoardId: 'sub1' }, { id: 'n2', title: 'B' }];
+
+  hA.checkpoint(true, false, true);
+  wsA.boards.push({ id: 'sub2', name: 'Sub2', nodes: [{ id: 'n2', title: 'B' }], edges: [], settings: { parentId: 'starter' } });
+  wsA.boards[0].nodes = [{ id: 'n1', title: 'A', subBoardId: 'sub1' }, { id: 'n2', title: 'B', subBoardId: 'sub2' }];
+
+  const starterPast = historyA.get('starter').past;
+  expect(starterPast.length).toBe(2);
+  expect(starterPast.every((entry) => Array.isArray(entry.workspaceBoards))).toBe(true);
+  expect(starterPast[0].workspaceBoards.length).toBe(1);
+  expect(starterPast[1].workspaceBoards.length).toBe(2);
+
+  // Vector B: editing OtherB truncates MainB's past AND future at the invalidated WS boundary
+  const historyB = new Map();
+  const wsB = {
+    activeId: 'other',
+    boards: [
+      { id: 'main', name: 'MainB', nodes: [{ id: 'p', subBoardId: 'sub' }], edges: [], settings: { parentId: null } },
+      { id: 'sub', name: 'Sub', nodes: [{ id: 'm1' }], edges: [], settings: { parentId: 'main' } },
+      { id: 'other', name: 'OtherB', nodes: [], edges: [], settings: { parentId: null } },
+    ],
+    themes: [],
+  };
+  historyB.set('main', {
+    past: [
+      { name: 'MainB', nodes: [{ id: 'm0' }], edges: [], settings: { parentId: null } },
+      { workspaceBoards: [{ id: 'main', nodes: [{ id: 'm1' }] }], workspaceActiveId: 'main', themes: [] },
+      { name: 'MainB', nodes: [{ id: 'p', subBoardId: 'sub' }, { id: 'post' }], edges: [], settings: { parentId: null } },
+    ],
+    future: [
+      { name: 'MainB', nodes: [{ id: 'post-redo' }], edges: [], settings: { parentId: null } },
+      { workspaceBoards: [{ id: 'main', nodes: [] }], workspaceActiveId: 'main', themes: [] },
+      { name: 'MainB', nodes: [{ id: 'same-side-redo' }], edges: [], settings: { parentId: null } },
+    ],
+  });
+  const hB = new Function(
+    'history', 'workspace', 'board', 'camera',
+    `${snippet}\nreturn { checkpoint, invalidateCrossBoardUndo };`,
+  )(historyB, wsB, () => wsB.boards.find((b) => b.id === wsB.activeId), { x: 0, y: 0, scale: 1 });
+
+  hB.checkpoint(); // edits OtherB
+  expect(historyB.get('main').past.map((e) => e.nodes[0].id)).toEqual(['p']); // pre-WS 'm0' AND WS both truncated!
+  expect(historyB.get('main').future.map((e) => e.nodes[0].id)).toEqual(['same-side-redo']); // post-WS 'post-redo' AND WS truncated!
+
+  // Also verify clearThemes=true truncates at WS boundary when no post-WS entries exist
+  historyB.set('main', {
+    past: [
+      { name: 'MainB', nodes: [{ id: 'pre' }], edges: [], settings: { parentId: null } },
+      { workspaceBoards: [], workspaceActiveId: 'main', themes: [] },
+    ],
+    future: [
+      { name: 'MainB', nodes: [{ id: 'beyond' }], edges: [], settings: { parentId: null } },
+      { workspaceBoards: [], workspaceActiveId: 'main', themes: [] },
+    ],
+  });
+  hB.invalidateCrossBoardUndo('other', true);
+  expect(historyB.get('main').past).toEqual([]);
+  expect(historyB.get('main').future).toEqual([]);
+});
+
+test('Round-4 (R4-F2, R4-F3): Inspector rebuilds on control change/focus transfer and syncs clamped/empty number inputs', async () => {
+  const inspSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/05-inspector.js', import.meta.url)), 'utf8');
+  const nodes = [
+    { id: 'n1', x: 0, y: 0, w: 180, h: 80, tone: 'idea', status: 's1', title: 'N1', body: '', style: { size: 32 } },
+    { id: 'n2', x: 240, y: 0, w: 180, h: 80, tone: 'idea', status: 's2', title: 'N2', body: '' },
+  ];
+  const currentBoard = {
+    id: 'b1', name: 'InspectorTest', view: null, nodes, edges: [],
+    settings: {
+      ...CanvasData.newSettings(),
+      statuses: [
+        { id: 's1', name: '待办', color: '#ad7429', icon: '○' },
+        { id: 's2', name: '完成', color: '#3d7c61', icon: '✓' },
+      ],
+    },
+  };
+  currentBoard.settings.appearance.gridSize = 64;
+  let selectedIds = ['n1', 'n2'];
+  const makeNode = (tag = 'div') => {
+    const node = {
+      tagName: tag.toUpperCase(), hidden: false, children: [], childNodes: [], dataset: {},
+      style: {}, listeners: {}, attrs: {}, className: '', textContent: '', value: '',
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      setAttribute(k, v) { node.attrs[k] = v; },
+      getAttribute(k) { return node.attrs[k] ?? null; },
+      append(...items) {
+        for (const it of items) {
+          if (typeof it === 'object' && it) { it.parentNode = node; node.children.push(it); node.childNodes.push(it); }
+        }
+      },
+      prepend(...items) {
+        const objs = items.filter((it) => typeof it === 'object' && it);
+        for (const it of objs) it.parentNode = node;
+        node.children.unshift(...objs);
+        node.childNodes.unshift(...objs);
+      },
+      replaceChildren(...items) { node.children.length = 0; node.childNodes.length = 0; node.append(...items); },
+      addEventListener(ev, fn) { (node.listeners[ev] ||= []).push(fn); },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (cur) => {
+          for (const ch of cur.children || []) {
+            if (sel === 'details[open]' && ch.tagName === 'DETAILS' && ch.open) out.push(ch);
+            else if (sel === '[data-inspector-tab]' && ch.dataset?.inspectorTab) out.push(ch);
+            else if (sel === 'details[data-inspector-section]' && ch.tagName === 'DETAILS' && ch.dataset?.inspectorSection) out.push(ch);
+            else if (sel.split(',').map((s) => s.trim().toUpperCase()).includes(ch.tagName)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(node);
+        return out;
+      },
+      contains(target) {
+        if (target === node) return true;
+        return node.children.some((ch) => ch.contains?.(target));
+      },
+      focus() { fakeDoc.activeElement = node; },
+      blur() { if (fakeDoc.activeElement === node) fakeDoc.activeElement = null; },
+    };
+    return node;
+  };
+  const inspPanel = makeNode('aside');
+  const inspBody = makeNode('div');
+  const inspScope = makeNode('p');
+  inspPanel.append(inspBody, inspScope);
+  const inspSel = { '#inspector-panel': inspPanel, '#inspector-body': inspBody, '#inspector-scope': inspScope };
+  const fakeDoc = {
+    body: makeNode('body'),
+    activeElement: null,
+    createElement: makeNode,
+    querySelector: (s) => inspSel[s] || null,
+    querySelectorAll: () => [],
+  };
+  const winListeners = {};
+  let applyCount = 0;
+  const CanvasInspector = new Function('ctx', `with(ctx){\n${inspSrc}\nreturn CanvasInspector;\n}`)({
+    document: fakeDoc,
+    window: { addEventListener: (ev, fn) => { winListeners[ev] = fn; } },
+    $: (s) => inspSel[s] || null,
+    board: () => currentBoard,
+    workspace: { themes: [] },
+    hierarchy: CanvasLayout.tree(nodes, []),
+    noteIds: () => selectedIds,
+    chosenEdge: () => null,
+    nodeBy: (id) => nodes.find((n) => n.id === id) || null,
+    edgeBy: () => null,
+    cardRect: (n) => n,
+    cardDefaultsFor: () => ({}),
+    coordinate: (v) => v,
+    shiftFoldedDescendants() {},
+    CanvasViews: { resetFrameBoxesForMoved() {} },
+    CanvasData, CanvasLayout,
+    applyChange: (fn) => { applyCount++; fn(); CanvasInspector.refresh(); },
+    scheduleMap() {}, toast() {},
+    isDarkHex: (hex) => hex === '#101216', mixHex: (a) => a, nodeDepths: new Map(),
+    inlineEdit: null, finishInline() {},
+  });
+
+  CanvasInspector.mount();
+
+  // 1. R4-F2: mixed status <select> change rebuilds immediately and drops '__mixed__' while restoring focus
+  CanvasInspector.open('state');
+  const statusSelect = inspBody.querySelectorAll('select').find((s) => s.attrs['aria-label'] === '卡片状态');
+  expect(statusSelect.children.some((o) => o.value === '__mixed__')).toBe(true);
+  fakeDoc.activeElement = statusSelect;
+  statusSelect.value = 's1';
+  fakeDoc.activeElement = fakeDoc.body; // simulate DOM detachment dropping focus to body during replaceChildren
+  statusSelect.focus();
+  statusSelect.listeners.change[0]({ target: statusSelect });
+  const rebuiltStatusSelect = inspBody.querySelectorAll('select').find((s) => s.attrs['aria-label'] === '卡片状态');
+  expect(rebuiltStatusSelect).not.toBe(statusSelect);
+  expect(rebuiltStatusSelect.children.some((o) => o.value === '__mixed__')).toBe(false);
+
+  // 2. R4-F2: renaming status A when pointerdown clicks status B (non-inlineEdit) rebuilds <select> options cleanly
+  const statusNameA = inspBody.querySelectorAll('input').find((i) => i.attrs['aria-label'] === '状态「待办」名称');
+  const statusIconA = inspBody.querySelectorAll('input').find((i) => i.attrs['aria-label'] === '状态「待办」图标');
+  winListeners.pointerdown({ button: 0, pointerId: 7, target: statusIconA });
+  statusNameA.value = '进行中';
+  statusNameA.listeners.change[0]({ target: statusNameA }); // deferred while pointerdown is active
+  fakeDoc.activeElement = statusIconA;
+  winListeners.pointerup({ pointerId: 7 });
+  await new Promise((r) => setTimeout(r, 15));
+  const afterRenameSelect = inspBody.querySelectorAll('select').find((s) => s.attrs['aria-label'] === '卡片状态');
+  expect(afterRenameSelect.children.some((o) => o.textContent.includes('进行中'))).toBe(true);
+
+  // 3. R4-F3: clamped/empty <input type="number"> syncs event.target.value even when model already equals clamped value
+  CanvasInspector.open('board');
+  const gridSizeInput = inspBody.querySelectorAll('input').find((i) => i.attrs['aria-label'] === '网格间距');
+  const beforeApply = applyCount;
+  gridSizeInput.value = '999';
+  gridSizeInput.listeners.change[0]({ target: gridSizeInput });
+  expect(gridSizeInput.value).toBe('64');
+  expect(applyCount).toBe(beforeApply);
+  gridSizeInput.value = '';
+  gridSizeInput.listeners.change[0]({ target: gridSizeInput });
+  expect(gridSizeInput.value).toBe('64');
+
+  selectedIds = ['n1'];
+  CanvasInspector.open('card');
+  const fontSizeInput = inspBody.querySelectorAll('input').find((i) => i.attrs['aria-label'] === '文字字号');
+  const beforeCardApply = applyCount;
+  fontSizeInput.value = '999';
+  fontSizeInput.listeners.change[0]({ target: fontSizeInput });
+  expect(fontSizeInput.value).toBe('32');
+  expect(applyCount).toBe(beforeCardApply);
+  fontSizeInput.value = '';
+  fontSizeInput.listeners.change[0]({ target: fontSizeInput });
+  expect(fontSizeInput.value).toBe('32');
+});
+
+test('Round-4 (R4-F4, R4-F5, R4-F6, R4-F7, R4-F8): verbatim source URLs, folded sibling shift, whitespace MD link, cross-boundary checklist, and menu/IME guards', () => {
+  // R4-F4: unified verbatim cleanSourceUrl (raw <=4096 bytes, no WHATWG mutation, safeExternalUrl still normalizes)
+  expect(cleanSourceUrl('https://example.com')).toBe('https://example.com');
+  expect(safeExternalUrl('https://example.com')).toBe('https://example.com/');
+  const cjkUrl = 'https://example.com/' + '中'.repeat(1300); // 20 + 3900 = 3920 raw UTF-8 bytes (percent-encoded > 4096)
+  expect(cleanSourceUrl(cjkUrl)).toBe(cjkUrl);
+  expect(cleanSourceUrl('https://example.com/' + 'a'.repeat(4077))).toBe(''); // 4097 bytes
+
+  // R4-F6: whitespace-only Markdown link label falls back to compact bare URL
+  const renderSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/07-render.js', import.meta.url)), 'utf8');
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const linkStart = renderSrc.indexOf('function compactUrlLabel(');
+  const linkEnd = renderSrc.indexOf('function renderPlainCardBody(');
+  const fakeDoc = {
+    createElement: (tag) => ({ tagName: tag.toUpperCase(), href: '', target: '', rel: '', title: '', textContent: '' }),
+  };
+  const { appendLinkedText } = new Function(
+    'document',
+    `${richSrc}\n${renderSrc.slice(linkStart, linkEnd)}\nreturn { appendLinkedText };`,
+  )(fakeDoc);
+  const out = [];
+  appendLinkedText({ append: (...items) => out.push(...items) }, '[   ](https://x.com)');
+  const linkEl = out.find((item) => typeof item === 'object');
+  expect(linkEl).toBeDefined();
+  expect(linkEl.href).toBe('https://x.com/');
+  expect(linkEl.textContent).toBe('x.com ↗');
+
+  // R4-F5: toggleFold (applyBranchPositions) and relayoutAround shift hidden descendants of moved folded siblings
+  const layoutSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/04-layout.js', import.meta.url)), 'utf8');
+  const viewsSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/06-views.js', import.meta.url)), 'utf8');
+  const shiftStart = layoutSrc.indexOf('function shiftFoldedDescendants(');
+  const shiftEnd = layoutSrc.indexOf('function applyLayout(', shiftStart);
+  const shiftSrc = layoutSrc.slice(shiftStart, shiftEnd);
+
+  const fNodes = [
+    { id: 'root', x: 0, y: 120, w: 180, h: 80, tone: 'topic', title: 'R', body: '', order: 0 },
+    { id: 'b1', x: 260, y: 0, w: 180, h: 80, tone: 'idea', title: 'B1', body: '', order: 0 },
+    { id: 'b1c1', x: 520, y: -60, w: 180, h: 80, tone: 'idea', title: 'B1C1', body: '', order: 0 },
+    { id: 'b1c2', x: 520, y: 60, w: 180, h: 80, tone: 'idea', title: 'B1C2', body: '', order: 1 },
+    { id: 'b2', x: 260, y: 240, w: 180, h: 80, tone: 'idea', title: 'B2', body: '', order: 1 },
+    { id: 'b2c1', x: 520, y: 240, w: 180, h: 80, tone: 'idea', title: 'B2C1', body: '', order: 0 },
+  ];
+  const fEdges = [
+    { id: 'e1', from: 'root', to: 'b1', kind: 'branch', label: '' },
+    { id: 'e2', from: 'b1', to: 'b1c1', kind: 'branch', label: '' },
+    { id: 'e3', from: 'b1', to: 'b1c2', kind: 'branch', label: '' },
+    { id: 'e4', from: 'root', to: 'b2', kind: 'branch', label: '' },
+    { id: 'e5', from: 'b2', to: 'b2c1', kind: 'branch', label: '' },
+  ];
+  const fBoard = {
+    id: 'fb', name: 'FoldShift', view: null, nodes: fNodes, edges: fEdges,
+    settings: { ...CanvasData.newSettings(), layout: { mode: 'right', nodeGap: 24, levelGap: 76, rootId: 'root' }, folded: [] },
+  };
+  let fHierarchy = CanvasLayout.tree(fNodes, fEdges);
+  let fVis = { hidden: new Set(), dimmed: new Set() };
+  const fCardIndex = new Map(fNodes.map((n) => [n.id, { element: { hidden: false, dataset: { card: n.id, foldSide: 'right' } } }]));
+  const fNodeBy = (id) => fNodes.find((n) => n.id === id) || null;
+  const fCtx = {
+    document: { documentElement: { dataset: { chrome: 'light' } }, activeElement: null, querySelector: () => null, querySelectorAll: () => [] },
+    $: () => null, controls: {}, board: () => fBoard,
+    get hierarchy() { return fHierarchy; }, get visibility() { return fVis; },
+    cardRect: (n) => ({ x: n.x, y: n.y, w: n.w, h: n.h, id: n.id, pinned: !!n.pinned }),
+    cardIndex: fCardIndex, nodeBy: fNodeBy, noteIds: () => [], setSelected() {},
+    boundsOf: (list) => list.length ? {
+      left: Math.min(...list.map((r) => r.x)), top: Math.min(...list.map((r) => r.y)),
+      right: Math.max(...list.map((r) => r.x + r.w)), bottom: Math.max(...list.map((r) => r.y + r.h)),
+      w: 100, h: 100,
+    } : null,
+    coordinate: (v) => Math.round(v * 100) / 100, camera: { x: 0, y: 0, scale: 1 },
+    applyChange: (fn) => { fn(); fHierarchy = CanvasLayout.tree(fBoard.nodes, fBoard.edges); fVis = fViews.visibility(fHierarchy); },
+    render() {}, CanvasLayout, CanvasData, CanvasInspector: { close() {} },
+    icon: () => '', toast() {}, focusCanvas() {}, animateCamera() {}, fitNodes() {},
+    capturePositions: () => new Map(), animatePositions() {}, layoutAnchor: () => 'root',
+    titleOf: (n) => n.title, viewport: { classList: { remove() {}, contains: () => false, toggle() {} } }, scheduleMap() {},
+  };
+  const { shiftFoldedDescendants, CanvasViews: fViews } = new Function('ctx', `with(ctx){\n${shiftSrc}\n${viewsSrc}\nreturn { shiftFoldedDescendants, CanvasViews };\n}`)(fCtx);
+  expect(typeof shiftFoldedDescendants).toBe('function');
+
+  // Lay out initially, fold b2, then fold b1 -> b2 moves up AND hidden b2c1 shifts up by exact same dy
+  const initPos = CanvasLayout.compute(fNodes, fEdges, fBoard.settings.layout).positions;
+  for (const n of fNodes) Object.assign(n, initPos.get(n.id));
+  const initialDy = fNodeBy('b2c1').y - fNodeBy('b2').y;
+  fViews.toggleFold('b2');
+  const b2YBeforeFoldB1 = fNodeBy('b2').y;
+  fViews.toggleFold('b1');
+  expect(fNodeBy('b2').y).not.toBe(b2YBeforeFoldB1);
+  expect(fNodeBy('b2c1').y - fNodeBy('b2').y).toBe(initialDy);
+
+  // R4-F7: resolveChecklistLi ignores endContainer/focusNode when non-collapsed selection starts outside li[data-done]
+  const editSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/08-editing-and-search.js', import.meta.url)), 'utf8');
+  const resStart = editSrc.indexOf('function resolveChecklistLi(');
+  const resEnd = editSrc.indexOf('function repairSplitChecklist(', resStart);
+  const { resolveChecklistLi } = new Function('Node', `${editSrc.slice(resStart, resEnd)}\nreturn { resolveChecklistLi };`)({ TEXT_NODE: 3, ELEMENT_NODE: 1 });
+
+  const liDone = { nodeName: 'LI', matches: (s) => s === 'li[data-done]', closest: (s) => (s === 'li[data-done]' ? liDone : null) };
+  const divBefore = { nodeName: 'DIV', closest: () => null };
+  const beforeText = { nodeType: 3, parentElement: divBefore };
+  const liText = { nodeType: 3, parentElement: liDone };
+  const container = { contains: (n) => n === liDone || n === divBefore };
+
+  // Cross-boundary forward & backward selections starting in divBefore and ending in liDone must return null
+  expect(resolveChecklistLi(container, {
+    rangeCount: 1, anchorNode: beforeText, focusNode: liText,
+    getRangeAt: () => ({ collapsed: false, startContainer: beforeText, startOffset: 2, endContainer: liText, endOffset: 3 }),
+  })).toBeNull();
+  expect(resolveChecklistLi(container, {
+    rangeCount: 1, anchorNode: liText, focusNode: beforeText,
+    getRangeAt: () => ({ collapsed: false, startContainer: beforeText, startOffset: 2, endContainer: liText, endOffset: 3 }),
+  })).toBeNull();
+  // Selection starting inside liDone still resolves liDone
+  expect(resolveChecklistLi(container, {
+    rangeCount: 1, anchorNode: liText, focusNode: liText,
+    getRangeAt: () => ({ collapsed: false, startContainer: liText, startOffset: 0, endContainer: liText, endOffset: 3 }),
+  })).toBe(liDone);
+
+  // R4-F8: input/startup guards for context-menu Tab + focusin and note-dialog IME cancel
+  const inputSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/11-input-and-startup.js', import.meta.url)), 'utf8');
+  expect(inputSrc).toContain("if (!contextMenu.hidden) return;\n  const id = event.target.dataset.card;");
+  expect(inputSrc).toContain("if (key === 'tab') {\n      event.preventDefault();\n      return;\n    }");
+  expect(inputSrc).toContain("if (modalNote?.imageJob || noteDialogComposing || noteDialogImeEscape) event.preventDefault();");
 });

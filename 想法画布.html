@@ -2012,8 +2012,7 @@ function cleanSourceUrl(rawUrl) {
   const trimmed = trimUnicode(sanitized);
   if (!trimmed) return '';
   if (asciiSchemeRe.test(trimmed)) {
-    const safe = safeExternalUrl(trimmed);
-    return safe && utf8Encoder.encode(safe).length <= 4096 ? safe : '';
+    return safeExternalUrl(trimmed) ? trimmed : '';
   }
   return trimmed;
 }
@@ -2139,9 +2138,11 @@ function appendChecklistLi(list, sourceEl, match) {
 
 function normalizeChecklistBlocks(root) {
   root.normalize?.();
+  const hasImg = node => node.nodeType === Node.ELEMENT_NODE && (node.tagName === 'IMG' || !!node.querySelector('img'));
   let activeList = null;
-  for (const child of [...root.childNodes]) {
-    if (child.parentNode !== root) continue;
+  let child = root.firstChild;
+  while (child) {
+    let nextChild = child.nextSibling;
     if (child.nodeType === Node.TEXT_NODE) {
       const prev = child.previousSibling;
       const startsLine = !prev || (prev.nodeType === Node.ELEMENT_NODE && (prev.tagName === 'BR' || blockTags.has(prev.tagName)));
@@ -2150,6 +2151,7 @@ function normalizeChecklistBlocks(root) {
         const frag = document.createDocumentFragment();
         let list = activeList;
         let lastLi = null;
+        let lastLine = '';
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i];
           const m = (i > 0 || startsLine) ? line.match(checklistLineRe) : null;
@@ -2161,17 +2163,24 @@ function normalizeChecklistBlocks(root) {
             if (text) li.append(text);
             list.append(li);
             lastLi = li;
+            lastLine = line;
           } else {
             lastLi = null;
+            lastLine = '';
             if (line.trim()) {
               list = null;
-              const div = document.createElement('div');
-              div.textContent = line;
-              frag.append(div);
+              if (!startsLine && i === 0) {
+                frag.append(document.createTextNode(line));
+              } else {
+                const div = document.createElement('div');
+                div.textContent = line;
+                frag.append(div);
+              }
             }
           }
         }
         if (lastLi) {
+          let stoppedAtImg = false;
           let next = child.nextSibling;
           while (next) {
             const after = next.nextSibling;
@@ -2180,6 +2189,63 @@ function normalizeChecklistBlocks(root) {
               break;
             }
             if (next.nodeType === Node.ELEMENT_NODE && blockTags.has(next.tagName)) break;
+            if (next.nodeType === Node.ELEMENT_NODE && next.tagName === 'IMG') {
+              stoppedAtImg = true;
+              break;
+            }
+            if (next.nodeType === Node.ELEMENT_NODE && (next.querySelector('br') || /[\r\n]/.test(next.textContent))) {
+              const parts = splitNodesAtBr(next);
+              const headNodes = parts[0] || [];
+              const headHasImg = headNodes.some(hasImg);
+              const segs = [];
+              for (let j = 1; j < parts.length; j++) {
+                const seg = document.createElement('div');
+                if (parts[j].length) {
+                  const tailClone = next.cloneNode(false);
+                  tailClone.append(...parts[j]);
+                  seg.append(tailClone);
+                }
+                segs.push(seg);
+              }
+              if (segs.length) {
+                const tailSeg = segs.at(-1);
+                let sib = next.nextSibling;
+                while (sib) {
+                  const sibAfter = sib.nextSibling;
+                  if (sib.nodeType === Node.ELEMENT_NODE && (sib.tagName === 'BR' || blockTags.has(sib.tagName))) break;
+                  if (sib.nodeType === Node.TEXT_NODE && /[\r\n]/.test(sib.textContent)) {
+                    const nlIdx = sib.textContent.search(/\r?\n/);
+                    const head = sib.textContent.slice(0, nlIdx);
+                    const tail = sib.textContent.slice(nlIdx).replace(/^\r?\n/, '');
+                    if (head) tailSeg.append(head);
+                    if (tail) sib.textContent = tail;
+                    else sib.remove();
+                    break;
+                  }
+                  tailSeg.append(sib);
+                  sib = sibAfter;
+                }
+              }
+              if (headHasImg) {
+                const headClone = next.cloneNode(false);
+                headClone.append(...headNodes);
+                next.replaceWith(headClone, ...segs);
+                stoppedAtImg = true;
+              } else {
+                if (headNodes.length) {
+                  const headClone = next.cloneNode(false);
+                  headClone.append(...headNodes);
+                  lastLi.append(headClone);
+                }
+                if (segs.length) next.replaceWith(...segs);
+                else next.remove();
+              }
+              break;
+            }
+            if (hasImg(next)) {
+              stoppedAtImg = true;
+              break;
+            }
             if (next.nodeType === Node.TEXT_NODE && /[\r\n]/.test(next.textContent)) {
               const nlIdx = next.textContent.search(/\r?\n/);
               const head = next.textContent.slice(0, nlIdx);
@@ -2192,9 +2258,17 @@ function normalizeChecklistBlocks(root) {
             lastLi.append(next);
             next = after;
           }
+          if (stoppedAtImg && !lastLi.textContent.trim() && !lastLi.firstChild) {
+            lastLi.remove();
+            if (list && !list.children.length) list.remove();
+            frag.append(document.createTextNode(lastLine));
+            list = null;
+          }
         }
+        nextChild = child.nextSibling;
         child.replaceWith(frag);
         activeList = list;
+        child = nextChild;
         continue;
       }
     }
@@ -2202,6 +2276,7 @@ function normalizeChecklistBlocks(root) {
       if (child.querySelector('div,p')) {
         activeList = null;
         normalizeChecklistBlocks(child);
+        child = nextChild;
         continue;
       }
       if (!child.querySelector('div,p,ul,ol,h3,blockquote,pre')) {
@@ -2218,8 +2293,8 @@ function normalizeChecklistBlocks(root) {
           const hasCheckSeg = segments.some(seg => !seg.querySelector('img') && checklistLineRe.test(seg.textContent.replace(/\r?\n+$/g, '')));
           if (hasCheckSeg) {
             for (const seg of segments) {
-              const hasImg = !!seg.querySelector('img');
-              const m = hasImg ? null : seg.textContent.replace(/\r?\n+$/g, '').match(checklistLineRe);
+              const segHasImg = !!seg.querySelector('img');
+              const m = segHasImg ? null : seg.textContent.replace(/\r?\n+$/g, '').match(checklistLineRe);
               if (m) {
                 if (!activeList) {
                   activeList = document.createElement('ul');
@@ -2233,6 +2308,7 @@ function normalizeChecklistBlocks(root) {
               }
             }
             child.remove();
+            child = nextChild;
             continue;
           }
         }
@@ -2246,12 +2322,14 @@ function normalizeChecklistBlocks(root) {
             }
             appendChecklistLi(activeList, child, m);
             child.remove();
+            child = nextChild;
             continue;
           }
         }
       }
     }
     activeList = null;
+    child = nextChild;
   }
 }
 
@@ -3351,12 +3429,18 @@ function invalidateCrossBoardUndo(exceptBoardId = null, clearThemes = false) {
     name: entry.name, nodes: entry.nodes, edges: entry.edges, settings: entry.settings,
     ...(withView ? { view: entry.view } : {}),
   });
+  const truncateAtWorkspaceBoundary = list => {
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].workspaceBoards) return list.slice(i + 1);
+    }
+    return list;
+  };
   const scrubStack = (list, target) => {
     const kept = [];
     let next = target;
     for (let i = list.length - 1; i >= 0; i--) {
       const entry = list[i];
-      if (entry.workspaceBoards) continue;
+      if (entry.workspaceBoards) break;
       if (clearThemes && 'themes' in entry) {
         delete entry.themes;
         if (next && boardKey(entry, 'view' in entry) === boardKey(next, 'view' in entry)) continue;
@@ -3373,14 +3457,14 @@ function invalidateCrossBoardUndo(exceptBoardId = null, clearThemes = false) {
       stack.past = scrubStack(stack.past, target);
       stack.future = scrubStack(stack.future, target);
     } else {
-      stack.past = stack.past.filter(entry => !entry.workspaceBoards);
-      stack.future = stack.future.filter(entry => !entry.workspaceBoards);
+      stack.past = truncateAtWorkspaceBoundary(stack.past);
+      stack.future = truncateAtWorkspaceBoundary(stack.future);
     }
   }
 }
 
 function checkpoint(withView = false, withThemes = false, withWorkspace = false) {
-  invalidateCrossBoardUndo(withWorkspace ? null : workspace.activeId, withThemes);
+  invalidateCrossBoardUndo(workspace.activeId, withThemes);
   const { past, future } = selectedBoardHistory();
   past.push(snapshot(withView, withThemes, withWorkspace));
   if (past.length > 60) past.shift();
@@ -4669,10 +4753,10 @@ function autoArrange() {
   if (result) applyLayout(ids, { options, scope, result });
 }
 
-function shiftFoldedDescendants(movedDeltas) {
+function shiftFoldedDescendants(movedDeltas, treeOverride = null) {
   const current = board();
   if (!current.settings.folded.length || !movedDeltas.size) return;
-  const tree = hierarchy || CanvasLayout.tree(current.nodes, current.edges);
+  const tree = treeOverride || hierarchy || CanvasLayout.tree(current.nodes, current.edges);
   const foldedSet = new Set(current.settings.folded);
   for (const [id, delta] of movedDeltas) {
     if (!foldedSet.has(id) || (!delta.dx && !delta.dy)) continue;
@@ -4977,6 +5061,7 @@ const CanvasInspector = (() => {
   let renderedBinding = '';
   let followSelection = true;
   let activePointer = null;
+  let inlineDeferredPointer = false;
   let refreshPending = false;
 
   function el(tag, className, text) {
@@ -5127,7 +5212,9 @@ const CanvasInspector = (() => {
     });
     const size = inputField('number', appearance.gridSize, '网格间距', event => {
       const range = [10, 64];
-      changeProperty(appearance, 'gridSize', number(event.target.value, appearance.gridSize, range));
+      const next = number(event.target.value, appearance.gridSize, range);
+      event.target.value = String(next);
+      changeProperty(appearance, 'gridSize', next);
     }, [10, 64]);
     const fields = el('div', 'inspector-fields');
     fields.append(boardColor(appearance, 'background', '画布背景', '#f5f6f8'),
@@ -5360,6 +5447,7 @@ const CanvasInspector = (() => {
     } else {
       input = inputField(kind, state.effective, label, event => {
         const value = kind === 'number' ? number(event.target.value, state.effective, choices) : event.target.value;
+        if (kind === 'number') event.target.value = String(value);
         target.write(key, value);
       }, choices);
     }
@@ -5641,15 +5729,19 @@ const CanvasInspector = (() => {
     for (const [index, item] of items.entries()) {
       const definition = el('div', 'inspector-definition');
       const description = kind + '「' + item.name + '」';
+      const keyPrefix = (status ? 'status:' : 'tag:') + item.id + ':';
       const colorInput = inputField('color', item.color, description + '颜色', event => {
         changeDefinition(items, item, kind, 'color', event.target.value, event.target);
       });
+      colorInput.dataset.focusKey = keyPrefix + 'color';
       const mark = nameField(description + '图标', '●', 8);
       mark.className = 'inspector-marker-input';
+      mark.dataset.focusKey = keyPrefix + 'icon';
       mark.value = item.icon || '';
       mark.addEventListener('change', () => changeDefinition(items, item, kind, 'icon', [...mark.value.trim()].slice(0, 4).join(''), mark));
       commitOnEnter(mark, () => mark.blur());
       const name = nameField(description + '名称', kind + '名称', 24);
+      name.dataset.focusKey = keyPrefix + 'name';
       name.value = item.name;
       name.addEventListener('change', () => changeDefinition(items, item, kind, 'name', name.value.trim(), name));
       commitOnEnter(name, () => name.blur());
@@ -5721,7 +5813,7 @@ const CanvasInspector = (() => {
     return !!active && !!panel && panel.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
   }
 
-  function refresh(force = false) {
+  function refresh(force = false, preserveFocused = false) {
     if (!panel || panel.hidden) return;
     if (!force && activePointer !== null) {
       refreshPending = true;
@@ -5730,11 +5822,18 @@ const CanvasInspector = (() => {
     const nextSelection = selectionKey();
     const nextTab = !force && selection !== nextSelection && followSelection ? contextTab() : tab;
     const nextBinding = nextTab + ':' + nextSelection;
-    if (!force && isFocusedFormControl() && nextBinding === renderedBinding) {
+    if (!force && preserveFocused && isFocusedFormControl() && nextBinding === renderedBinding) {
       refreshPending = true;
       $('#inspector-scope').textContent = scopeLabel();
       return;
     }
+    const activeControl = !force && nextBinding === renderedBinding && isFocusedFormControl() && body.contains(document.activeElement)
+      ? document.activeElement
+      : null;
+    const focusKey = activeControl?.dataset?.focusKey || '';
+    const focusLabel = !focusKey ? activeControl?.getAttribute?.('aria-label') || '' : '';
+    const focusTag = activeControl?.tagName || '';
+
     refreshPending = false;
     tab = nextTab;
     selection = nextSelection;
@@ -5755,6 +5854,15 @@ const CanvasInspector = (() => {
       if (openSections.has(block.dataset.inspectorSection)) block.open = true;
     }
     body.scrollTop = force ? 0 : scroll;
+    if ((focusKey || focusLabel) && (!document.activeElement || document.activeElement === document.body)) {
+      let restored = null;
+      if (focusKey) {
+        restored = [...body.querySelectorAll('input, textarea, select')].find(item => item.dataset?.focusKey === focusKey) || null;
+      } else if (focusTag) {
+        restored = [...body.querySelectorAll(focusTag.toLowerCase())].find(item => item.getAttribute?.('aria-label') === focusLabel) || null;
+      }
+      restored?.focus?.({ preventScroll: true });
+    }
   }
 
   function setExpanded(expanded) {
@@ -5776,6 +5884,7 @@ const CanvasInspector = (() => {
   function close() {
     if (!panel) return;
     activePointer = null;
+    inlineDeferredPointer = false;
     refreshPending = false;
     renderedBinding = '';
     panel.hidden = true;
@@ -5791,8 +5900,10 @@ const CanvasInspector = (() => {
 
   function clearActivePointer() {
     if (activePointer === null) return;
+    const preserveFocused = inlineDeferredPointer;
     activePointer = null;
-    if (refreshPending) setTimeout(() => { if (refreshPending) refresh(); }, 0);
+    inlineDeferredPointer = false;
+    if (refreshPending) setTimeout(() => { if (refreshPending) refresh(false, preserveFocused); }, 0);
   }
 
   function finishPointer(event) {
@@ -5808,6 +5919,7 @@ const CanvasInspector = (() => {
     window.addEventListener('pointerdown', event => {
       if (event.button === 0 && !panel.hidden && panel.contains(event.target)) {
         activePointer = event.pointerId;
+        inlineDeferredPointer = !!inlineEdit;
       }
     }, true);
     panel.addEventListener('pointerdown', () => {
@@ -5978,15 +6090,18 @@ const CanvasViews = (() => {
 
   function applyBranchPositions(byId, positions) {
     if ([...positions.values()].some(({ x, y }) => x !== coordinate(x) || y !== coordinate(y))) return false;
-    const movedIds = [];
+    const movedDeltas = new Map();
     for (const [id, position] of positions) {
       const node = byId.get(id);
-      if (node.x === position.x && node.y === position.y) continue;
+      if (!node || (node.x === position.x && node.y === position.y)) continue;
+      movedDeltas.set(id, { dx: position.x - node.x, dy: position.y - node.y });
       Object.assign(node, position);
-      movedIds.push(id);
     }
-    if (movedIds.length) resetFrameBoxesForMoved(movedIds);
-    return movedIds.length > 0;
+    if (movedDeltas.size) {
+      shiftFoldedDescendants(movedDeltas);
+      resetFrameBoxesForMoved([...movedDeltas.keys()]);
+    }
+    return movedDeltas.size > 0;
   }
 
   function toggleFold(id, fromOutline = false, invertSingle = false) {
@@ -6534,15 +6649,23 @@ const CanvasViews = (() => {
       const placed = others.length
         ? CanvasLayout.avoidFixed(raw, layoutComponentNodes, Math.min(layout.nodeGap, 12), others, layout.mode === 'down')
         : raw;
-      const movedIds = [];
+      const movedDeltas = new Map();
       for (const [id, position] of placed) {
         const node = nodeBy(id);
         if (node && (!node.pinned || unpinIds?.has(id)) && position.x === coordinate(position.x) && position.y === coordinate(position.y)) {
-          if (node.x !== position.x || node.y !== position.y) movedIds.push(id);
+          if (node.x !== position.x || node.y !== position.y) {
+            movedDeltas.set(id, { dx: position.x - node.x, dy: position.y - node.y });
+          }
           Object.assign(node, position);
         }
       }
-      if (movedIds.length) resetFrameBoxesForMoved(movedIds);
+      if (movedDeltas.size) {
+        const shiftDeltas = unpinIds?.size
+          ? new Map([...movedDeltas].filter(([id]) => !unpinIds.has(id)))
+          : movedDeltas;
+        if (shiftDeltas.size) shiftFoldedDescendants(shiftDeltas, tree);
+        resetFrameBoxesForMoved([...movedDeltas.keys()]);
+      }
     }
   }
 
@@ -7771,7 +7894,7 @@ function scanMarkdownLink(text, start) {
   }
   if (bracketDepth !== 0) return null;
   const label = text.slice(start + 1, j);
-  if (!label || text[j + 1] !== '(') return null;
+  if (!label.trim() || text[j + 1] !== '(') return null;
   const urlStart = j + 2;
   if (!/^https?:\/\//i.test(text.slice(urlStart))) return null;
   let parenDepth = 1;
@@ -9646,6 +9769,11 @@ function maybeConvertChecklistShortcut(container, editCallback) {
 function resolveChecklistLi(container, sel) {
   if (!sel?.rangeCount) return null;
   const range = sel.getRangeAt(0);
+  if (!range.collapsed) {
+    const start = range.startContainer;
+    const direct = (start?.nodeType === Node.TEXT_NODE ? start.parentElement : start)?.closest?.('li[data-done]');
+    return direct && container.contains(direct) ? direct : null;
+  }
   const candidates = [range.startContainer, sel.anchorNode, sel.focusNode].filter(Boolean);
   for (const node of candidates) {
     const direct = (node.nodeType === Node.TEXT_NODE ? node.parentElement : node)?.closest?.('li[data-done]');
@@ -9724,8 +9852,9 @@ function handleChecklistEnter(event, container, editCallback) {
           for (let cur = lineFirst; cur && !isLineBreak(cur); cur = cur.nextSibling) {
             lineNodes.push(cur);
           }
+          const endInLine = range.collapsed || lineNodes.some(n => n === range.endContainer || n.contains?.(range.endContainer));
           const lineText = lineNodes.map(n => n.textContent).join('');
-          const lineMatch = lineText.match(checklistLineRe);
+          const lineMatch = endInLine ? lineText.match(checklistLineRe) : null;
           if (lineMatch) {
             event.preventDefault();
             event.stopImmediatePropagation?.();
@@ -10843,7 +10972,8 @@ function dateStamp() {
 }
 
 function fileSafe(name) {
-  return name.replace(/[\\/:*?"<>|\r\n]+/g, ' ').replace(/[\u0000-\u001f\u007f]+/g, '').trim().slice(0, 60) || '想法画布';
+  const cleaned = trimUnicode(String(name ?? '').replace(/[\\/:*?"<>|\r\n]+/g, ' ').replace(/[\u0000-\u001f\u007f]+/g, ''));
+  return trimUnicode(cleaned.slice(0, 60)) || '想法画布';
 }
 
 async function saveFile(kind, filename, contents) {
@@ -13103,6 +13233,7 @@ $('#palette-backdrop')?.addEventListener('click', () => {
 });
 viewport.addEventListener('contextmenu', openContextMenu);
 viewport.addEventListener('focusin', event => {
+  if (!contextMenu.hidden) return;
   const id = event.target.dataset.card;
   if (id && nodeBy(id) && !noteIds().includes(id)) setSelected([id]);
 });
@@ -13253,11 +13384,17 @@ document.addEventListener('keydown', event => {
     togglePopover('search', true);
     return;
   }
-  if (!contextMenu.hidden && key === 'escape') {
-    event.preventDefault();
-    closeContextMenu();
-    focusCanvas();
-    return;
+  if (!contextMenu.hidden) {
+    if (key === 'escape') {
+      event.preventDefault();
+      closeContextMenu();
+      focusCanvas();
+      return;
+    }
+    if (key === 'tab') {
+      event.preventDefault();
+      return;
+    }
   }
   if (inlineEdit) {
     if (key === 'escape') {
@@ -13606,8 +13743,36 @@ $('#note-form').addEventListener('submit', event => {
   event.preventDefault();
   finishNote();
 });
-noteDialog.addEventListener('cancel', event => { if (modalNote?.imageJob) event.preventDefault(); });
+let noteDialogComposing = false;
+let noteDialogImeEscape = false;
+let noteDialogImeTimer = 0;
+function markNoteDialogImeEscape() {
+  noteDialogImeEscape = true;
+  clearTimeout(noteDialogImeTimer);
+  noteDialogImeTimer = setTimeout(() => { noteDialogImeEscape = false; }, 0);
+}
+noteDialog.addEventListener('compositionstart', () => {
+  noteDialogComposing = true;
+  clearTimeout(noteDialogImeTimer);
+  noteDialogImeEscape = false;
+});
+noteDialog.addEventListener('compositionend', () => {
+  noteDialogComposing = false;
+  markNoteDialogImeEscape();
+});
+noteDialog.addEventListener('keydown', event => {
+  if ((event.isComposing || event.keyCode === 229 || noteDialogComposing) &&
+      (event.key === 'Escape' || event.code === 'Escape' || event.keyCode === 27 || event.keyCode === 229)) {
+    markNoteDialogImeEscape();
+  }
+}, true);
+noteDialog.addEventListener('cancel', event => {
+  if (modalNote?.imageJob || noteDialogComposing || noteDialogImeEscape) event.preventDefault();
+});
 noteDialog.addEventListener('close', () => {
+  noteDialogComposing = false;
+  noteDialogImeEscape = false;
+  clearTimeout(noteDialogImeTimer);
   syncNote();
   modalNote = null;
   save();

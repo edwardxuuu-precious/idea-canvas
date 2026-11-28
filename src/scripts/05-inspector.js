@@ -43,6 +43,7 @@ const CanvasInspector = (() => {
   let renderedBinding = '';
   let followSelection = true;
   let activePointer = null;
+  let inlineDeferredPointer = false;
   let refreshPending = false;
 
   function el(tag, className, text) {
@@ -193,7 +194,9 @@ const CanvasInspector = (() => {
     });
     const size = inputField('number', appearance.gridSize, '网格间距', event => {
       const range = [10, 64];
-      changeProperty(appearance, 'gridSize', number(event.target.value, appearance.gridSize, range));
+      const next = number(event.target.value, appearance.gridSize, range);
+      event.target.value = String(next);
+      changeProperty(appearance, 'gridSize', next);
     }, [10, 64]);
     const fields = el('div', 'inspector-fields');
     fields.append(boardColor(appearance, 'background', '画布背景', '#f5f6f8'),
@@ -426,6 +429,7 @@ const CanvasInspector = (() => {
     } else {
       input = inputField(kind, state.effective, label, event => {
         const value = kind === 'number' ? number(event.target.value, state.effective, choices) : event.target.value;
+        if (kind === 'number') event.target.value = String(value);
         target.write(key, value);
       }, choices);
     }
@@ -707,15 +711,19 @@ const CanvasInspector = (() => {
     for (const [index, item] of items.entries()) {
       const definition = el('div', 'inspector-definition');
       const description = kind + '「' + item.name + '」';
+      const keyPrefix = (status ? 'status:' : 'tag:') + item.id + ':';
       const colorInput = inputField('color', item.color, description + '颜色', event => {
         changeDefinition(items, item, kind, 'color', event.target.value, event.target);
       });
+      colorInput.dataset.focusKey = keyPrefix + 'color';
       const mark = nameField(description + '图标', '●', 8);
       mark.className = 'inspector-marker-input';
+      mark.dataset.focusKey = keyPrefix + 'icon';
       mark.value = item.icon || '';
       mark.addEventListener('change', () => changeDefinition(items, item, kind, 'icon', [...mark.value.trim()].slice(0, 4).join(''), mark));
       commitOnEnter(mark, () => mark.blur());
       const name = nameField(description + '名称', kind + '名称', 24);
+      name.dataset.focusKey = keyPrefix + 'name';
       name.value = item.name;
       name.addEventListener('change', () => changeDefinition(items, item, kind, 'name', name.value.trim(), name));
       commitOnEnter(name, () => name.blur());
@@ -787,7 +795,7 @@ const CanvasInspector = (() => {
     return !!active && !!panel && panel.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
   }
 
-  function refresh(force = false) {
+  function refresh(force = false, preserveFocused = false) {
     if (!panel || panel.hidden) return;
     if (!force && activePointer !== null) {
       refreshPending = true;
@@ -796,11 +804,18 @@ const CanvasInspector = (() => {
     const nextSelection = selectionKey();
     const nextTab = !force && selection !== nextSelection && followSelection ? contextTab() : tab;
     const nextBinding = nextTab + ':' + nextSelection;
-    if (!force && isFocusedFormControl() && nextBinding === renderedBinding) {
+    if (!force && preserveFocused && isFocusedFormControl() && nextBinding === renderedBinding) {
       refreshPending = true;
       $('#inspector-scope').textContent = scopeLabel();
       return;
     }
+    const activeControl = !force && nextBinding === renderedBinding && isFocusedFormControl() && body.contains(document.activeElement)
+      ? document.activeElement
+      : null;
+    const focusKey = activeControl?.dataset?.focusKey || '';
+    const focusLabel = !focusKey ? activeControl?.getAttribute?.('aria-label') || '' : '';
+    const focusTag = activeControl?.tagName || '';
+
     refreshPending = false;
     tab = nextTab;
     selection = nextSelection;
@@ -821,6 +836,15 @@ const CanvasInspector = (() => {
       if (openSections.has(block.dataset.inspectorSection)) block.open = true;
     }
     body.scrollTop = force ? 0 : scroll;
+    if ((focusKey || focusLabel) && (!document.activeElement || document.activeElement === document.body)) {
+      let restored = null;
+      if (focusKey) {
+        restored = [...body.querySelectorAll('input, textarea, select')].find(item => item.dataset?.focusKey === focusKey) || null;
+      } else if (focusTag) {
+        restored = [...body.querySelectorAll(focusTag.toLowerCase())].find(item => item.getAttribute?.('aria-label') === focusLabel) || null;
+      }
+      restored?.focus?.({ preventScroll: true });
+    }
   }
 
   function setExpanded(expanded) {
@@ -842,6 +866,7 @@ const CanvasInspector = (() => {
   function close() {
     if (!panel) return;
     activePointer = null;
+    inlineDeferredPointer = false;
     refreshPending = false;
     renderedBinding = '';
     panel.hidden = true;
@@ -857,8 +882,10 @@ const CanvasInspector = (() => {
 
   function clearActivePointer() {
     if (activePointer === null) return;
+    const preserveFocused = inlineDeferredPointer;
     activePointer = null;
-    if (refreshPending) setTimeout(() => { if (refreshPending) refresh(); }, 0);
+    inlineDeferredPointer = false;
+    if (refreshPending) setTimeout(() => { if (refreshPending) refresh(false, preserveFocused); }, 0);
   }
 
   function finishPointer(event) {
@@ -874,6 +901,7 @@ const CanvasInspector = (() => {
     window.addEventListener('pointerdown', event => {
       if (event.button === 0 && !panel.hidden && panel.contains(event.target)) {
         activePointer = event.pointerId;
+        inlineDeferredPointer = !!inlineEdit;
       }
     }, true);
     panel.addEventListener('pointerdown', () => {

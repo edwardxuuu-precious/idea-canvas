@@ -250,8 +250,12 @@ const CanvasExport = (() => {
     }
     const titleBox = !view.title.hidden && boxIn(view.title, card);
     if (titleBox) {
+      const titleStyle = getComputedStyle(view.title);
+      const padL = parseFloat(titleStyle.paddingLeft) || 0;
+      const padR = parseFloat(titleStyle.paddingRight) || 0;
+      const contentBox = { ...titleBox, x: titleBox.x + padL, w: Math.max(1, titleBox.w - padL - padR) };
       const font = fontOf(view.title);
-      shapes.push(textShape(x, y, titleBox, view.title, view.title.textContent, Math.max(1, Math.round(titleBox.h / font.lineHeight)), font));
+      shapes.push(textShape(x, y, contentBox, view.title, view.title.textContent, Math.max(1, Math.round(contentBox.h / font.lineHeight)), font));
     }
     const image = !view.cover.hidden && view.cover.querySelector('img');
     const imageBox = image && boxIn(image, card);
@@ -349,8 +353,24 @@ const CanvasExport = (() => {
         type: 'rect', x: x + box.x, y: y + box.y, w: box.w, h: box.h, r: box.h / 2,
         fill: color(chipStyle.backgroundColor), stroke: color(chipStyle.borderTopColor), strokeWidth: 1,
       });
-      const inset = parseFloat(chipStyle.paddingLeft) || 7;
-      shapes.push({ ...textShape(x, y, { ...box, x: box.x + inset, w: box.w - inset * 2 }, chip, chip.textContent.trim(), 1), lineHeight: box.h });
+      const label = chip.textContent.trim();
+      if (label) {
+        const inset = parseFloat(chipStyle.paddingLeft) || 7;
+        shapes.push({ ...textShape(x, y, { ...box, x: box.x + inset, w: box.w - inset * 2 }, chip, label, 1), lineHeight: box.h });
+      } else if (!chip.querySelector || chip.querySelector('use[href="#i-pin"]') || chip.getAttribute?.('aria-label') === '已固定') {
+        const iconSize = Math.min(12, Math.max(8, Math.min(box.w, box.h) - 4));
+        const s = iconSize / 24;
+        const ox = x + box.x + (box.w - iconSize) / 2;
+        const oy = y + box.y + (box.h - iconSize) / 2;
+        const p = (px, py) => `${round(ox + px * s)} ${round(oy + py * s)}`;
+        shapes.push({
+          type: 'path',
+          d: `M ${p(9, 4)} L ${p(15, 4)} M ${p(10, 4)} L ${p(10, 10)} L ${p(7, 14)} L ${p(7, 16)} L ${p(17, 16)} L ${p(17, 14)} L ${p(14, 10)} L ${p(14, 4)} M ${p(12, 16)} L ${p(12, 21)}`,
+          color: color(chipStyle.color, '#475569'),
+          width: Math.max(0.8, round(1.7 * s)),
+          round: true,
+        });
+      }
     }
   }
 
@@ -501,7 +521,9 @@ const CanvasExport = (() => {
     };
   }
 
-  const escapeXml = text => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const escapeXml = text => String(text)
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const round = value => Math.round(value * 10) / 10;
 
   function toSVG(view) {
@@ -547,7 +569,7 @@ const CanvasExport = (() => {
         body.push(`<image href="${escapeXml(shape.src)}" x="${round(shape.x)}" y="${round(shape.y)}" width="${round(shape.w)}" height="${round(shape.h)}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${id})"/>`);
       } else if (shape.type === 'path') {
         const dash = shape.dash ? ` stroke-dasharray="${shape.dash}"` : '';
-        const cap = shape.round ? ' stroke-linecap="round"' : '';
+        const cap = shape.round ? ' stroke-linecap="round" stroke-linejoin="round"' : '';
         const opacity = shape.opacity != null ? ` opacity="${shape.opacity}"` : '';
         const start = shape.start ? ` marker-start="url(#${marker(shape.color)})"` : '';
         const end = shape.end ? ` marker-end="url(#${marker(shape.color)})"` : '';

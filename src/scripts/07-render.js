@@ -532,7 +532,7 @@ function compactUrlLabel(rawUrl) {
 }
 
 function appendLinkedText(container, text) {
-  const tokenRe = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）|(https?:\/\/[^\s<>"')]+)/gi;
+  const tokenRe = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）|(https?:\/\/[^\s<>"')）]+)/gi;
   let lastIndex = 0;
   for (const match of text.matchAll(tokenRe)) {
     const start = match.index;

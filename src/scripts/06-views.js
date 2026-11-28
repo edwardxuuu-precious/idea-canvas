@@ -17,6 +17,8 @@ const CanvasViews = (() => {
   let activeFrame = null;
   let dragging = null;
   let dropTarget = null;
+  let activePointer = null;
+  let refreshPending = false;
 
   function freshFilter() {
     return { status: '', tag: '', mode: 'dim' };
@@ -320,7 +322,13 @@ const CanvasViews = (() => {
     const singleBtn = panel.querySelector('[data-view-action="single-branch"]');
     if (singleBtn) singleBtn.setAttribute('aria-pressed', String(!!current.settings.singleBranch));
 
-    if (activeTab === 'outline' && !dragging) renderOutline(graphNow);
+    if (activeTab === 'outline' && !dragging) {
+      if (activePointer !== null) refreshPending = true;
+      else {
+        refreshPending = false;
+        renderOutline(graphNow);
+      }
+    }
     if (activeTab === 'frames') refreshFrames();
   }
 
@@ -398,6 +406,7 @@ const CanvasViews = (() => {
   }
 
   function revealFromOutline(id) {
+    if (inlineEdit) finishInline({ keepFocus: true });
     const node = nodeBy(id);
     if (!node) return;
     const tree = graph();
@@ -615,7 +624,7 @@ const CanvasViews = (() => {
     }
   }
 
-  function relayoutAround(current, anchorIds) {
+  function relayoutAround(current, anchorIds, unpinIds = null) {
     const layout = current.settings.layout;
     if (!CanvasLayout.isTreeMode(layout.mode)) return;
     const tree = CanvasLayout.tree(current.nodes, current.edges);
@@ -631,19 +640,22 @@ const CanvasViews = (() => {
       const componentIds = new Set(CanvasLayout.subtree(tree, top));
       const componentNodes = visible.filter(node => componentIds.has(node.id));
       if (componentNodes.length < 2) continue;
+      const layoutComponentNodes = unpinIds?.size
+        ? componentNodes.map(node => unpinIds.has(node.id) ? { ...node, pinned: false } : node)
+        : componentNodes;
       const others = visible.filter(node => !componentIds.has(node.id));
       const rootId = layout.rootId && componentIds.has(layout.rootId) && !foldedOut.has(layout.rootId) ? layout.rootId : top;
       const lanes = CanvasLayout.branchLanes(tree, new Map(visible.map(node => [node.id, node])), layout);
-      const raw = CanvasLayout.compute(componentNodes, current.edges, {
+      const raw = CanvasLayout.compute(layoutComponentNodes, current.edges, {
         ...layout, rootId, hierarchy: tree, preferredSides: lanes, obstacles: [],
       }).positions;
       const placed = others.length
-        ? CanvasLayout.avoidFixed(raw, componentNodes, Math.min(layout.nodeGap, 12), others, layout.mode === 'down')
+        ? CanvasLayout.avoidFixed(raw, layoutComponentNodes, Math.min(layout.nodeGap, 12), others, layout.mode === 'down')
         : raw;
       const movedIds = [];
       for (const [id, position] of placed) {
         const node = nodeBy(id);
-        if (node && !node.pinned && position.x === coordinate(position.x) && position.y === coordinate(position.y)) {
+        if (node && (!node.pinned || unpinIds?.has(id)) && position.x === coordinate(position.x) && position.y === coordinate(position.y)) {
           if (node.x !== position.x || node.y !== position.y) movedIds.push(id);
           Object.assign(node, position);
         }
@@ -683,17 +695,21 @@ const CanvasViews = (() => {
       ? new Map(current.settings.frames.map(frame => [frame.id, frameRect(frame, null, visibility.hidden)]))
       : null;
     applyChange(() => {
-      for (const [id, position] of dropped) Object.assign(nodeBy(id), { x: position.x, y: position.y });
+      for (const [id, position] of dropped) {
+        const droppedNode = nodeBy(id);
+        if (droppedNode) Object.assign(droppedNode, { x: position.x, y: position.y });
+      }
       const siblings = (tree.children.get(targetId) || []).filter(id => !roots.includes(id));
       for (const id of roots) setParentEdge(id, targetId);
       [...siblings, ...roots].forEach((id, index) => { const node = nodeBy(id); if (node) node.order = index; });
       if (CanvasLayout.isTreeMode(current.settings.layout.mode)) {
-        relayoutAround(current, [targetId, ...oldParents]);
+        relayoutAround(current, [targetId, ...oldParents], new Set(ids));
       } else {
         const group = ids.map(nodeBy).filter(Boolean);
         const box = boundsOf(group);
         const anchor = cardRect(target);
-        const placedSiblings = siblings.filter(id => !visibility.hidden.has(id)).map(nodeBy).filter(Boolean);
+        const nextHidden = computeVisibility(CanvasLayout.tree(current.nodes, current.edges)).hidden;
+        const placedSiblings = siblings.filter(id => !nextHidden.has(id)).map(nodeBy).filter(Boolean);
         const below = boundsOf(placedSiblings);
         const left = below ? below.left : anchor.x + anchor.w + 76;
         const top = below ? below.bottom + 24 : anchor.y + anchor.h / 2 - box.h / 2;
@@ -1175,6 +1191,19 @@ const CanvasViews = (() => {
   function mount() {
     const panel = $('#views-panel');
     panel.tabIndex = -1;
+    const finishPointer = event => {
+      if (event.pointerId !== activePointer) return;
+      activePointer = null;
+      if (refreshPending) setTimeout(() => { if (refreshPending) refresh(); }, 0);
+    };
+    window.addEventListener('pointerdown', event => {
+      if (panel.contains(event.target)) activePointer = event.pointerId;
+    }, true);
+    window.addEventListener('pointerup', finishPointer, true);
+    window.addEventListener('pointercancel', finishPointer, true);
+    window.addEventListener('blur', () => {
+      if (activePointer !== null) finishPointer({ pointerId: activePointer });
+    });
     panel.addEventListener('pointerdown', event => {
       if (inlineEdit) finishInline({ keepFocus: true });
       if (!targetEl(event)?.closest('button, input, select, textarea, a, [tabindex], [draggable="true"]')) {
@@ -1229,10 +1258,18 @@ const CanvasViews = (() => {
       if (id && event.detail === 0) selectFrame(id);
     });
     const outline = $('#view-outline-list');
-    outline.addEventListener('dragstart', startDrag);
+    outline.addEventListener('dragstart', event => {
+      activePointer = null;
+      refreshPending = false;
+      startDrag(event);
+    });
     outline.addEventListener('dragover', dragOver);
     outline.addEventListener('drop', drop);
-    outline.addEventListener('dragend', clearDrag);
+    outline.addEventListener('dragend', () => {
+      activePointer = null;
+      clearDrag();
+      if (refreshPending) setTimeout(() => { if (refreshPending) refresh(); }, 0);
+    });
   }
 
   return {

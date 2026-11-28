@@ -219,12 +219,11 @@
 .tone-option[aria-checked="true"] .tone-option-check { opacity: 1; }
 .inline-tone-wrap { position: relative; display: inline-flex; align-items: center; }
 .inline-tone-popover {
-  position: absolute; left: 0; bottom: calc(100% + 7px); z-index: 9; width: 236px; padding: 6px;
+  position: fixed; z-index: 28; width: 236px; padding: 6px;
   border-radius: 13px; background: var(--glass); backdrop-filter: blur(20px) saturate(180%);
   -webkit-backdrop-filter: blur(20px) saturate(180%); border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-island);
 }
-.inline-tone-popover.is-below { bottom: auto; top: calc(100% + 7px); }
 .align-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
 .align-grid .menu-item { justify-content: flex-start; min-height: 30px; padding: 4px 8px; font-size: 12px; gap: 7px; }
 .align-grid .menu-item .icon { width: 14px; height: 14px; }

@@ -152,7 +152,7 @@ function readNoteSourcesFromForm() {
   const items = [];
   for (const row of noteSourcesRows.children) {
     const [labelInput, urlInput] = row.querySelectorAll('input');
-    const label = utf8Slice(labelInput.value.trim(), 600);
+    const label = utf8Slice(labelInput.value.replace(/^[\s\u0085\uFEFF]+|[\s\u0085\uFEFF]+$/g, ''), 600);
     if (!label) continue;
     const url = cleanSourceUrl(urlInput.value);
     items.push(url ? { label, url } : { label });
@@ -665,39 +665,90 @@ function maybeConvertChecklistShortcut(container, editCallback) {
   const match = before.match(/^(?:[-*]\s*)?\[([ xX]?)\]\s$/);
   if (!match) return;
   const rest = node.textContent.slice(range.startOffset);
+  const done = match[1] && match[1] !== ' ' ? 'true' : 'false';
   const li = node.parentElement?.closest?.('li');
   if (li && container.contains(li)) {
-    li.setAttribute('data-done', match[1] && match[1] !== ' ' ? 'true' : 'false');
+    ensureUlParent([li]);
+    li.setAttribute('data-done', done);
     node.textContent = rest;
+    if (!rest && !li.textContent.length && !li.querySelector('br,img')) node.after(document.createElement('br'));
+    const newRange = document.createRange();
+    newRange.setStart(node, 0);
+    newRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(newRange);
   } else {
-    const block = node.parentElement && node.parentElement !== container ? node.parentElement : null;
-    const ul = document.createElement('ul');
-    const item = document.createElement('li');
-    item.setAttribute('data-done', match[1] && match[1] !== ' ' ? 'true' : 'false');
-    item.append(rest || document.createElement('br'));
-    ul.append(item);
-    const hasPreceding = block && (() => {
-      for (let prev = node.previousSibling; prev; prev = prev.previousSibling) {
-        if (prev.nodeType === Node.TEXT_NODE && prev.textContent.trim()) return true;
-        if (prev.nodeType === Node.ELEMENT_NODE && prev.tagName !== 'BR') return true;
+    const hasContentBefore = (target, stopAt) => {
+      for (let cur = target; cur && cur !== stopAt; cur = cur.parentElement) {
+        for (let prev = cur.previousSibling; prev; prev = prev.previousSibling) {
+          if (prev.nodeType === Node.TEXT_NODE && prev.textContent.trim()) return true;
+          if (prev.nodeType === Node.ELEMENT_NODE && prev.tagName !== 'BR') return true;
+        }
       }
       return false;
-    })();
-    if (block && block.parentElement === container && !hasPreceding && !node.nextSibling) {
-      block.replaceWith(ul);
-    } else if (block && block.parentElement === container && hasPreceding) {
-      const prevBr = node.previousSibling?.nodeName === 'BR' ? node.previousSibling : null;
-      const tail = [];
-      for (let sib = node.nextSibling; sib; sib = sib.nextSibling) tail.push(sib);
-      node.remove();
-      if (prevBr) prevBr.remove();
-      for (const sib of tail) item.append(sib);
-      block.after(ul);
+    };
+    let topBlock = node.parentElement;
+    while (topBlock && topBlock !== container && topBlock.parentElement !== container) {
+      topBlock = topBlock.parentElement;
+    }
+    const directBlock = topBlock && topBlock.parentElement === container && /^(DIV|P)$/.test(topBlock.tagName) ? topBlock : null;
+    const ul = document.createElement('ul');
+    const item = document.createElement('li');
+    item.setAttribute('data-done', done);
+    ul.append(item);
+    if (directBlock) {
+      let branch = node;
+      while (branch.parentElement !== directBlock) branch = branch.parentElement;
+      const hasPreceding = hasContentBefore(node, directBlock);
+      node.textContent = rest;
+      if (!hasPreceding) {
+        while (directBlock.firstChild) item.append(directBlock.firstChild);
+        if (!rest && !item.textContent.length && !item.querySelector('br,img')) node.after(document.createElement('br'));
+        directBlock.replaceWith(ul);
+      } else if (!hasContentBefore(node, branch)) {
+        const prevBr = branch.previousSibling?.nodeName === 'BR' ? branch.previousSibling : null;
+        const tail = [];
+        for (let sib = branch.nextSibling; sib; sib = sib.nextSibling) tail.push(sib);
+        if (prevBr) prevBr.remove();
+        item.append(branch, ...tail);
+        if (!rest && !item.textContent.length && !item.querySelector('br,img')) node.after(document.createElement('br'));
+        directBlock.after(ul);
+      } else {
+        const prevBr = node.previousSibling?.nodeName === 'BR' ? node.previousSibling : null;
+        const tail = [];
+        for (let sib = node.nextSibling; sib; sib = sib.nextSibling) tail.push(sib);
+        if (prevBr) prevBr.remove();
+        let wrapped = node;
+        let cur = node.parentElement;
+        while (cur && cur !== directBlock) {
+          const clone = cur.cloneNode(false);
+          clone.append(wrapped, ...tail);
+          tail.length = 0;
+          for (let sib = cur.nextSibling; sib; sib = sib.nextSibling) tail.push(sib);
+          wrapped = clone;
+          cur = cur.parentElement;
+        }
+        item.append(wrapped, ...tail);
+        if (!rest && !item.textContent.length && !item.querySelector('br,img')) node.after(document.createElement('br'));
+        directBlock.after(ul);
+      }
     } else {
-      node.replaceWith(ul);
+      let branch = node;
+      while (branch.parentElement && branch.parentElement !== container) branch = branch.parentElement;
+      const prevBr = branch.previousSibling?.nodeName === 'BR' ? branch.previousSibling : null;
+      if (prevBr) prevBr.remove();
+      node.textContent = rest;
+      const inlineTail = [];
+      for (let sib = branch.nextSibling; sib; sib = sib.nextSibling) {
+        if (sib.nodeType === Node.ELEMENT_NODE && (sib.tagName === 'BR' || blockTags.has(sib.tagName))) break;
+        inlineTail.push(sib);
+      }
+      branch.before(ul);
+      item.append(branch, ...inlineTail);
+      if (!rest && !item.textContent.length && !item.querySelector('br,img')) node.after(document.createElement('br'));
     }
     const newRange = document.createRange();
-    newRange.setStart(item, 0);
+    newRange.setStart(item.contains(node) ? node : item, 0);
     newRange.collapse(true);
     sel.removeAllRanges();
     sel.addRange(newRange);
@@ -1033,6 +1084,22 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
   inlineTonePopover.append(inlineToneTitle, ...inlineToneOptions);
   paintInlineTone(node.tone);
 
+  const positionInlineTonePopover = () => {
+    if (inlineTonePopover.hidden) return;
+    const anchorRect = toneBtn.getBoundingClientRect();
+    const popW = inlineTonePopover.offsetWidth || 236;
+    const popH = inlineTonePopover.offsetHeight || 220;
+    const left = clamp(anchorRect.left + anchorRect.width / 2 - popW / 2, 16, Math.max(16, window.innerWidth - popW - 16));
+    const topMin = chromeTopLimit();
+    const above = anchorRect.top - popH - 8;
+    const below = anchorRect.bottom + 8;
+    const preferAbove = above >= topMin;
+    const top = preferAbove ? above : clamp(below, topMin, Math.max(topMin, window.innerHeight - popH - 16));
+    inlineTonePopover.classList.toggle('is-below', !preferAbove);
+    inlineTonePopover.style.left = Math.round(left) + 'px';
+    inlineTonePopover.style.top = Math.round(top) + 'px';
+  };
+
   toneBtn.addEventListener('mousedown', e => e.preventDefault());
   inlineTonePopover.addEventListener('mousedown', e => e.preventDefault());
   toneBtn.addEventListener('click', () => {
@@ -1040,14 +1107,15 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
       closeTonePopover();
       return;
     }
-    inlineTonePopover.classList.toggle('is-below', toolbar.getBoundingClientRect().top < 260);
     inlineTonePopover.hidden = false;
     toneBtn.setAttribute('aria-expanded', 'true');
+    positionInlineTonePopover();
   });
-  toneWrap.append(toneBtn, inlineTonePopover);
+  toneWrap.append(toneBtn);
+  ($('.stage') || document.body).append(inlineTonePopover);
 
   const onElementInteract = e => {
-    if (!toneWrap.contains(e.target)) closeTonePopover();
+    if (!toneWrap.contains(e.target) && !inlineTonePopover.contains(e.target)) closeTonePopover();
   };
   view.element.addEventListener('pointerdown', onElementInteract);
   view.element.addEventListener('click', onElementInteract);
@@ -1111,12 +1179,14 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
 
   inlineEdit = {
     node, isNew, parent, tone: node.tone, element: view.element,
-    toolbar, titleInput, bodyEditor, hint, checkpointed: false, bodyChanged: false,
+    toolbar, titleInput, bodyEditor, hint, tonePopover: inlineTonePopover,
+    checkpointed: false, bodyChanged: false,
     clearSuppress: null,
     toneMenuOpen: () => !inlineTonePopover.hidden,
     closeTonePopover,
     cleanupTonePopover: () => {
       closeTonePopover();
+      inlineTonePopover.remove();
       view.element.removeEventListener('pointerdown', onElementInteract);
       view.element.removeEventListener('click', onElementInteract);
     },
@@ -1480,6 +1550,7 @@ function closePopover() {
   $('#palette-backdrop').hidden = true;
   if (!openPopover) return;
   const { panel, toggle } = popovers[openPopover];
+  if (panel.contains(document.activeElement)) document.activeElement.blur?.();
   panel.hidden = true;
   toggle.setAttribute('aria-expanded', 'false');
   openPopover = null;
@@ -1758,6 +1829,7 @@ function goToMatch(index) {
   closePopover();
   if (entry.kind === 'command') {
     runAction(entry.command.id, entry.command.run);
+    if (!modalOpen() && !inlineEdit && (document.activeElement === document.body || $('#search-panel')?.contains(document.activeElement))) focusCanvas();
     return;
   }
   if (layoutDraft) cancelLayout();

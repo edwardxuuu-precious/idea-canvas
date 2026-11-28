@@ -28,7 +28,7 @@ function loadFrontendModules() {
 }
 
 const {
-  utf8Slice, cleanSourceUrl, CanvasData, CanvasLayout, linkCurve, routedBranchCurve, branchEdgeCurve, parseMarkdownTree,
+  utf8Slice, safeExternalUrl, cleanSourceUrl, CanvasData, CanvasLayout, linkCurve, routedBranchCurve, branchEdgeCurve, parseMarkdownTree,
 } = loadFrontendModules();
 
 test('CanvasData.parse migrates legacy default appearance and preserves valid subBoard links', () => {
@@ -1339,8 +1339,8 @@ test('CanvasExport centers pill titles in SVG/PNG while keeping note text left-a
     (el) => ({
       fontFamily: 'sans-serif', fontStyle: 'normal', fontWeight: '600', fontSize: '14px', lineHeight: '22px',
       color: '#0f172a', backgroundColor: '#ffffff', backgroundImage: 'none', borderTopColor: '#e2e8f0',
-      borderTopLeftRadius: '14px', borderTopWidth: '1px', paddingBottom: '12px', paddingLeft: '7px',
-      display: 'block', opacity: '1', textAlign: el?._align || 'start',
+      borderTopLeftRadius: '14px', borderTopWidth: '1px', paddingBottom: '12px', paddingLeft: el?._padL || '0px',
+      paddingRight: el?._padR || '0px', display: 'block', opacity: '1', textAlign: el?._align || 'start',
       getPropertyValue: () => '',
     }),
     { classList: { remove() {}, contains: () => false, toggle() {} } },
@@ -1481,4 +1481,211 @@ test('toneSpecs covers CanvasData.tone with unique 1-5 shortcuts and bundled UI 
   expect(bundleHtml).toContain('.tone-swatch');
   expect(bundleHtml).toContain('.context-tone-pill');
   expect(bundleHtml).toContain('.inline-tone-popover');
+});
+
+test('URL validation, Unicode trimming, bare fullwidth parenthesis linkifier, and markdown empty checkbox parsing hold parity', () => {
+  expect(safeExternalUrl('https://example.com/a\n第二行笔记')).toBeNull();
+  expect(safeExternalUrl('https://example.com/a 附带正文')).toBeNull();
+  expect(safeExternalUrl('https://example.com/a\u0007')).toBeNull();
+  expect(safeExternalUrl('  https://example.com/docs  ')).toBe('https://example.com/docs');
+
+  expect(cleanSourceUrl('docs/记录\uD800.md')).toBe('docs/记录\uFFFD.md');
+  expect(cleanSourceUrl('docs/a\nb.md')).toBe('');
+  expect(cleanSourceUrl('docs/a\u0001b.md')).toBe('');
+  expect(cleanSourceUrl('https://example.com/a\n第二行')).toBe('');
+
+  const parsed = CanvasData.parse(JSON.stringify({
+    version: 3, activeId: 'b1', themes: [],
+    boards: [{
+      id: 'b1', name: 'Unicode 源测试', view: null, edges: [], settings: {},
+      nodes: [{
+        id: 'n1', x: 0, y: 0, w: 200, h: 90, tone: 'idea', title: 'T', body: '',
+        sources: [
+          { label: '\u0085\uFEFF有效来源\uFEFF\u0085', url: 'docs/调研\uD800.md' },
+          { label: '\u0085\uFEFF', url: 'https://example.com' },
+        ],
+      }],
+    }],
+  }));
+  expect(parsed.boards[0].nodes[0].sources).toEqual([
+    { label: '有效来源', url: 'docs/调研\uFFFD.md' },
+  ]);
+
+  const mdTree = parseMarkdownTree('# 主题\n- [] 空方括号待办\n- [x] 已完成待办');
+  expect(mdTree).not.toBeNull();
+  expect(mdTree.nodes[1].tone).toBe('action');
+  expect(mdTree.nodes[1].title).toBe('空方括号待办');
+  expect(mdTree.nodes[1].body).toBe('- [ ] 空方括号待办');
+  expect(mdTree.nodes[2].body).toBe('- [x] 已完成待办');
+
+  const renderSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/07-render.js', import.meta.url)), 'utf8');
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const linkStart = renderSrc.indexOf('function compactUrlLabel(');
+  const linkEnd = renderSrc.indexOf('function renderPlainCardBody(');
+  const linksOut = [];
+  const fakeDoc = {
+    createElement: (tag) => ({ tagName: tag.toUpperCase(), href: '', target: '', rel: '', title: '', textContent: '' }),
+  };
+  const { appendLinkedText } = new Function(
+    'document',
+    `${richSrc}\n${renderSrc.slice(linkStart, linkEnd)}\nreturn { appendLinkedText };`,
+  )(fakeDoc);
+  const container = { append: (...items) => linksOut.push(...items) };
+  appendLinkedText(container, '参考：（https://example.com/docs）');
+  expect(linksOut.length).toBe(3);
+  expect(linksOut[0]).toBe('参考：（');
+  expect(linksOut[1].href).toBe('https://example.com/docs');
+  expect(linksOut[2]).toBe('）');
+});
+
+test('CanvasExport strips XML 1.0 control chars, insets status-dot title padding, and renders pinned chip icon path', async () => {
+  const exportSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/09-export.js', import.meta.url)), 'utf8');
+  const nodes = [
+    { id: 'n1', x: 0, y: 0, w: 200, h: 120, tone: 'idea', title: '带控制符\u0000\u0008\u000B\u001F\uFFFE一二三四五六七八九十甲乙丙丁戊', body: '', status: 'pending', pinned: true },
+  ];
+  const currentBoard = { id: 'b1', name: '导出修复', view: null, nodes, edges: [], settings: CanvasData.newSettings() };
+  const cardEl = {
+    hidden: false, dataset: { profile: 'note', tone: 'idea' }, offsetWidth: 200, offsetHeight: 120,
+    hasAttribute: (attr) => attr === 'data-has-status',
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 120 }),
+    querySelector: () => null,
+  };
+  const titleEl = {
+    hidden: false, textContent: nodes[0].title,
+    offsetLeft: 16, offsetTop: 14, offsetWidth: 168, offsetHeight: 44, offsetParent: cardEl,
+    _padL: '0px', _padR: '16px',
+  };
+  const pinChipEl = {
+    textContent: '',
+    offsetLeft: 16, offsetTop: 64, offsetWidth: 28, offsetHeight: 18, offsetParent: cardEl,
+    _padL: '7px', _color: '#475569',
+    querySelector: (sel) => sel.includes('#i-pin') ? {} : null,
+    getAttribute: (attr) => (attr === 'aria-label' ? '已固定' : null),
+  };
+  const dotEl = { offsetLeft: 175, offsetTop: 14, offsetWidth: 8, offsetHeight: 8, offsetParent: cardEl };
+  const cardIndex = new Map([['n1', {
+    element: cardEl,
+    status: { hidden: false, querySelector: () => dotEl },
+    title: titleEl,
+    body: { hidden: true, childNodes: [], querySelector: () => null, querySelectorAll: () => [] },
+    doneToggle: { hidden: true },
+    meta: { hidden: false, children: [pinChipEl] },
+    cover: { hidden: true, querySelector: () => null },
+  }]]);
+
+  const strokedPaths = [];
+  const fakeCtx = {
+    font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, lineJoin: '', lineCap: '', globalAlpha: 1,
+    textAlign: 'start', textBaseline: 'alphabetic',
+    measureText: (t) => ({ width: [...String(t)].length * 8 }),
+    save() {}, restore() {}, scale() {}, translate() {}, fillRect() {}, beginPath() {}, moveTo() {}, arcTo() {},
+    closePath() {}, fill() {}, stroke(p) { if (p) strokedPaths.push(p.d); }, setLineDash() {}, fillText() {},
+  };
+  const fakeDoc = {
+    documentElement: { dataset: { chrome: 'light' } },
+    createElement: (tag) => ({
+      width: 0, height: 0, getContext: () => fakeCtx,
+      toDataURL: () => (tag === 'canvas' ? 'data:image/png;base64,QQ==' : ''),
+    }),
+  };
+  const { CanvasExport } = new Function(
+    'document', 'getComputedStyle', 'viewport', 'board', 'displayedLayout', 'visibility', 'cardRect',
+    'boundsOf', 'CanvasViews', 'CanvasLayout', 'matrixTrackAt', 'hierarchy', 'edgeStyle', 'branchEdgeCurve',
+    'lineDashes', 'cardIndex', 'titleOf', 'clamp', 'Path2D',
+    `${exportSrc.slice(exportSrc.indexOf('const CanvasExport ='))}\nreturn { CanvasExport };`,
+  )(
+    fakeDoc,
+    (el) => ({
+      fontFamily: 'sans-serif', fontStyle: 'normal', fontWeight: '600', fontSize: '14px', lineHeight: '22px',
+      color: el?._color || '#0f172a', backgroundColor: '#ffffff', backgroundImage: 'none', borderTopColor: '#e2e8f0',
+      borderTopLeftRadius: '14px', borderTopWidth: '1px', paddingBottom: '12px', paddingLeft: el?._padL || '0px',
+      paddingRight: el?._padR || '0px', display: 'block', opacity: '1', textAlign: 'start',
+      getPropertyValue: () => '',
+    }),
+    { classList: { remove() {}, contains: () => false, toggle() {} } },
+    () => currentBoard,
+    () => ({ options: currentBoard.settings.layout, guides: [] }),
+    { hidden: new Set(), dimmed: new Set() },
+    (n) => ({ x: n.x, y: n.y, w: n.w, h: n.h }),
+    () => null,
+    { frameMetrics: { padX: 20, padTop: 16, padBottom: 18, minW: 120, minH: 90, radius: 14, labelHeight: 22, labelGap: 5, labelRadius: 5 }, frameLabelInk: () => '#ffffff', paddedBounds: () => null, orderedFrames: (e) => e, frameRect: () => null, isFocused: () => false },
+    CanvasLayout, () => null, CanvasLayout.tree(nodes, []),
+    () => ({ color: '#64748b', width: 1.5, shape: 'curve', dash: 'solid', arrow: 'none' }),
+    branchEdgeCurve, { dashed: '7 5', dotted: '1 5' }, cardIndex, (n) => n.title,
+    (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
+    function FakePath2D(d) { this.d = d; },
+  );
+
+  const scene = CanvasExport.scene(null);
+  const titleShape = scene.shapes.find((s) => s.type === 'text');
+  expect(titleShape.lines.length).toBeGreaterThan(1); // 168 - 16 = 152px forces wrap clear of status dot
+  const pinPaths = scene.shapes.filter((s) => s.type === 'path' && s.round);
+  expect(pinPaths.length).toBe(1);
+  expect(scene.shapes.some((s) => s.type === 'text' && s.lines.every((l) => !l))).toBe(false);
+
+  const svg = CanvasExport.toSVG(scene);
+  expect(svg).not.toMatch(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/);
+  expect(svg).toContain('带控制符一二三四五六七八九十');
+  expect(svg).toContain('甲乙丙丁戊');
+  expect(svg).toContain('stroke-linejoin="round"');
+
+  await CanvasExport.toPNG(scene);
+  expect(strokedPaths.length).toBe(1);
+});
+
+test('CanvasViews.adoptAsChildren avoids overlapping unfolded siblings in free mode and pinned parents in tree mode', () => {
+  const viewsSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/06-views.js', import.meta.url)), 'utf8');
+  const makeHarness = (mode, nodes, edges, folded = []) => {
+    const currentBoard = {
+      id: 'b1', name: 'T', view: null, nodes, edges,
+      settings: { ...CanvasData.newSettings(), folded, layout: { ...CanvasData.newSettings().layout, mode } },
+    };
+    let hierarchy = CanvasLayout.tree(nodes, edges);
+    let visibility = { hidden: CanvasLayout.foldedDescendants(hierarchy, folded), dimmed: new Set() };
+    const cardRect = (n) => ({ x: n.x, y: n.y, w: n.w, h: n.h, id: n.id, pinned: !!n.pinned });
+    const nodeBy = (id) => nodes.find((n) => n.id === id) || null;
+    const boundsOf = (list) => {
+      const rects = list.map(cardRect);
+      if (!rects.length) return null;
+      const left = Math.min(...rects.map((r) => r.x)), top = Math.min(...rects.map((r) => r.y));
+      const right = Math.max(...rects.map((r) => r.x + r.w)), bottom = Math.max(...rects.map((r) => r.y + r.h));
+      return { left, top, right, bottom, w: right - left, h: bottom - top };
+    };
+    const cardIndex = new Map(nodes.map((n) => [n.id, { element: { hidden: false, dataset: { card: n.id } } }]));
+    const CanvasViews = new Function('ctx', `with(ctx){\n${viewsSrc}\nreturn CanvasViews;\n}`)({
+      document: { documentElement: { dataset: { chrome: 'light' } }, activeElement: null, querySelector: () => null, querySelectorAll: () => [] },
+      $: () => null, controls: {}, board: () => currentBoard,
+      get hierarchy() { return hierarchy; }, get visibility() { return visibility; },
+      cardRect, cardIndex, nodeBy, noteIds: () => [], setSelected() {}, boundsOf,
+      coordinate: (v) => Math.round(v * 100) / 100, camera: { x: 0, y: 0, scale: 1 },
+      applyChange: (fn) => { fn(); hierarchy = CanvasLayout.tree(currentBoard.nodes, currentBoard.edges); visibility = CanvasViews.visibility(hierarchy); },
+      render() {}, CanvasLayout, CanvasData, CanvasInspector: { close() {} },
+      icon: () => '', toast() {}, focusCanvas() {}, animateCamera() {}, fitNodes() {},
+      capturePositions: () => new Map(), animatePositions() {}, layoutAnchor: () => null,
+      titleOf: (n) => n.title, viewport: { classList: { remove() {}, contains: () => false, toggle() {} } }, scheduleMap() {},
+    });
+    return { CanvasViews, nodeBy, currentBoard };
+  };
+
+  // Free mode: folded parent already has hidden sibling at (276, 100)
+  const freeNodes = [
+    { id: 'p', x: 0, y: 100, w: 200, h: 80, tone: 'topic', title: 'P', body: '' },
+    { id: 's1', x: 276, y: 100, w: 180, h: 80, tone: 'idea', title: 'S1', body: '' },
+    { id: 'drop', x: 10, y: 300, w: 180, h: 80, tone: 'idea', title: 'Drop', body: '' },
+  ];
+  const free = makeHarness('free', freeNodes, [{ id: 'e1', from: 'p', to: 's1', kind: 'branch', label: '' }], ['p']);
+  expect(free.CanvasViews.adoptAsChildren(['drop'], 'p', new Map([['drop', { x: 20, y: 110 }]]))).toBe(true);
+  expect(free.nodeBy('drop').y).toBeGreaterThanOrEqual(free.nodeBy('s1').y + free.nodeBy('s1').h + 24);
+
+  // Tree mode: both parent and adopted child are pinned
+  const treeNodes = [
+    { id: 'p', x: 100, y: 100, w: 200, h: 80, tone: 'topic', title: 'P', body: '', pinned: true },
+    { id: 'c', x: 400, y: 300, w: 180, h: 80, tone: 'idea', title: 'C', body: '', pinned: true },
+  ];
+  const tree = makeHarness('right', treeNodes, []);
+  expect(tree.CanvasViews.adoptAsChildren(['c'], 'p', new Map([['c', { x: 110, y: 105 }]]))).toBe(true);
+  expect(tree.nodeBy('p').x).toBe(100);
+  expect(tree.nodeBy('p').y).toBe(100);
+  expect(tree.nodeBy('c').x).toBeGreaterThanOrEqual(tree.nodeBy('p').x + tree.nodeBy('p').w + 76);
+  expect(tree.nodeBy('c').pinned).toBe(true);
 });

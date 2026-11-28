@@ -41,7 +41,7 @@ function utf8Slice(value, maxBytes) {
 function safeExternalUrl(value) {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
-  if (!/^https?:\/\//i.test(trimmed)) return null;
+  if (!/^https?:\/\//i.test(trimmed) || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
@@ -51,7 +51,8 @@ function safeExternalUrl(value) {
 }
 
 function cleanSourceUrl(rawUrl) {
-  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = sanitizeUnicode(rawUrl).trim();
   if (!trimmed || utf8Encoder.encode(trimmed).length > 4096) return '';
   const ext = safeExternalUrl(trimmed);
   if (ext) return utf8Encoder.encode(ext).length <= 4096 ? ext : '';
@@ -144,6 +145,36 @@ function stripLeadingChars(root, count) {
   walk(root);
 }
 
+function splitNodesAtBr(node) {
+  const lines = [[]];
+  for (const part of [...node.childNodes]) {
+    if (part.nodeType === Node.ELEMENT_NODE && part.tagName === 'BR') {
+      lines.push([]);
+    } else if (part.nodeType === Node.ELEMENT_NODE && part.querySelector('br')) {
+      splitNodesAtBr(part).forEach((subNodes, index) => {
+        if (index > 0) lines.push([]);
+        if (subNodes.length) {
+          const clone = part.cloneNode(false);
+          clone.append(...subNodes);
+          lines.at(-1).push(clone);
+        }
+      });
+    } else {
+      lines.at(-1).push(part);
+    }
+  }
+  return lines;
+}
+
+function appendChecklistLi(list, sourceEl, match) {
+  const li = document.createElement('li');
+  li.setAttribute('data-done', match[2] === ' ' ? 'false' : 'true');
+  const prefixLen = sourceEl.textContent.match(/^\s*(?:[-*]\s*)?\[[ xX✓]\]\s+/)?.[0].length || 0;
+  if (prefixLen > 0) stripLeadingChars(sourceEl, prefixLen);
+  while (sourceEl.firstChild) li.append(sourceEl.firstChild);
+  list.append(li);
+}
+
 function normalizeChecklistBlocks(root) {
   let activeList = null;
   for (const child of [...root.childNodes]) {
@@ -173,19 +204,43 @@ function normalizeChecklistBlocks(root) {
       }
     }
     if (child.nodeType === Node.ELEMENT_NODE && (child.tagName === 'DIV' || child.tagName === 'P') && !child.querySelector('img,ul,ol,h3,blockquote,pre')) {
+      if (child.querySelector('br')) {
+        const tag = child.tagName.toLowerCase();
+        const segments = splitNodesAtBr(child.cloneNode(true)).map(nodes => {
+          const seg = document.createElement(tag);
+          seg.append(...nodes);
+          return seg;
+        });
+        while (segments.length > 1 && !segments.at(-1).textContent && !segments.at(-1).querySelector('*')) {
+          segments.pop();
+        }
+        if (segments.some(seg => checklistLineRe.test(seg.textContent.replace(/\r?\n+$/g, '')))) {
+          for (const seg of segments) {
+            const m = seg.textContent.replace(/\r?\n+$/g, '').match(checklistLineRe);
+            if (m) {
+              if (!activeList) {
+                activeList = document.createElement('ul');
+                child.before(activeList);
+              }
+              appendChecklistLi(activeList, seg, m);
+            } else {
+              activeList = null;
+              if (!seg.textContent && !seg.querySelector('*')) seg.append(document.createElement('br'));
+              child.before(seg);
+            }
+          }
+          child.remove();
+          continue;
+        }
+      }
       const raw = child.textContent;
-      const m = raw.match(checklistLineRe);
+      const m = raw.replace(/\r?\n+$/g, '').match(checklistLineRe);
       if (m) {
         if (!activeList) {
           activeList = document.createElement('ul');
           child.before(activeList);
         }
-        const li = document.createElement('li');
-        li.setAttribute('data-done', m[2] === ' ' ? 'false' : 'true');
-        const prefixLen = raw.match(/^\s*(?:[-*]\s*)?\[[ xX✓]\]\s+/)?.[0].length || 0;
-        if (prefixLen > 0) stripLeadingChars(child, prefixLen);
-        while (child.firstChild) li.append(child.firstChild);
-        activeList.append(li);
+        appendChecklistLi(activeList, child, m);
         child.remove();
         continue;
       }

@@ -171,13 +171,15 @@ function parseMarkdownTree(raw) {
     }
     while (stack.length && stack.at(-1).depth >= depth) stack.pop();
     const text = item.text;
-    const isCheck = /^\s*\[([ xX✓]?)\]\s+/.test(text);
+    const checkMatch = text.match(/^\s*\[([ xX✓]?)\]\s+/);
+    const isCheck = !!checkMatch;
     const cleanTitle = text.replace(/^\s*\[([ xX✓]?)\]\s+/, '').replace(/\*\*(.+?)\*\*/g, '$1');
     const tone = nodes.length === 0 ? 'topic'
       : isCheck ? 'action'
       : /[?？]$/.test(cleanTitle) ? 'question' : 'idea';
     const trimmedNotes = (item.notes || '').trim();
-    const body = isCheck ? (`- ${text}` + (trimmedNotes ? `\n${trimmedNotes}` : '')) : trimmedNotes;
+    const checkLine = checkMatch ? `- [${checkMatch[1] || ' '}] ${text.slice(checkMatch[0].length)}` : '';
+    const body = isCheck ? (checkLine + (trimmedNotes ? `\n${trimmedNotes}` : '')) : trimmedNotes;
     const node = {
       id: CanvasData.uid(), x: 0, y: 0, w: 260, h: body ? 140 : 62,
       tone, title: cleanTitle, body,

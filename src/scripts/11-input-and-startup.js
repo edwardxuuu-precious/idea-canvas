@@ -516,7 +516,15 @@ function endPointer(event) {
       ? new Map(board().settings.frames.map(frame => [frame.id, CanvasViews.frameRect(frame, null, visibility.hidden)]))
       : null;
     checkpoint();
-    for (const [id, update] of active.positions) Object.assign(nodeBy(id), update);
+    for (const [id, update] of active.positions) {
+      const target = nodeBy(id);
+      if (!target) continue;
+      if (active.kind === 'resize') target.w = update.w;
+      else {
+        target.x = update.x;
+        target.y = update.y;
+      }
+    }
     for (const [id, delta] of hiddenDeltas) {
       const hiddenNode = nodeBy(id);
       if (hiddenNode && !hiddenNode.pinned) {
@@ -906,6 +914,14 @@ function openContextMenu(event) {
   contextMenu.style.top = Math.max(8, y) + 'px';
 }
 
+document.addEventListener('pointerdown', event => {
+  if (!inlineEdit) return;
+  const target = event.target instanceof Element ? event.target : event.target?.parentElement;
+  if (inlineEdit.element.contains(event.target) || inlineEdit.tonePopover?.contains(event.target)) return;
+  if (target?.closest?.('[data-action="undo"],[data-action="redo"],[data-action="new-card"]')) return;
+  finishInline({ keepFocus: true });
+}, true);
+
 document.addEventListener('click', async event => {
   if (!contextMenu.hidden && !contextMenu.contains(event.target)) closeContextMenu();
   if (openSourceCardId) {
@@ -1047,6 +1063,7 @@ viewport.addEventListener('wheel', event => {
   event.preventDefault();
   if (gesture) return;
   closeSelectionSubPopovers();
+  inlineEdit?.closeTonePopover?.();
   hideGlancePreview();
   cancelCameraAnimation();
   const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
@@ -1062,6 +1079,7 @@ viewport.addEventListener('wheel', event => {
 viewport.addEventListener('gesturestart', event => {
   event.preventDefault();
   closeSelectionSubPopovers();
+  inlineEdit?.closeTonePopover?.();
   hideGlancePreview();
   cancelCameraAnimation();
   const { width, height } = viewportSize();
@@ -1117,6 +1135,7 @@ document.addEventListener('keydown', event => {
     return;
   }
   if (mod && key === 'k') {
+    if (gesture) return;
     event.preventDefault();
     closeContextMenu();
     closeSelectionSubPopovers();
@@ -1160,12 +1179,13 @@ document.addEventListener('keydown', event => {
     focusCanvas();
     return;
   }
-  if (key === 'escape' && gesture?.matrix) {
+  if (key === 'escape' && gesture) {
     event.preventDefault();
     cancelGesture();
     focusCanvas();
     return;
   }
+  if (gesture) return;
   if (key === 'escape' && (cancelLayout() || CanvasViews.exitFocus())) {
     event.preventDefault();
     focusCanvas();
@@ -1214,7 +1234,9 @@ document.addEventListener('keydown', event => {
     }
     return;
   }
-  if (!event.altKey && !event.repeat && !openPopover && contextMenu.hidden && toneByKey.has(event.key) && noteIds().length > 0) {
+  if (!event.altKey && !event.repeat && !openPopover && !openSourceCardId &&
+      (!openSelectionSubPopover || openSelectionSubPopover === 'tone') && !gesture &&
+      contextMenu.hidden && toneByKey.has(event.key) && noteIds().length > 0) {
     event.preventDefault();
     setNodesTone(noteIds().map(nodeBy).filter(Boolean), toneByKey.get(event.key));
     if (openSelectionSubPopover === 'tone') {
@@ -1286,6 +1308,7 @@ window.addEventListener('blur', () => {
 });
 window.addEventListener('resize', () => {
   closeSelectionSubPopovers();
+  inlineEdit?.closeTonePopover?.();
   hideGlancePreview();
   paintView();
 });
@@ -1358,7 +1381,7 @@ const tonePopoverOptions = toneSpecs.map(spec => {
 $('#tone-popover').append(tonePopoverTitle, ...tonePopoverOptions);
 
 document.addEventListener('copy', event => {
-  if (modalOpen() || inlineEdit || layoutDraft) return;
+  if (modalOpen() || inlineEdit || layoutDraft || gesture) return;
   if (isTextInputEl(event.target)) return;
   if (hasSelectedText()) return;
   if (!noteIds().length) return;
@@ -1366,7 +1389,7 @@ document.addEventListener('copy', event => {
   copySelectionToClipboard(false, event.clipboardData);
 });
 document.addEventListener('cut', event => {
-  if (modalOpen() || inlineEdit || layoutDraft) return;
+  if (modalOpen() || inlineEdit || layoutDraft || gesture) return;
   if (isTextInputEl(event.target)) return;
   if (hasSelectedText()) return;
   if (!noteIds().length) return;
@@ -1374,7 +1397,7 @@ document.addEventListener('cut', event => {
   copySelectionToClipboard(true, event.clipboardData);
 });
 document.addEventListener('paste', event => {
-  if (modalOpen() || inlineEdit || layoutDraft) return;
+  if (modalOpen() || inlineEdit || layoutDraft || gesture) return;
   if (isTextInputEl(event.target)) return;
   event.preventDefault();
   void handleCanvasPaste(event.clipboardData);

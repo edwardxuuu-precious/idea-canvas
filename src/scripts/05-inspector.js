@@ -44,7 +44,9 @@ const CanvasInspector = (() => {
   let followSelection = true;
   let activePointer = null;
   let inlineDeferredPointer = false;
+  let deferredInlineFocus = false;
   let refreshPending = false;
+  let livePatches = [];
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -60,6 +62,7 @@ const CanvasInspector = (() => {
       node.setAttribute('aria-label', options.label);
       node.title = options.label;
     }
+    if (options.focusKey) node.dataset.focusKey = options.focusKey;
     if (options.disabled) node.disabled = true;
     node.addEventListener('click', handler);
     return node;
@@ -91,6 +94,7 @@ const CanvasInspector = (() => {
       control.step = bounds[2] || 1;
     }
     control.addEventListener('change', listener);
+    if (type === 'color') control.addEventListener('input', listener);
     return control;
   }
 
@@ -155,7 +159,7 @@ const CanvasInspector = (() => {
     topic: '#1f4238', idea: '#0f766e', question: '#7c3aed', action: '#b45309', reference: '#2563eb',
   };
 
-  function colorFieldControl(value, label, swatches, onChange) {
+  function colorFieldControl(value, label, swatches, onChange, focusKey = '') {
     const wrap = el('div', 'inspector-swatches');
     const current = (value || '').toLowerCase();
     for (const hex of swatches) {
@@ -163,6 +167,8 @@ const CanvasInspector = (() => {
       btn.type = 'button';
       btn.style.background = hex;
       btn.title = hex.toUpperCase();
+      btn.dataset.swatch = hex;
+      if (focusKey) btn.dataset.focusKey = focusKey + ':swatch:' + hex.toLowerCase();
       btn.setAttribute('aria-label', label + ' ' + hex.toUpperCase());
       btn.setAttribute('aria-pressed', String(current === hex.toLowerCase()));
       btn.addEventListener('click', () => onChange(hex));
@@ -170,15 +176,37 @@ const CanvasInspector = (() => {
     }
     const picker = inputField('color', value, label + '自定义', event => onChange(event.target.value));
     picker.className = 'inspector-swatch-custom';
+    if (focusKey) picker.dataset.focusKey = focusKey;
     wrap.append(picker);
     return wrap;
   }
 
-  function boardColor(appearance, key, label, fallback) {
+  function syncColorField(wrap, nextValue, mixed = false) {
+    const current = (nextValue || '').toLowerCase();
+    for (const child of wrap.children) {
+      if (child.tagName === 'BUTTON') {
+        const hex = (child.dataset.swatch || '').toLowerCase();
+        child.setAttribute('aria-pressed', String(!mixed && current === hex));
+      } else if (child.tagName === 'INPUT' && child.type === 'color') {
+        if (document.activeElement !== child && color.test(nextValue || '')) child.value = nextValue;
+      }
+    }
+  }
+
+  function boardColor(appearance, key, label, fallback, focusPrefix = 'board') {
     const value = color.test(appearance[key]) ? appearance[key] : fallback;
     const swatches = quickSwatches[key] || quickSwatches.accent;
-    const comp = field(label, colorFieldControl(value, label, swatches, next => changeProperty(appearance, key, next)), value.toUpperCase());
+    const focusKey = focusPrefix ? focusPrefix + ':' + key : key;
+    const colorControl = colorFieldControl(value, label, swatches, next => changeProperty(appearance, key, next), focusKey);
+    const comp = field(label, colorControl, value.toUpperCase());
     comp.classList.add('inspector-field-full');
+    const badge = comp.children[0].children[0];
+    livePatches.push(() => {
+      const liveApp = board().settings.appearance;
+      const next = color.test(liveApp[key]) ? liveApp[key] : fallback;
+      if (badge) badge.textContent = next.toUpperCase();
+      syncColorField(colorControl, next);
+    });
     return comp;
   }
 
@@ -188,20 +216,27 @@ const CanvasInspector = (() => {
     return Math.max(bounds[0], Math.min(bounds[1], parsed));
   }
 
-  function appearanceFields(appearance) {
+  function appearanceFields(appearance, focusPrefix = 'board') {
     const grid = selectField('网格样式', appearance.grid, [['dots', '点阵'], ['lines', '方格'], ['none', '纯色']], event => {
       changeProperty(appearance, 'grid', event.target.value);
     });
+    grid.dataset.focusKey = focusPrefix + ':grid';
     const size = inputField('number', appearance.gridSize, '网格间距', event => {
       const range = [10, 64];
       const next = number(event.target.value, appearance.gridSize, range);
       event.target.value = String(next);
       changeProperty(appearance, 'gridSize', next);
     }, [10, 64]);
+    size.dataset.focusKey = focusPrefix + ':gridSize';
+    livePatches.push(() => {
+      const liveApp = board().settings.appearance;
+      if (document.activeElement !== grid) grid.value = liveApp.grid;
+      if (document.activeElement !== size) size.value = String(liveApp.gridSize);
+    });
     const fields = el('div', 'inspector-fields');
-    fields.append(boardColor(appearance, 'background', '画布背景', '#f5f6f8'),
-      boardColor(appearance, 'accent', '强调色', '#0f766e'),
-      boardColor(appearance, 'gridColor', '网格颜色', '#94a3b8'),
+    fields.append(boardColor(appearance, 'background', '画布背景', '#f5f6f8', focusPrefix),
+      boardColor(appearance, 'accent', '强调色', '#0f766e', focusPrefix),
+      boardColor(appearance, 'gridColor', '网格颜色', '#94a3b8', focusPrefix),
       field('网格样式', grid), field('网格间距', size));
     return fields;
   }
@@ -246,10 +281,14 @@ const CanvasInspector = (() => {
     wrap.style.position = 'relative';
     const cardBtn = el('button', 'inspector-theme-card');
     cardBtn.type = 'button';
+    cardBtn.dataset.focusKey = 'board:theme:' + theme.id;
     cardBtn.setAttribute('aria-pressed', String(sameAppearance(theme.appearance, currentAppearance)));
     cardBtn.addEventListener('click', () => {
       chosenTheme = theme.id;
       applyChange(() => { board().settings.appearance = structuredClone(theme.appearance); });
+    });
+    livePatches.push(() => {
+      cardBtn.setAttribute('aria-pressed', String(sameAppearance(theme.appearance, board().settings.appearance)));
     });
 
     const app = theme.appearance;
@@ -282,7 +321,7 @@ const CanvasInspector = (() => {
           workspace.themes = workspace.themes.filter(item => item.id !== theme.id);
           if (chosenTheme === theme.id) chosenTheme = '';
         }, { themes: true });
-      }, { className: 'inspector-theme-del', label: '删除主题「' + theme.name + '」' });
+      }, { className: 'inspector-theme-del', label: '删除主题「' + theme.name + '」', focusKey: 'board:theme:' + theme.id + ':del' });
       wrap.append(del);
     }
     return wrap;
@@ -295,6 +334,7 @@ const CanvasInspector = (() => {
     for (const theme of workspace.themes) grid.append(themeCard(theme, true, settings.appearance));
 
     const input = nameField('新主题名称', '如「我的复盘主题」');
+    input.dataset.focusKey = 'board:theme:new';
     const save = () => {
       const name = input.value.trim();
       if (!name) { input.focus(); return; }
@@ -310,7 +350,7 @@ const CanvasInspector = (() => {
       toast('已保存主题「' + name + '」');
     };
     commitOnEnter(input, save);
-    block.append(grid, row(input, button('保存当前主题', save)));
+    block.append(grid, row(input, button('保存当前主题', save, { focusKey: 'board:theme:save' })));
     return block;
   }
 
@@ -320,7 +360,7 @@ const CanvasInspector = (() => {
       : ['#0f766e', '#2563eb', '#7c3aed', '#d97706', '#e11d48', '#0891b2'];
   }
 
-  function rainbowSection() {
+  function rainbowSection(focusPrefix = 'board') {
     const levelOne = hierarchy.roots.flatMap(rootId => hierarchy.children.get(rootId) || []);
     const hasBranchColors = levelOne.some(id => nodeBy(id)?.branchStyle?.color);
     const block = section('分支色彩');
@@ -334,7 +374,7 @@ const CanvasInspector = (() => {
         });
       });
       toast('已为一级分支分配多色主题');
-    }, { disabled: !levelOne.length });
+    }, { disabled: !levelOne.length, focusKey: focusPrefix + ':rainbow:apply' });
     const clearBtn = button('还原默认色', () => {
       applyChange(() => {
         for (const id of levelOne) {
@@ -345,7 +385,7 @@ const CanvasInspector = (() => {
         }
       });
       toast('已还原默认分支颜色');
-    }, { disabled: !hasBranchColors });
+    }, { disabled: !hasBranchColors, focusKey: focusPrefix + ':rainbow:clear' });
     block.append(row(applyBtn, clearBtn));
     return block;
   }
@@ -403,8 +443,9 @@ const CanvasInspector = (() => {
     return { read, write, reset };
   }
 
-  function styleControl(target, key, label, kind, choices, swatchPool = null) {
+  function styleControl(target, key, label, kind, choices, swatchPool = null, focusPrefix = '') {
     const state = target.read(key);
+    const focusKey = focusPrefix ? focusPrefix + ':' + key : key;
     let input;
     let isFull = false;
     if (kind === 'segmented') {
@@ -415,6 +456,8 @@ const CanvasInspector = (() => {
       for (const [choiceKey, choiceName] of choices) {
         const btn = el('button', '', choiceName);
         btn.type = 'button';
+        btn.dataset.choice = choiceKey;
+        btn.dataset.focusKey = focusKey + ':' + choiceKey;
         btn.setAttribute('aria-pressed', String(!state.mixed && state.effective === choiceKey));
         btn.addEventListener('click', () => target.write(key, choiceKey));
         input.append(btn);
@@ -423,56 +466,89 @@ const CanvasInspector = (() => {
       input = selectField(label, state.mixed ? '' : state.effective, [
         ['', state.mixed ? '混合' : '继承'], ...choices,
       ], event => target.write(key, event.target.value || undefined));
+      input.dataset.focusKey = focusKey;
     } else if (kind === 'color' && swatchPool) {
       isFull = true;
-      input = colorFieldControl(state.effective, label, swatchPool, next => target.write(key, next));
+      input = colorFieldControl(state.effective, label, swatchPool, next => target.write(key, next), focusKey);
     } else {
       input = inputField(kind, state.effective, label, event => {
         const value = kind === 'number' ? number(event.target.value, state.effective, choices) : event.target.value;
         if (kind === 'number') event.target.value = String(value);
         target.write(key, value);
       }, choices);
+      input.dataset.focusKey = focusKey;
     }
     const inline = el('div', 'inspector-inline');
     inline.append(input);
-    if (state.overridden) inline.append(button('继承', () => target.write(key, undefined), {
-      className: 'inspector-reset', label: label + '恢复继承',
-    }));
+    const makeReset = () => button('继承', () => target.write(key, undefined), {
+      className: 'inspector-reset', label: label + '恢复继承', focusKey: focusKey + ':reset',
+    });
+    let resetBtn = state.overridden ? makeReset() : null;
+    if (resetBtn) inline.append(resetBtn);
     const swatch = kind === 'color' && state.effective ? state.effective.toUpperCase() : state.mixed ? '混合' : '';
     const comp = field(label, inline, state.mixed ? '混合' : swatch);
     if (isFull) comp.classList.add('inspector-field-full');
+    const badge = comp.children[0].children[0] || null;
+    livePatches.push(() => {
+      const nextState = target.read(key);
+      if (badge) {
+        const nextSwatch = kind === 'color' && nextState.effective ? nextState.effective.toUpperCase() : nextState.mixed ? '混合' : '';
+        badge.textContent = nextState.mixed ? '混合' : nextSwatch;
+        badge.hidden = !badge.textContent;
+      }
+      if (kind === 'color' && swatchPool) {
+        syncColorField(input, nextState.effective, nextState.mixed);
+      } else if (kind === 'segmented') {
+        for (const btn of input.children) {
+          btn.setAttribute('aria-pressed', String(!nextState.mixed && nextState.effective === btn.dataset.choice));
+        }
+      } else if (kind === 'select') {
+        if (document.activeElement !== input) input.value = nextState.mixed ? '' : nextState.effective;
+      } else if (document.activeElement !== input) {
+        input.value = String(nextState.effective);
+      }
+      if (nextState.overridden && !resetBtn) {
+        resetBtn = makeReset();
+        inline.append(resetBtn);
+      } else if (!nextState.overridden && resetBtn) {
+        resetBtn.remove?.();
+        resetBtn = null;
+      }
+    });
     return comp;
   }
 
-  function cardStyleFields(target) {
+  function cardStyleFields(target, focusPrefix = 'card') {
     const fields = el('div', 'inspector-fields');
     fields.append(
-      styleControl(target, 'fill', '填充色', 'color', null, quickSwatches.cardFill),
-      styleControl(target, 'border', '边框色', 'color', null, quickSwatches.cardBorder),
-      styleControl(target, 'text', '文字色', 'color', null, quickSwatches.cardText),
-      styleControl(target, 'size', '文字字号', 'number', [10, 32]),
-      styleControl(target, 'shape', '卡片形状', 'segmented', cardShape),
+      styleControl(target, 'fill', '填充色', 'color', null, quickSwatches.cardFill, focusPrefix),
+      styleControl(target, 'border', '边框色', 'color', null, quickSwatches.cardBorder, focusPrefix),
+      styleControl(target, 'text', '文字色', 'color', null, quickSwatches.cardText, focusPrefix),
+      styleControl(target, 'size', '文字字号', 'number', [10, 32], null, focusPrefix),
+      styleControl(target, 'shape', '卡片形状', 'segmented', cardShape, null, focusPrefix),
     );
     return fields;
   }
 
-  function lineStyleFields(target) {
+  function lineStyleFields(target, focusPrefix = 'line') {
     const fields = el('div', 'inspector-fields');
     fields.append(
-      styleControl(target, 'color', '线条颜色', 'color', null, quickSwatches.lineColor),
-      styleControl(target, 'width', '线条宽度', 'number', [0.75, 8, 0.25]),
-      styleControl(target, 'shape', '线条形状', 'segmented', lineShape),
-      styleControl(target, 'dash', '线条样式', 'segmented', lineDash),
-      styleControl(target, 'arrow', '箭头方向', 'select', lineArrows),
+      styleControl(target, 'color', '线条颜色', 'color', null, quickSwatches.lineColor, focusPrefix),
+      styleControl(target, 'width', '线条宽度', 'number', [0.75, 8, 0.25], null, focusPrefix),
+      styleControl(target, 'shape', '线条形状', 'segmented', lineShape, null, focusPrefix),
+      styleControl(target, 'dash', '线条样式', 'segmented', lineDash, null, focusPrefix),
+      styleControl(target, 'arrow', '箭头方向', 'select', lineArrows, null, focusPrefix),
     );
     return fields;
   }
 
-  function styleSection(title, target, controls, folded = false) {
+  function styleSection(title, target, controls, folded = false, focusPrefix = '') {
     const block = section(title, folded);
-    block.append(controls(target));
+    block.append(controls(target, focusPrefix));
     const actions = el('div', 'inspector-feedback');
-    actions.append(button('恢复继承样式', target.reset, { className: 'inspector-reset' }));
+    actions.append(button('恢复继承样式', target.reset, {
+      className: 'inspector-reset', focusKey: focusPrefix ? focusPrefix + ':reset' : '',
+    }));
     block.append(actions);
     return block;
   }
@@ -480,7 +556,17 @@ const CanvasInspector = (() => {
   const cardDefaults = { fill: '#ffffff', border: '#e2e8f0', text: '#0f172a', size: 14, shape: 'rounded' };
   const darkCardDefaults = { fill: '#181c24', border: '#2a303c', text: '#f1f5f9', size: 14, shape: 'rounded' };
   const branchDefaults = { color: '#64748b', width: 1.5, shape: 'curve', dash: 'solid', arrow: 'none' };
+  const darkBranchDefaults = { ...branchDefaults, color: '#475569' };
   const linkDefaults = { ...branchDefaults, color: '#94a3b8', arrow: 'end' };
+  const darkLinkDefaults = { ...linkDefaults, color: '#64748b' };
+
+  function branchDefaultValues(settings = board().settings) {
+    return isDarkHex(settings?.appearance?.background) ? darkBranchDefaults : branchDefaults;
+  }
+
+  function linkDefaultValues(settings = board().settings) {
+    return isDarkHex(settings?.appearance?.background) ? darkLinkDefaults : linkDefaults;
+  }
 
   function cardDefaultValues(node, settings = board().settings) {
     const dark = isDarkHex(settings?.appearance?.background);
@@ -506,12 +592,12 @@ const CanvasInspector = (() => {
   function showBoard(settings) {
     const appearance = settings.appearance;
     const canvas = section('背景与网格');
-    canvas.append(appearanceFields(appearance));
-    const boardCardBase = isDarkHex(appearance.background) ? darkCardDefaults : cardDefaults;
-    const titles = styleSection('默认卡片样式', styleTarget([appearance.card], null, {}, boardCardBase), cardStyleFields, true);
-    const branches = styleSection('默认分支样式', styleTarget([appearance.branch], null, {}, branchDefaults), lineStyleFields, true);
-    const links = styleSection('默认关系线样式', styleTarget([appearance.link], null, {}, linkDefaults), lineStyleFields, true);
-    body.append(showThemes(settings), canvas, rainbowSection(), titles, branches, links);
+    canvas.append(appearanceFields(appearance, 'board'));
+    const boardCardBase = () => (isDarkHex(board().settings.appearance.background) ? darkCardDefaults : cardDefaults);
+    const titles = styleSection('默认卡片样式', styleTarget([appearance.card], null, {}, boardCardBase), cardStyleFields, true, 'board:card');
+    const branches = styleSection('默认分支样式', styleTarget([appearance.branch], null, {}, () => branchDefaultValues(board().settings)), lineStyleFields, true, 'board:branch');
+    const links = styleSection('默认关系线样式', styleTarget([appearance.link], null, {}, () => linkDefaultValues(board().settings)), lineStyleFields, true, 'board:link');
+    body.append(showThemes(settings), canvas, rainbowSection('board'), titles, branches, links);
   }
 
   function showCard(settings) {
@@ -527,6 +613,7 @@ const CanvasInspector = (() => {
     for (const [key, info] of Object.entries(CanvasData.tone)) {
       const btn = el('button', 'inspector-tone-pill');
       btn.type = 'button';
+      btn.dataset.focusKey = 'card:tone:' + key;
       btn.setAttribute('aria-pressed', String(type === key));
       btn.addEventListener('click', () => {
         if (cards.some(card => card.tone !== key)) {
@@ -542,17 +629,17 @@ const CanvasInspector = (() => {
     typeField.classList.add('inspector-field-full');
     const inherited = owner => cardDefaultsFor(owner.id, settings);
     const target = styleTarget(cards, 'style', inherited, owner => cardDefaultValues(owner, settings));
-    body.append(styleSection('卡片样式', target, owner => {
-      const fields = cardStyleFields(owner);
+    body.append(styleSection('卡片样式', target, (owner, prefix) => {
+      const fields = cardStyleFields(owner, prefix);
       fields.prepend(typeField);
       return fields;
-    }));
+    }, false, 'card'));
   }
 
   function showBranch(settings) {
     const cards = branchSelection();
     if (!cards.length) {
-      body.append(el('p', 'inspector-feedback inspector-empty', '选中分支起点或一条分支线后，可设定该分支的样式。'), rainbowSection());
+      body.append(el('p', 'inspector-feedback inspector-empty', '选中分支起点或一条分支线后，可设定该分支的样式。'), rainbowSection('branch'));
       return;
     }
     const inherited = owner => ({
@@ -580,14 +667,14 @@ const CanvasInspector = (() => {
       if (edge?.kind === 'branch' && edge.to === owner.id) return edge;
       return board().edges.find(item => item.kind === 'branch' && item.to === owner.id) || null;
     };
-    const target = styleTarget(cards, 'branchStyle', inherited, branchDefaults, {
+    const target = styleTarget(cards, 'branchStyle', inherited, () => branchDefaultValues(board().settings), {
       readOverride: (owner, key) => incomingEdge(owner)?.style?.[key],
       hasOverride: key => branchEdges().some(edge => edge.style && (key ? edge.style[key] !== undefined : Object.keys(edge.style).length > 0)),
       onWrite: key => clearEdgeOverride(key),
       onReset: () => clearEdgeOverride(null),
     });
-    const block = styleSection('分支线条样式', target, lineStyleFields);
-    body.append(block, rainbowSection());
+    const block = styleSection('分支线条样式', target, lineStyleFields, false, 'branch');
+    body.append(block, rainbowSection('branch'));
   }
 
   function showLink(settings) {
@@ -596,8 +683,8 @@ const CanvasInspector = (() => {
       body.append(el('p', 'inspector-feedback inspector-empty', '选中一条普通关系线后，可调整这条线的样式。'));
       return;
     }
-    const target = styleTarget([edge], 'style', settings.appearance.link, linkDefaults);
-    body.append(styleSection('关系线样式', target, lineStyleFields));
+    const target = styleTarget([edge], 'style', settings.appearance.link, () => linkDefaultValues(board().settings));
+    body.append(styleSection('关系线样式', target, lineStyleFields, false, 'link'));
   }
 
   function commonValue(cards, valueOf, mixed = '') {
@@ -623,6 +710,7 @@ const CanvasInspector = (() => {
         }
       });
     });
+    state.dataset.focusKey = 'state:status';
     const priorityValue = commonValue(cards, card => card.priority || 'none', '__mixed__');
     const choicesPriority = priorityValue === '__mixed__' ? [['__mixed__', '混合优先级'], ...priorities] : priorities;
     const priority = selectField('卡片优先级', priorityValue, choicesPriority, event => {
@@ -634,6 +722,32 @@ const CanvasInspector = (() => {
           else card.priority = value;
         }
       });
+    });
+    priority.dataset.focusKey = 'state:priority';
+    const tagIcons = [];
+    livePatches.push(() => {
+      const liveSettings = board().settings;
+      const labelsById = new Map([
+        ['', '无状态'],
+        ['__mixed__', '混合状态'],
+        ...liveSettings.statuses.map(item => [item.id, [item.icon, item.name].filter(Boolean).join(' ')]),
+      ]);
+      for (const opt of state.children) {
+        if (labelsById.has(opt.value)) opt.textContent = labelsById.get(opt.value);
+      }
+      const curCards = noteSelection();
+      const curStatus = curCards.length ? commonValue(curCards, card => card.status || '', '__mixed__') : '';
+      if (document.activeElement !== state && (curStatus === '__mixed__' || labelsById.has(curStatus))) {
+        state.value = curStatus;
+      }
+      const liveTags = new Map(liveSettings.tags.map(tag => [tag.id, tag]));
+      for (const { id, icon, label } of tagIcons) {
+        const liveTag = liveTags.get(id);
+        if (!liveTag) continue;
+        icon.style.color = liveTag.color;
+        icon.textContent = liveTag.icon || '●';
+        label.textContent = liveTag.name;
+      }
     });
     const fields = el('div', 'inspector-fields');
     fields.append(field('状态', state), field('优先级', priority));
@@ -652,11 +766,13 @@ const CanvasInspector = (() => {
               else delete card.tags;
             }
           });
-        }, { className: 'inspector-tag', label: '标签 ' + tag.name });
+        }, { className: 'inspector-tag', label: '标签 ' + tag.name, focusKey: 'state:tag:' + tag.id });
         const icon = el('span', 'inspector-tag-marker', tag.icon || '●');
         icon.style.color = tag.color;
         icon.setAttribute('aria-hidden', 'true');
-        control.append(icon, el('span', '', tag.name));
+        const label = el('span', '', tag.name);
+        tagIcons.push({ id: tag.id, icon, label });
+        control.append(icon, label);
         control.setAttribute('aria-pressed', assigned ? assigned === cards.length ? 'true' : 'mixed' : 'false');
         tags.append(control);
       }
@@ -732,10 +848,10 @@ const CanvasInspector = (() => {
         if (status) relayoutStatusMatrix();
       });
       const up = button('↑', () => move(-1), {
-        className: 'inspector-icon', label: '上移' + description, disabled: index === 0,
+        className: 'inspector-icon', label: '上移' + description, disabled: index === 0, focusKey: keyPrefix + 'up',
       });
       const down = button('↓', () => move(1), {
-        className: 'inspector-icon', label: '下移' + description, disabled: index === items.length - 1,
+        className: 'inspector-icon', label: '下移' + description, disabled: index === items.length - 1, focusKey: keyPrefix + 'down',
       });
       const remove = button('×', () => {
         applyChange(() => {
@@ -749,12 +865,18 @@ const CanvasInspector = (() => {
           }
           if (status) relayoutStatusMatrix();
         });
-      }, { className: 'inspector-icon inspector-delete', label: '删除' + description });
+      }, { className: 'inspector-icon inspector-delete', label: '删除' + description, focusKey: keyPrefix + 'del' });
+      livePatches.push(() => {
+        if (document.activeElement !== colorInput) colorInput.value = item.color;
+        if (document.activeElement !== mark) mark.value = item.icon || '';
+        if (document.activeElement !== name) name.value = item.name;
+      });
       definition.append(colorInput, mark, name, up, down, remove);
       table.append(definition);
     }
 
     const input = nameField('新' + kind + '名称', status ? '如「待验证」' : '如「案例」', 24);
+    input.dataset.focusKey = status ? 'status:new' : 'tag:new';
     const add = () => {
       const name = input.value.trim();
       if (!name) { input.focus(); return; }
@@ -769,7 +891,7 @@ const CanvasInspector = (() => {
       });
     };
     commitOnEnter(input, add);
-    block.append(table, row(input, button('添加' + kind, add)));
+    block.append(table, row(input, button('添加' + kind, add, { focusKey: status ? 'status:add' : 'tag:add' })));
     return block;
   }
 
@@ -795,6 +917,24 @@ const CanvasInspector = (() => {
     return !!active && !!panel && panel.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
   }
 
+  function isFocusableControl() {
+    const active = document.activeElement;
+    return !!active && !!panel && panel.contains(active) && /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(active.tagName);
+  }
+
+  function isColorInput(active = document.activeElement) {
+    return !!active && !!panel && panel.contains(active) && active.tagName === 'INPUT' && active.type === 'color';
+  }
+
+  function isPopupControl(active = document.activeElement) {
+    return !!active && !!panel && panel.contains(active) && (active.tagName === 'SELECT' || isColorInput(active));
+  }
+
+  function patchDeferredInspector() {
+    $('#inspector-scope').textContent = scopeLabel();
+    for (const patch of livePatches) patch();
+  }
+
   function refresh(force = false, preserveFocused = false) {
     if (!panel || panel.hidden) return;
     if (!force && activePointer !== null) {
@@ -804,12 +944,15 @@ const CanvasInspector = (() => {
     const nextSelection = selectionKey();
     const nextTab = !force && selection !== nextSelection && followSelection ? contextTab() : tab;
     const nextBinding = nextTab + ':' + nextSelection;
-    if (!force && preserveFocused && isFocusedFormControl() && nextBinding === renderedBinding) {
+    const keepPopup = isColorInput() || (preserveFocused && isPopupControl());
+    const keepInline = preserveFocused && isFocusedFormControl();
+    if (!force && (keepPopup || keepInline) && nextBinding === renderedBinding) {
       refreshPending = true;
-      $('#inspector-scope').textContent = scopeLabel();
+      if (keepInline && !isPopupControl()) deferredInlineFocus = true;
+      patchDeferredInspector();
       return;
     }
-    const activeControl = !force && nextBinding === renderedBinding && isFocusedFormControl() && body.contains(document.activeElement)
+    const activeControl = !force && nextBinding === renderedBinding && isFocusableControl() && body.contains(document.activeElement)
       ? document.activeElement
       : null;
     const focusKey = activeControl?.dataset?.focusKey || '';
@@ -817,6 +960,8 @@ const CanvasInspector = (() => {
     const focusTag = activeControl?.tagName || '';
 
     refreshPending = false;
+    deferredInlineFocus = false;
+    livePatches = [];
     tab = nextTab;
     selection = nextSelection;
     renderedBinding = nextBinding;
@@ -836,10 +981,10 @@ const CanvasInspector = (() => {
       if (openSections.has(block.dataset.inspectorSection)) block.open = true;
     }
     body.scrollTop = force ? 0 : scroll;
-    if ((focusKey || focusLabel) && (!document.activeElement || document.activeElement === document.body)) {
+    if ((focusKey || focusLabel) && (!document.activeElement || document.activeElement === document.body || document.activeElement === activeControl)) {
       let restored = null;
       if (focusKey) {
-        restored = [...body.querySelectorAll('input, textarea, select')].find(item => item.dataset?.focusKey === focusKey) || null;
+        restored = [...body.querySelectorAll('input, textarea, select, button')].find(item => item.dataset?.focusKey === focusKey) || null;
       } else if (focusTag) {
         restored = [...body.querySelectorAll(focusTag.toLowerCase())].find(item => item.getAttribute?.('aria-label') === focusLabel) || null;
       }
@@ -867,7 +1012,9 @@ const CanvasInspector = (() => {
     if (!panel) return;
     activePointer = null;
     inlineDeferredPointer = false;
+    deferredInlineFocus = false;
     refreshPending = false;
+    livePatches = [];
     renderedBinding = '';
     panel.hidden = true;
     setExpanded(false);
@@ -882,10 +1029,14 @@ const CanvasInspector = (() => {
 
   function clearActivePointer() {
     if (activePointer === null) return;
-    const preserveFocused = inlineDeferredPointer;
+    const wasInlineDeferred = inlineDeferredPointer;
     activePointer = null;
     inlineDeferredPointer = false;
-    if (refreshPending) setTimeout(() => { if (refreshPending) refresh(false, preserveFocused); }, 0);
+    if (refreshPending) {
+      setTimeout(() => {
+        if (refreshPending) refresh(false, wasInlineDeferred || isPopupControl());
+      }, 0);
+    }
   }
 
   function finishPointer(event) {
@@ -910,7 +1061,9 @@ const CanvasInspector = (() => {
     panel.addEventListener('focusout', () => {
       if (!refreshPending) return;
       setTimeout(() => {
-        if (refreshPending && !panel.hidden && !isFocusedFormControl()) refresh();
+        if (!refreshPending || panel.hidden || activePointer !== null) return;
+        const blocked = deferredInlineFocus ? isFocusedFormControl() : isPopupControl();
+        if (!blocked) refresh();
       }, 0);
     });
     window.addEventListener('pointerup', finishPointer, true);

@@ -20,7 +20,7 @@ function loadFrontendModules() {
   const factory = new Function(
     'clamp',
     'richContent',
-    `${richSrc}\n${dataSrc}\n${layoutModuleSrc}\n${curveModuleSrc}\n${parseMdSrc}\nreturn { trimUnicode, utf8Slice, safeExternalUrl, cleanSourceUrl, CanvasData, CanvasLayout, linkCurve, routedBranchCurve, branchEdgeCurve, parseMarkdownTree };`,
+    `${richSrc}\n${dataSrc}\n${layoutModuleSrc}\n${curveModuleSrc}\n${parseMdSrc}\nreturn { trimUnicode, sliceChars, utf8Slice, safeExternalUrl, cleanSourceUrl, CanvasData, CanvasLayout, linkCurve, routedBranchCurve, branchEdgeCurve, parseMarkdownTree };`,
   );
   const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
   const richContent = (html) => ({ text: String(html || ''), html: String(html || '') });
@@ -28,7 +28,7 @@ function loadFrontendModules() {
 }
 
 const {
-  trimUnicode, utf8Slice, safeExternalUrl, cleanSourceUrl, CanvasData, CanvasLayout, linkCurve, routedBranchCurve, branchEdgeCurve, parseMarkdownTree,
+  trimUnicode, sliceChars, utf8Slice, safeExternalUrl, cleanSourceUrl, CanvasData, CanvasLayout, linkCurve, routedBranchCurve, branchEdgeCurve, parseMarkdownTree,
 } = loadFrontendModules();
 
 test('CanvasData.parse migrates legacy default appearance and preserves valid subBoard links', () => {
@@ -1894,12 +1894,14 @@ test('Round-2: CanvasViews relayoutAround unhides hidden non-folded cards, prese
 
 test('Round-2: CanvasExport sanitizes surrogates, emits checklist markers on li/img items, and crops clipped summary images', async () => {
   const exportSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/09-export.js', import.meta.url)), 'utf8');
-  const { fileSafe } = new Function('trimUnicode', `${exportSrc.slice(0, exportSrc.indexOf('async function saveFile('))}\nreturn { fileSafe };`)(trimUnicode);
+  const { fileSafe } = new Function('trimUnicode', 'sliceChars', `${exportSrc.slice(0, exportSrc.indexOf('async function saveFile('))}\nreturn { fileSafe };`)(trimUnicode, sliceChars);
   expect(fileSafe('标题\u0000\u0007\u001f\u007f测试')).toBe('标题测试');
   expect(fileSafe('\u0000\u001f\u007f')).toBe('想法画布');
   expect(fileSafe('\u200B')).toBe('想法画布');
   expect(fileSafe('\uFEFF')).toBe('想法画布');
   expect(fileSafe('\u0085 \u200B \uFEFF')).toBe('想法画布');
+  const emoji60 = 'a'.repeat(59) + '🚀';
+  expect(fileSafe(emoji60 + 'extra')).toBe(emoji60);
 
   const pngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
   const nodes = [
@@ -2833,4 +2835,432 @@ test('Round-4 (R4-F4, R4-F5, R4-F6, R4-F7, R4-F8): verbatim source URLs, folded 
   expect(inputSrc).toContain("if (!contextMenu.hidden) return;\n  const id = event.target.dataset.card;");
   expect(inputSrc).toContain("if (key === 'tab') {\n      event.preventDefault();\n      return;\n    }");
   expect(inputSrc).toContain("if (modalNote?.imageJob || noteDialogComposing || noteDialogImeEscape) event.preventDefault();");
+});
+
+test('Round-5 (R5-F1..F4): Inspector unique focusKeys, button Tab focus restore, popup/color live preservation, and dark-mode line defaults', async () => {
+  const inspSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/05-inspector.js', import.meta.url)), 'utf8');
+  const nodes = [
+    { id: 'n1', x: 0, y: 0, w: 180, h: 80, tone: 'idea', status: 's1', title: 'N1', body: '', style: { size: 32 } },
+    { id: 'n2', x: 240, y: 0, w: 180, h: 80, tone: 'idea', status: 's2', title: 'N2', body: '' },
+  ];
+  const currentBoard = {
+    id: 'b1', name: 'R5Inspector', view: null, nodes, edges: [],
+    settings: {
+      ...CanvasData.newSettings(),
+      statuses: [
+        { id: 's1', name: '待办', color: '#ad7429', icon: '○' },
+        { id: 's2', name: '完成', color: '#3d7c61', icon: '✓' },
+      ],
+    },
+  };
+  currentBoard.settings.appearance.gridSize = 64;
+  let selectedIds = ['n1'];
+  const makeNode = (tag = 'div') => {
+    const node = {
+      tagName: tag.toUpperCase(), hidden: false, children: [], childNodes: [], dataset: {},
+      style: {}, listeners: {}, attrs: {}, className: '', textContent: '', value: '',
+      isConnected: false,
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      setAttribute(k, v) { node.attrs[k] = v; },
+      getAttribute(k) { return node.attrs[k] ?? null; },
+      append(...items) {
+        for (const it of items) {
+          if (typeof it === 'object' && it) {
+            it.parentNode = node;
+            if (node.isConnected) markConnected(it, true);
+            node.children.push(it);
+            node.childNodes.push(it);
+          }
+        }
+      },
+      prepend(...items) {
+        const objs = items.filter((it) => typeof it === 'object' && it);
+        for (const it of objs) {
+          it.parentNode = node;
+          if (node.isConnected) markConnected(it, true);
+        }
+        node.children.unshift(...objs);
+        node.childNodes.unshift(...objs);
+      },
+      replaceChildren(...items) {
+        for (const ch of node.children) markConnected(ch, false);
+        node.children.length = 0;
+        node.childNodes.length = 0;
+        node.append(...items);
+      },
+      remove() {
+        markConnected(node, false);
+        if (node.parentNode) {
+          node.parentNode.children = node.parentNode.children.filter((c) => c !== node);
+          node.parentNode.childNodes = node.parentNode.childNodes.filter((c) => c !== node);
+        }
+      },
+      addEventListener(ev, fn) { (node.listeners[ev] ||= []).push(fn); },
+      querySelectorAll(sel) {
+        const out = [];
+        const tags = sel.split(',').map((s) => s.trim().toUpperCase());
+        const walk = (cur) => {
+          for (const ch of cur.children || []) {
+            if (sel === 'details[open]' && ch.tagName === 'DETAILS' && ch.open) out.push(ch);
+            else if (sel === '[data-inspector-tab]' && ch.dataset?.inspectorTab) out.push(ch);
+            else if (sel === 'details[data-inspector-section]' && ch.tagName === 'DETAILS' && ch.dataset?.inspectorSection) out.push(ch);
+            else if (tags.includes(ch.tagName)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(node);
+        return out;
+      },
+      querySelector(sel) {
+        const matchClass = sel.startsWith('.') ? sel.slice(1) : '';
+        const walk = (cur) => {
+          for (const ch of cur.children || []) {
+            if (matchClass && (ch.className || '').split(/\s+/).includes(matchClass)) return ch;
+            const nested = walk(ch);
+            if (nested) return nested;
+          }
+          return null;
+        };
+        return walk(node);
+      },
+      contains(target) {
+        if (target === node) return true;
+        return node.children.some((ch) => ch.contains?.(target));
+      },
+      focus() { fakeDoc.activeElement = node; },
+      blur() { if (fakeDoc.activeElement === node) fakeDoc.activeElement = fakeDoc.body; },
+    };
+    return node;
+  };
+  const markConnected = (node, state) => {
+    node.isConnected = state;
+    for (const ch of node.children || []) markConnected(ch, state);
+  };
+  const inspPanel = makeNode('aside');
+  inspPanel.isConnected = true;
+  const inspBody = makeNode('div');
+  const inspScope = makeNode('p');
+  inspPanel.append(inspBody, inspScope);
+  const inspSel = { '#inspector-panel': inspPanel, '#inspector-body': inspBody, '#inspector-scope': inspScope };
+  const fakeDoc = {
+    body: makeNode('body'),
+    activeElement: null,
+    createElement: makeNode,
+    querySelector: (s) => inspSel[s] || null,
+    querySelectorAll: () => [],
+  };
+  const winListeners = {};
+  let renderCount = 0;
+  const CanvasInspector = new Function('ctx', `with(ctx){\n${inspSrc}\nreturn CanvasInspector;\n}`)({
+    document: fakeDoc,
+    window: { addEventListener: (ev, fn) => { winListeners[ev] = fn; } },
+    $: (s) => inspSel[s] || null,
+    board: () => currentBoard,
+    workspace: { themes: [] },
+    hierarchy: CanvasLayout.tree(nodes, []),
+    noteIds: () => selectedIds,
+    chosenEdge: () => null,
+    nodeBy: (id) => nodes.find((n) => n.id === id) || null,
+    edgeBy: () => null,
+    cardRect: (n) => n,
+    cardDefaultsFor: () => ({}),
+    coordinate: (v) => v,
+    shiftFoldedDescendants() {},
+    CanvasViews: { resetFrameBoxesForMoved() {} },
+    CanvasData, CanvasLayout,
+    applyChange: (fn) => { fn(); renderCount++; CanvasInspector.refresh(); },
+    scheduleMap() {}, toast() {},
+    isDarkHex: (hex) => (hex || '').toLowerCase() === '#101216',
+    mixHex: (a) => a,
+    nodeDepths: new Map(),
+    inlineEdit: null, finishInline() {},
+  });
+  CanvasInspector.mount();
+
+  // 1. R5-F1 + R5-F4: unique focusKeys across board:branch vs board:link + dark-mode defaults (#475569 / #64748b)
+  currentBoard.settings.appearance.background = '#101216';
+  CanvasInspector.open('board');
+  const allControls = inspBody.querySelectorAll('input, select, button');
+  const focusKeys = allControls.map((el) => el.dataset?.focusKey).filter(Boolean);
+  expect(focusKeys.length).toBe(allControls.length);
+  expect(new Set(focusKeys).size).toBe(focusKeys.length);
+
+  const branchWidth = allControls.find((el) => el.dataset.focusKey === 'board:branch:width');
+  const linkWidth = allControls.find((el) => el.dataset.focusKey === 'board:link:width');
+  const branchColor = allControls.find((el) => el.dataset.focusKey === 'board:branch:color');
+  const linkColor = allControls.find((el) => el.dataset.focusKey === 'board:link:color');
+  expect(branchColor.value).toBe('#475569');
+  expect(linkColor.value).toBe('#64748b');
+  expect(branchWidth).not.toBe(linkWidth);
+
+  linkWidth.focus();
+  linkWidth.value = '3';
+  fakeDoc.activeElement = fakeDoc.body; // simulate replaceChildren dropping focus
+  linkWidth.focus();
+  linkWidth.listeners.change[0]({ target: linkWidth });
+  expect(fakeDoc.activeElement?.dataset?.focusKey).toBe('board:link:width');
+
+  // 2. R5-F2: Tab out of dirty input onto adjacent <button> restores focus to that <button>
+  CanvasInspector.open('state');
+  const statusName = inspBody.querySelectorAll('input').find((el) => el.dataset.focusKey === 'status:s1:name');
+  const statusDown = inspBody.querySelectorAll('button').find((el) => el.dataset.focusKey === 'status:s1:down');
+  expect(statusDown).toBeDefined();
+  statusDown.focus(); // Tab landed on adjacent button before change fired
+  statusName.value = '进行中';
+  statusName.listeners.change[0]({ target: statusName });
+  expect(fakeDoc.activeElement?.dataset?.focusKey).toBe('status:s1:down');
+
+  // 3. R5-F3(a): dirty input + pointer click onto <select> keeps <select> connected, patches options, and flushes on focusout
+  const statusName2 = inspBody.querySelectorAll('input').find((el) => el.dataset.focusKey === 'status:s1:name');
+  const statusSelect = inspBody.querySelectorAll('select').find((el) => el.dataset.focusKey === 'state:status');
+  winListeners.pointerdown({ button: 0, pointerId: 11, target: statusSelect });
+  statusName2.value = '已阻塞';
+  statusName2.listeners.change[0]({ target: statusName2 });
+  statusSelect.focus();
+  winListeners.pointerup({ pointerId: 11 });
+  await new Promise((r) => setTimeout(r, 15));
+  expect(statusSelect.isConnected).toBe(true);
+  expect(statusSelect.children.some((o) => o.textContent.includes('已阻塞'))).toBe(true);
+  statusSelect.blur();
+  inspPanel.listeners.focusout[0]();
+  await new Promise((r) => setTimeout(r, 15));
+  expect(statusSelect.isConnected).toBe(false);
+
+  // 4. R5-F3(b): <input type="color"> applies 'input' and 'change' live while staying connected, updating swatch + reset btn + dark theme aria-pressed
+  CanvasInspector.open('card');
+  const fillPicker = inspBody.querySelectorAll('input').find((el) => el.dataset.focusKey === 'card:fill');
+  expect(fillPicker).toBeDefined();
+  expect(inspBody.querySelectorAll('button').find((el) => el.dataset.focusKey === 'card:fill:reset')).toBeUndefined();
+  fillPicker.focus();
+  fillPicker.value = '#ff0000';
+  const beforeRender = renderCount;
+  fillPicker.listeners.input[0]({ target: fillPicker });
+  expect(renderCount).toBe(beforeRender + 1);
+  expect(fillPicker.isConnected).toBe(true);
+  expect(nodes[0].style.fill).toBe('#ff0000');
+  expect(inspBody.querySelectorAll('button').find((el) => el.dataset.focusKey === 'card:fill:reset')).toBeDefined();
+  const fillField = fillPicker.parentNode.parentNode.parentNode;
+  expect(fillField.querySelector('.inspector-swatch-value').textContent).toBe('#FF0000');
+  fillPicker.blur();
+  inspPanel.listeners.focusout[0]();
+  await new Promise((r) => setTimeout(r, 15));
+  expect(fillPicker.isConnected).toBe(false);
+
+  // Also test board background color picker switching to #101216 updates dark theme card aria-pressed in-place
+  currentBoard.settings.appearance = {
+    background: '#f8f9fb', grid: 'none', gridColor: '#334155', gridSize: 24, accent: '#10b981',
+    card: {}, branch: { color: '#475569' }, link: { color: '#64748b' },
+  };
+  CanvasInspector.open('board');
+  const bgPicker = inspBody.querySelectorAll('input').find((el) => el.dataset.focusKey === 'board:background');
+  const darkThemeBtn = inspBody.querySelectorAll('button').find((el) => el.dataset.focusKey === 'board:theme:linear-dark');
+  expect(darkThemeBtn.attrs['aria-pressed']).toBe('false');
+  bgPicker.focus();
+  bgPicker.value = '#101216';
+  bgPicker.listeners.input[0]({ target: bgPicker });
+  expect(bgPicker.isConnected).toBe(true);
+  expect(darkThemeBtn.attrs['aria-pressed']).toBe('true');
+});
+
+test('Round-5 (R5-F5, R5-F6): checklist normalization cases and search-panel flex containment CSS', () => {
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const chromeCss = fs.readFileSync(fileURLToPath(new URL('../src/styles/02-chrome.css', import.meta.url)), 'utf8');
+
+  expect(chromeCss).toContain('.search-panel:not([hidden])');
+  expect(chromeCss).toContain('max-height: calc(100dvh - var(--chrome-top) - 62px)');
+  expect(chromeCss).toContain('min-height: 0');
+  expect(chromeCss).toContain('.search-box {\n  flex: none;');
+  expect(chromeCss).toContain('.search-footer {\n  flex: none;');
+
+  // Lightweight DOM node implementation for normalizeChecklistBlocks
+  const createNodeTreeDoc = () => {
+    const NodeConsts = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+    const mk = (nodeType, tagName = '') => {
+      const n = {
+        nodeType,
+        tagName: tagName.toUpperCase(),
+        childNodes: [],
+        attrs: {},
+        parentNode: null,
+        get firstChild() { return n.childNodes[0] || null; },
+        get firstElementChild() { return n.childNodes.find((c) => c.nodeType === 1) || null; },
+        get lastElementChild() { return [...n.childNodes].reverse().find((c) => c.nodeType === 1) || null; },
+        get children() { return n.childNodes.filter((c) => c.nodeType === 1); },
+        get previousSibling() {
+          if (!n.parentNode) return null;
+          const idx = n.parentNode.childNodes.indexOf(n);
+          return idx > 0 ? n.parentNode.childNodes[idx - 1] : null;
+        },
+        get nextSibling() {
+          if (!n.parentNode) return null;
+          const idx = n.parentNode.childNodes.indexOf(n);
+          return idx >= 0 && idx < n.parentNode.childNodes.length - 1 ? n.parentNode.childNodes[idx + 1] : null;
+        },
+        get textContent() {
+          return n.nodeType === 3 ? n._text : n.childNodes.map((c) => c.textContent).join('');
+        },
+        set textContent(v) {
+          if (n.nodeType === 3) { n._text = String(v); return; }
+          n.childNodes = [];
+          if (v !== '') n.append(String(v));
+        },
+        get innerHTML() {
+          return n.childNodes.map((c) => c.nodeType === 3 ? c._text : c.outerHTML).join('');
+        },
+        get outerHTML() {
+          const tag = n.tagName.toLowerCase();
+          const attrs = Object.entries(n.attrs).map(([k, v]) => ` ${k}="${v}"`).join('');
+          if (tag === 'br' || tag === 'img') return `<${tag}${attrs}>`;
+          return `<${tag}${attrs}>${n.innerHTML}</${tag}>`;
+        },
+        setAttribute(k, v) { n.attrs[k] = String(v); },
+        getAttribute(k) { return n.attrs[k] ?? null; },
+        hasAttribute(k) { return k in n.attrs; },
+        normalize() {
+          const out = [];
+          for (const ch of n.childNodes) {
+            if (ch.nodeType === 3 && out.length && out.at(-1).nodeType === 3) {
+              out.at(-1)._text += ch._text;
+            } else {
+              out.push(ch);
+              if (ch.nodeType === 1) ch.normalize();
+            }
+          }
+          n.childNodes = out;
+        },
+        cloneNode(deep = false) {
+          const copy = mk(n.nodeType, n.tagName);
+          if (n.nodeType === 3) { copy._text = n._text; return copy; }
+          copy.attrs = { ...n.attrs };
+          if (deep) copy.append(...n.childNodes.map((c) => c.cloneNode(true)));
+          return copy;
+        },
+        append(...items) {
+          for (const item of items) {
+            const node = typeof item === 'string' ? doc.createTextNode(item) : item;
+            if (node.nodeType === 11) {
+              n.append(...[...node.childNodes]);
+              continue;
+            }
+            node.remove();
+            node.parentNode = n;
+            n.childNodes.push(node);
+          }
+        },
+        before(...items) {
+          if (!n.parentNode) return;
+          const parent = n.parentNode;
+          const expanded = [];
+          for (const item of items) {
+            const node = typeof item === 'string' ? doc.createTextNode(item) : item;
+            if (node.nodeType === 11) expanded.push(...node.childNodes);
+            else expanded.push(node);
+          }
+          for (const node of expanded) {
+            node.remove();
+            node.parentNode = parent;
+          }
+          const idx = parent.childNodes.indexOf(n);
+          parent.childNodes.splice(idx, 0, ...expanded);
+        },
+        replaceWith(...items) {
+          n.before(...items);
+          n.remove();
+        },
+        remove() {
+          if (!n.parentNode) return;
+          const idx = n.parentNode.childNodes.indexOf(n);
+          if (idx >= 0) n.parentNode.childNodes.splice(idx, 1);
+          n.parentNode = null;
+        },
+        querySelectorAll(sel) {
+          const sels = sel.split(',').map((s) => s.trim());
+          const out = [];
+          const walk = (cur) => {
+            for (const ch of cur.childNodes) {
+              if (ch.nodeType !== 1) continue;
+              const matches = sels.some((s) => {
+                if (s === '*') return true;
+                if (s === 'li[data-done]') return ch.tagName === 'LI' && ch.hasAttribute('data-done');
+                return ch.tagName === s.toUpperCase();
+              });
+              if (matches) out.push(ch);
+              walk(ch);
+            }
+          };
+          walk(n);
+          return out;
+        },
+        querySelector(sel) { return n.querySelectorAll(sel)[0] || null; },
+      };
+      if (nodeType === 3) n._text = '';
+      return n;
+    };
+    const doc = {
+      createElement: (tag) => mk(1, tag),
+      createTextNode: (t) => Object.assign(mk(3), { _text: String(t) }),
+      createDocumentFragment: () => mk(11, '#fragment'),
+    };
+    return { doc, NodeConsts };
+  };
+
+  const { doc, NodeConsts } = createNodeTreeDoc();
+  const { normalizeChecklistBlocks, checklistLineRe } = new Function(
+    'document', 'Node',
+    `${richSrc}\nreturn { normalizeChecklistBlocks, checklistLineRe };`,
+  )(doc, NodeConsts);
+  const el = (tag, ...kids) => {
+    const n = doc.createElement(tag);
+    n.append(...kids);
+    return n;
+  };
+  const br = () => el('br');
+  const img = () => {
+    const n = doc.createElement('img');
+    n.setAttribute('src', 'data:image/png;base64,AA==');
+    return n;
+  };
+
+  // 1. Middle blank line in - [ ] <b>a<br><br>- [x] b</b> emits <div><br></div>
+  const r1 = el('div', '- [ ] ', el('strong', 'a', br(), br(), '- [x] b'));
+  normalizeChecklistBlocks(r1);
+  expect(r1.querySelectorAll('li[data-done]').length).toBe(2);
+  expect(r1.innerHTML).toContain('<div><br></div>');
+
+  // 2. Trailing <br> in - [ ] <b>a<br></b> skips empty <div></div>
+  const r2 = el('div', '- [ ] ', el('strong', 'a', br()));
+  normalizeChecklistBlocks(r2);
+  expect(r2.querySelectorAll('li[data-done]').length).toBe(1);
+  expect(r2.innerHTML).not.toContain('<div></div>');
+
+  // 3. <div>- [ ] 任务A<img></div> and top-level - [ ] 任务A<img> both keep 任务A in <li> and <img> outside <li>
+  const r3Div = el('div', el('div', '- [ ] 任务A', img()));
+  normalizeChecklistBlocks(r3Div);
+  const r3Top = el('div', '- [ ] 任务A', img());
+  normalizeChecklistBlocks(r3Top);
+  expect(r3Div.querySelectorAll('li[data-done]').map((li) => li.textContent)).toEqual(['任务A']);
+  expect(r3Top.querySelectorAll('li[data-done]').map((li) => li.textContent)).toEqual(['任务A']);
+  expect(r3Div.querySelector('li[data-done]').querySelector('img')).toBeNull();
+  expect(r3Top.querySelector('li[data-done]').querySelector('img')).toBeNull();
+  expect(r3Div.querySelectorAll('img').length).toBe(1);
+  expect(r3Top.querySelectorAll('img').length).toBe(1);
+
+  // 4. Image-only - [ ] <img> stays unconverted in both <div> and top-level
+  const r4Div = el('div', el('div', '- [ ] ', img()));
+  normalizeChecklistBlocks(r4Div);
+  const r4Top = el('div', '- [ ] ', img());
+  normalizeChecklistBlocks(r4Top);
+  expect(r4Div.querySelectorAll('li[data-done]').length).toBe(0);
+  expect(r4Top.querySelectorAll('li[data-done]').length).toBe(0);
+
+  // 5. Top-level inline-wrapped <b>- [ ] a<br>- [x] b</b> produces 2 <li> items and preserves formatting
+  const r5 = el('div', el('strong', '- [ ] a', br(), '- [x] b'));
+  normalizeChecklistBlocks(r5);
+  const items5 = r5.querySelectorAll('li[data-done]');
+  expect(items5.length).toBe(2);
+  expect(items5.map((li) => [li.getAttribute('data-done'), li.innerHTML])).toEqual([
+    ['false', '<strong>a</strong>'],
+    ['true', '<strong>b</strong>'],
+  ]);
+  expect(checklistLineRe.test('- [ ] a')).toBe(true);
 });

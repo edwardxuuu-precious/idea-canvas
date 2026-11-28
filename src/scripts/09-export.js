@@ -11,7 +11,7 @@ function dateStamp() {
 
 function fileSafe(name) {
   const cleaned = trimUnicode(String(name ?? '').replace(/[\\/:*?"<>|\r\n]+/g, ' ').replace(/[\u0000-\u001f\u007f]+/g, ''));
-  return trimUnicode(cleaned.slice(0, 60)) || '想法画布';
+  return trimUnicode(sliceChars(cleaned, 60)) || '想法画布';
 }
 
 async function saveFile(kind, filename, contents) {

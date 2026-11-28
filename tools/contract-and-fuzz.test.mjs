@@ -51,7 +51,11 @@ struct ContractDriver {
             do {
                 let store = try DiskWorkspace(root: root)
                 _ = try store.initialJSON()
-                let json = try String(contentsOfFile: jsonPath, encoding: .utf8)
+                let rawData = try Data(contentsOf: URL(fileURLWithPath: jsonPath))
+                guard String(data: rawData, encoding: .utf8) != nil else {
+                    throw CanvasValidationError("画布数据必须是 UTF-8 编码的 JSON。")
+                }
+                let json = String(decoding: rawData, as: UTF8.self)
                 try store.save(json)
                 print("OK")
             } catch let v as CanvasValidationError {
@@ -232,6 +236,65 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
   wsBadPriorityEnum.boards[0].nodes[0].priority = 'urgent';
   expect(() => validateWorkspace(wsBadPriorityEnum)).toThrow();
   expect(CanvasData.parse(JSON.stringify(wsBadPriorityEnum)).boards[0].nodes[0].priority).toBeUndefined();
+  const swiftBadPriority = runSwiftValidate(JSON.stringify(wsBadPriorityEnum));
+  expect(swiftBadPriority.ok).toBe(false);
+  expect(swiftBadPriority.code).toBe(10);
+
+  for (const validPriority of ['none', 'low', 'medium', 'high', 'star']) {
+    const wsValidPriority = makeBaseWorkspace();
+    wsValidPriority.boards[0].nodes[0].priority = validPriority;
+    const rawValidPriority = JSON.stringify(wsValidPriority);
+    expect(() => validateWorkspace(wsValidPriority)).not.toThrow();
+    expect(CanvasData.parse(rawValidPriority).boards[0].nodes[0].priority).toBe(validPriority);
+    expect(runSwiftValidate(rawValidPriority).ok).toBe(true);
+  }
+
+  // 4b. UTF-8 BOM-prefixed JSON is rejected by Swift DiskWorkspace on both save and initial load
+  const bomPayload = Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from(validJson, 'utf8')]);
+  const swiftBomSave = runSwiftValidate(bomPayload);
+  expect(swiftBomSave.ok).toBe(false);
+  expect(swiftBomSave.code).toBe(10);
+  const bomDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-bom-init-'));
+  try {
+    fs.writeFileSync(path.join(bomDir, '画布数据.json'), bomPayload, { mode: 0o600 });
+    let swiftBomInitFailed = false;
+    try {
+      execFileSync(swiftBin, ['initial', bomDir], { encoding: 'utf8' });
+    } catch (err) {
+      swiftBomInitFailed = err.status === 12 && String(err.stdout || '').includes('UTF-8');
+    }
+    expect(swiftBomInitFailed).toBe(true);
+  } finally {
+    fs.rmSync(bomDir, { recursive: true, force: true });
+  }
+
+  // 4c. sources[].label with \uFEFF-only or \u0085-only whitespace is rejected by Swift DiskWorkspace,
+  // and sources[].url lone surrogates / ASCII control characters are rejected by Swift DiskWorkspace
+  const wsBomLabel = makeBaseWorkspace();
+  wsBomLabel.boards[0].nodes[0].sources = [{ label: '\uFEFF' }];
+  const swiftBomLabel = runSwiftValidate(JSON.stringify(wsBomLabel));
+  expect(swiftBomLabel.ok).toBe(false);
+  expect(swiftBomLabel.code).toBe(10);
+  expect(() => validateWorkspace(wsBomLabel)).toThrow();
+  expect(CanvasData.parse(JSON.stringify(wsBomLabel)).boards[0].nodes[0].sources).toBeUndefined();
+
+  const wsNelLabel = makeBaseWorkspace();
+  wsNelLabel.boards[0].nodes[0].sources = [{ label: '\u0085' }];
+  const swiftNelLabel = runSwiftValidate(JSON.stringify(wsNelLabel));
+  expect(swiftNelLabel.ok).toBe(false);
+  expect(swiftNelLabel.code).toBe(10);
+
+  const wsLoneUrl = makeBaseWorkspace();
+  wsLoneUrl.boards[0].nodes[0].sources = [{ label: '来源', url: 'docs/' + '\uD83D' + '.md' }];
+  expect(() => validateWorkspace(wsLoneUrl)).toThrow(/代理字符/);
+  expect(runSwiftValidate(JSON.stringify(wsLoneUrl)).ok).toBe(false);
+
+  const wsControlUrl = makeBaseWorkspace();
+  wsControlUrl.boards[0].nodes[0].sources = [{ label: '来源', url: 'docs/a\nb.md' }];
+  const swiftControlUrl = runSwiftValidate(JSON.stringify(wsControlUrl));
+  expect(swiftControlUrl.ok).toBe(false);
+  expect(swiftControlUrl.code).toBe(10);
+  expect(CanvasData.parse(JSON.stringify(wsControlUrl)).boards[0].nodes[0].sources[0].url).toBeUndefined();
 
   // 5. Missing main file while backup JSON exists is rejected by BOTH Swift DiskWorkspace and MCP
   const bakDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-missing-main-'));
@@ -297,13 +360,30 @@ test('Real Swift CanvasLoopback handles UTF-8 cookies, returns 400 on validation
     expect(goodRes.status).toBe(200);
 
     // 4. With local-api.disabled, Bearer PUT /api/state returns 401 unauthorized (NOT 403 invalid_origin)
-    fs.writeFileSync(path.join(rootDir, 'local-api.disabled'), 'disabled\n');
+    const disabledPath = path.join(rootDir, 'local-api.disabled');
+    fs.writeFileSync(disabledPath, 'disabled\n');
     const disabledRes = await sendRawHttp(
       port,
       `PUT /api/state HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(goodBody)}\r\nConnection: close\r\n\r\n${goodBody}`,
     );
     expect(disabledRes.status).toBe(401);
     expect(JSON.parse(disabledRes.body).error).toBe('unauthorized');
+
+    // 5. Removing local-api.disabled re-enables API, and a dangling local-api.disabled symlink still disables it (401)
+    fs.unlinkSync(disabledPath);
+    const reenabledRes = await sendRawHttp(
+      port,
+      `GET /api/agent/health HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nConnection: close\r\n\r\n`,
+    );
+    expect(reenabledRes.status).toBe(200);
+
+    fs.symlinkSync(path.join(rootDir, 'nonexistent-target'), disabledPath);
+    const symlinkDisabledRes = await sendRawHttp(
+      port,
+      `PUT /api/state HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(goodBody)}\r\nConnection: close\r\n\r\n${goodBody}`,
+    );
+    expect(symlinkDisabledRes.status).toBe(401);
+    expect(JSON.parse(symlinkDisabledRes.body).error).toBe('unauthorized');
   } finally {
     child.kill('SIGTERM');
     fs.rmSync(rootDir, { recursive: true, force: true });

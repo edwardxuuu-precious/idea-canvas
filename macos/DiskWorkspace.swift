@@ -69,6 +69,10 @@ private enum CanvasJSON: Decodable, Equatable {
 private struct DiskSnapshot {
     enum Tone: String, Decodable { case topic, idea, question, action, reference }
     enum EdgeKind: String, Decodable { case branch, link }
+    enum Priority: String, Decodable { case none, low, medium, high, star }
+
+    private static let sourceLabelTrimCharacters = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "\u{feff}"))
 
     struct CardSource: Decodable, Equatable {
         let label: String
@@ -84,7 +88,8 @@ private struct DiskSnapshot {
         let note: String?
         let sources: [CardSource]?
         let style, branchStyle: CanvasJSON?
-        let status, priority: String?
+        let status: String?
+        let priority: Priority?
         let tags: [String]?
         let pinned: Bool?
         let order: Double?
@@ -138,7 +143,9 @@ private struct DiskSnapshot {
     let syncSnapshot: CanvasSyncSnapshot
 
     init(_ bytes: Data) throws {
-        guard let json = String(data: bytes, encoding: .utf8), !json.hasPrefix("\u{feff}") else {
+        guard !bytes.starts(with: [0xEF, 0xBB, 0xBF]),
+              let json = String(data: bytes, encoding: .utf8),
+              !json.hasPrefix("\u{feff}") else {
             throw CanvasValidationError("画布数据必须是 UTF-8 编码的 JSON。")
         }
         let workspace: Workspace
@@ -184,13 +191,14 @@ private struct DiskSnapshot {
                         throw CanvasValidationError("卡片来源数量超出限制。")
                     }
                     for source in sources {
-                        let trimmedLabel = source.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedLabel = source.label.trimmingCharacters(in: Self.sourceLabelTrimCharacters)
                         guard !trimmedLabel.isEmpty, trimmedLabel.utf8.count <= 600 else {
                             throw CanvasValidationError("卡片来源名称无效。")
                         }
                         if let url = source.url {
-                            guard url.utf8.count <= 4096 else {
-                                throw CanvasValidationError("卡片来源链接超出限制。")
+                            guard url.utf8.count <= 4096,
+                                  !url.unicodeScalars.contains(where: { $0.value <= 0x1F || $0.value == 0x7F }) else {
+                                throw CanvasValidationError("卡片来源链接无效或超出限制。")
                             }
                         }
                     }

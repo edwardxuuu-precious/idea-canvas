@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 import Security
@@ -57,7 +58,9 @@ final class CanvasLoopback: @unchecked Sendable {
     }
 
     static func isLocalAPIEnabled(in root: URL) -> Bool {
-        !FileManager.default.fileExists(atPath: root.appendingPathComponent("local-api.disabled").path)
+        let marker = root.appendingPathComponent("local-api.disabled")
+        var st = stat()
+        return lstat(marker.path, &st) != 0 && errno == ENOENT
     }
 
     func start(onState: @escaping @Sendable (Bool) -> Void) {

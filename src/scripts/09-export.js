@@ -563,15 +563,12 @@ const CanvasExport = (() => {
     const hadFar = viewport.classList.contains('is-far');
     const worldEl = typeof world !== 'undefined' && world?.style ? world : null;
     const savedZoom = worldEl ? worldEl.style.zoom : '';
-    const resetSizes = Boolean(savedZoom || hadOverview || hadZoomedOut || hadFar);
     const savedSizes = [];
     viewport.classList.remove('is-overview', 'is-zoomed-out', 'is-far');
     if (worldEl && savedZoom) worldEl.style.zoom = '';
-    if (resetSizes) {
-      for (const view of cardIndex.values()) {
-        savedSizes.push([view, view.size]);
-        view.size = null;
-      }
+    for (const view of cardIndex.values()) {
+      savedSizes.push([view, view.size]);
+      view.size = null;
     }
     try {
     const rects = new Map(nodes.map(node => [node.id, cardRect(node)]));

@@ -313,11 +313,16 @@ function scanMarkdownLink(text, start) {
 }
 
 function findMarkdownLinks(text) {
-  if (!text || !text.includes('](')) return [];
+  if (!text) return [];
+  let closePos = text.indexOf('](');
+  if (closePos === -1) return [];
   const matches = [];
   let idx = text.indexOf('[');
-  while (idx !== -1) {
-    if (text.indexOf('](', idx) === -1) break;
+  while (idx !== -1 && closePos !== -1) {
+    if (closePos < idx) {
+      closePos = text.indexOf('](', idx);
+      if (closePos === -1) break;
+    }
     const md = scanMarkdownLink(text, idx);
     if (md) {
       matches.push(md);

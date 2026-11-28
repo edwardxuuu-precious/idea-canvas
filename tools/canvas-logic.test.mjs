@@ -4941,7 +4941,15 @@ test('Round-16 (R16-F1..F3): reject percent/hex IPv6 literals, keep export zoom-
   expect(fakeWorld.style.zoom).toBe('1.5');
   expect(viewObj.size).toEqual({ w: 140, h: 48 });
 
-  // R16-F3: Linear O(N) performance in appendLinkedText on 40KB line with '（说明）' (with and without trailing URL)
+  // R17-F1: Even after world.style.zoom is cleared (e.g. 1.5x -> 0.8x zoomTo), stale zoomed view.size is invalidated during export
+  fakeWorld.style.zoom = '';
+  viewObj.size = { w: 140, h: 48 };
+  const afterZoomOutScene = ZoomExport.scene(['z1']);
+  expect(afterZoomOutScene.shapes.find((s) => s.type === 'text').lines).toEqual([titleText]);
+  expect(afterZoomOutScene.shapes.find((s) => s.type === 'rect').w).toBe(240);
+  expect(viewObj.size).toEqual({ w: 140, h: 48 });
+
+  // R16-F3 & R17-F2: Linear O(N) performance in appendLinkedText on 40KB CN-paren and 200KB repeated '[' before ']('
   const linkStart = renderSrc.indexOf('function trimBareUrlSuffix(');
   const linkEnd = renderSrc.indexOf('function renderPlainCardBody(');
   const { appendLinkedText } = new Function(
@@ -4952,13 +4960,17 @@ test('Round-16 (R16-F1..F3): reject percent/hex IPv6 literals, keep export zoom-
   });
   const longNoUrl = 'word '.repeat(8000) + '（说明）';
   const longWithUrl = 'word '.repeat(8000) + '（说明） 参考文档（https://example.com/doc）';
+  const longBrackets = '[a'.repeat(100000) + '](';
   const t0 = performance.now();
   const out1 = [];
   appendLinkedText({ append: (...items) => out1.push(...items) }, longNoUrl);
   const out2 = [];
   appendLinkedText({ append: (...items) => out2.push(...items) }, longWithUrl);
+  const out3 = [];
+  appendLinkedText({ append: (...items) => out3.push(...items) }, longBrackets);
   const elapsedMs = performance.now() - t0;
-  expect(elapsedMs).toBeLessThan(100);
+  expect(elapsedMs).toBeLessThan(150);
   expect(out1).toEqual([longNoUrl]);
   expect(out2.some((x) => typeof x === 'object' && x.href === 'https://example.com/doc' && x.textContent === '参考文档 ↗')).toBe(true);
+  expect(out3).toEqual([longBrackets]);
 });

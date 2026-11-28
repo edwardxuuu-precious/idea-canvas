@@ -4,6 +4,7 @@ let crispZoomTimer = 0;
 
 function applyWorldTransform(left, top, settle = false) {
   const s = camera.scale;
+  const prevZoom = worldZoom;
   const wantCrisp = supportsCrispZoom && s > 1 + 1e-4;
   const scaleMatches = Math.abs(s - worldZoom) < 1e-4;
   const activeZoom = Boolean(cameraAnim?.zooming || nativeGesture || gesture?.kind === 'pinch');
@@ -22,12 +23,14 @@ function applyWorldTransform(left, top, settle = false) {
       world.style.transform = Math.abs(s - 1) < 1e-4
         ? 'translate(' + snapLeft + 'px,' + snapTop + 'px)'
         : 'translate(' + snapLeft + 'px,' + snapTop + 'px) scale(' + s + ')';
+      if (prevZoom > 1) for (const view of cardIndex.values()) view.size = null;
     }
     return;
   }
   worldZoom = 1;
   world.style.zoom = '';
   world.style.transform = 'translate3d(' + left + 'px,' + top + 'px,0) scale(' + s + ')';
+  if (prevZoom > 1) for (const view of cardIndex.values()) view.size = null;
   clearTimeout(crispZoomTimer);
   crispZoomTimer = setTimeout(() => {
     crispZoomTimer = 0;
@@ -651,9 +654,13 @@ function appendNonMarkdownLinks(container, text) {
 
 function appendLinkedText(container, text) {
   let plainStart = 0;
-  let idx = text.indexOf('[');
-  while (idx !== -1) {
-    if (text.indexOf('](', idx) === -1) break;
+  let closePos = text.indexOf('](');
+  let idx = closePos === -1 ? -1 : text.indexOf('[');
+  while (idx !== -1 && closePos !== -1) {
+    if (closePos < idx) {
+      closePos = text.indexOf('](', idx);
+      if (closePos === -1) break;
+    }
     const md = scanMarkdownLink(text, idx);
     if (md) {
       if (idx > plainStart) appendNonMarkdownLinks(container, text.slice(plainStart, idx));

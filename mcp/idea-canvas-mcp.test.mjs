@@ -2649,6 +2649,12 @@ test('R16-M1 & R16-F3: chunked LSP header without post-colon whitespace frames c
     const wsOnDisk = JSON.parse(fs.readFileSync(path.join(cfg.dataDir, '画布数据.json'), 'utf8'));
     const savedNode = wsOnDisk.boards.find((b) => b.id === 'r16-perf').nodes.find((n) => n.id === 'c1');
     expect(savedNode.richBody).toContain('<a href="https://example.com/r16" target="_blank" rel="noopener noreferrer">参考文档</a>');
+
+    // R17-F2: Repeated '[' before trailing '](' stays O(N) in findMarkdownLinks
+    const longBrackets = `${'[a'.repeat(50000)}](`;
+    const t1 = performance.now();
+    await runTool('canvas_upsert_cards', { boardId: 'r16-perf', cards: [{ id: 'c2', title: '括号长文', body: longBrackets }] }, cfg);
+    expect(performance.now() - t1).toBeLessThan(500);
   } finally {
     fs.rmSync(cfg.dataDir, { recursive: true, force: true });
   }

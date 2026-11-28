@@ -2139,16 +2139,11 @@ function appendChecklistLi(list, sourceEl, match) {
   list.append(li);
 }
 
-const inlineFormatTags = new Set(['STRONG', 'EM', 'B', 'I', 'U', 'S']);
 const inlineSplitTags = new Set(['STRONG', 'EM', 'B', 'I', 'U', 'S', 'CODE', 'SPAN', 'A']);
 
 function normalizeChecklistBlocks(root) {
   root.normalize?.();
   const hasImg = node => node.nodeType === Node.ELEMENT_NODE && (node.tagName === 'IMG' || !!node.querySelector('img'));
-  const startsOnLine = node => {
-    const prev = node.previousSibling;
-    return !prev || (prev.nodeType === Node.ELEMENT_NODE && (prev.tagName === 'BR' || blockTags.has(prev.tagName)));
-  };
 
   function splitChildrenAtImg(container) {
     const kids = [...container.childNodes];
@@ -2190,13 +2185,7 @@ function normalizeChecklistBlocks(root) {
     const taskText = prefixText.replace(/^\s*(?:[-*]\s*)?\[[ xX✓]\]\s+/, '');
     if (!taskText.trim()) return null;
     const holder = document.createElement('div');
-    if (inlineFormatTags.has(el.tagName)) {
-      const styled = el.cloneNode(false);
-      styled.append(...split.beforeNodes);
-      holder.append(styled);
-    } else {
-      holder.append(...split.beforeNodes);
-    }
+    holder.append(...split.beforeNodes);
     const rest = document.createElement(el.tagName.toLowerCase());
     rest.append(...split.afterNodes);
     const onlyImages = !rest.textContent.trim() && [...rest.childNodes].every(node =>
@@ -2205,324 +2194,108 @@ function normalizeChecklistBlocks(root) {
     return {
       match,
       holder,
-      beforeNodes: split.beforeNodes,
-      afterNodes: split.afterNodes,
       tailNodes: onlyImages ? [...rest.childNodes] : [rest],
     };
   }
 
-  function collectTrailingInline(startNode, targetEl) {
-    let sib = startNode;
-    while (sib) {
-      const sibAfter = sib.nextSibling;
-      if (sib.nodeType === Node.ELEMENT_NODE && sib.tagName === 'BR') {
-        if (targetEl.childNodes.length) sib.remove();
-        break;
-      }
-      if (sib.nodeType === Node.ELEMENT_NODE && blockTags.has(sib.tagName)) break;
-      if (sib.nodeType === Node.TEXT_NODE && /[\r\n]/.test(sib.textContent)) {
-        const nlIdx = sib.textContent.search(/\r?\n/);
-        const head = sib.textContent.slice(0, nlIdx);
-        const tail = sib.textContent.slice(nlIdx).replace(/^\r?\n/, '');
-        if (head) targetEl.append(head);
-        if (tail) sib.textContent = tail;
-        else sib.remove();
-        break;
-      }
-      targetEl.append(sib);
-      sib = sibAfter;
-    }
-  }
-
-  function finishLineWithSplit(targetLi, next) {
-    const parts = splitNodesAtBr(next);
-    const headNodes = parts[0] || [];
-    const headHasImg = headNodes.some(hasImg);
-    const segs = [];
-    for (let j = 1; j < parts.length; j++) {
-      const seg = document.createElement('div');
-      if (parts[j].length) {
-        const tailClone = next.cloneNode(false);
-        tailClone.append(...parts[j]);
-        seg.append(tailClone);
-      } else if (j < parts.length - 1) {
-        seg.append(document.createElement('br'));
-      }
-      segs.push(seg);
-    }
-    if (segs.length) {
-      const tailSeg = segs.at(-1);
-      collectTrailingInline(next.nextSibling, tailSeg);
-      if (!tailSeg.childNodes.length) segs.pop();
-    }
-    if (headHasImg) {
-      const headClone = next.cloneNode(false);
-      headClone.append(...headNodes);
-      next.replaceWith(headClone, ...segs);
-      return true;
-    }
-    if (headNodes.length) {
-      const headClone = next.cloneNode(false);
-      headClone.append(...headNodes);
-      targetLi.append(headClone);
-    }
-    if (segs.length) next.replaceWith(...segs);
-    else next.remove();
-    return false;
-  }
-
-  function absorbTrailingSiblings(targetLi, startNode) {
-    let next = startNode;
-    while (next) {
-      const after = next.nextSibling;
-      if (next.nodeType === Node.ELEMENT_NODE && next.tagName === 'BR') {
-        if (after) next.remove();
-        break;
-      }
-      if (next.nodeType === Node.ELEMENT_NODE && blockTags.has(next.tagName)) break;
-      if (next.nodeType === Node.ELEMENT_NODE && next.tagName === 'IMG') return true;
-      if (next.nodeType === Node.ELEMENT_NODE && (next.querySelector('br') || /[\r\n]/.test(next.textContent))) {
-        return finishLineWithSplit(targetLi, next);
-      }
-      if (hasImg(next)) return true;
-      if (next.nodeType === Node.TEXT_NODE && /[\r\n]/.test(next.textContent)) {
-        const nlIdx = next.textContent.search(/\r?\n/);
-        const head = next.textContent.slice(0, nlIdx);
-        const tail = next.textContent.slice(nlIdx).replace(/^\r?\n/, '');
-        if (head) targetLi.append(head);
-        if (tail) next.textContent = tail;
-        else next.remove();
-        break;
-      }
-      targetLi.append(next);
-      next = after;
-    }
-    return false;
-  }
-
   let activeList = null;
+
+  function normalizeRun(replaceNodes, sourceNodes, lineTag, hasPrevBlock, hasNextBlock, isBlockWrapper) {
+    const box = document.createElement('div');
+    for (const node of sourceNodes) box.append(node.cloneNode(true));
+    const lines = splitNodesAtBr(box).map(nodes => {
+      const seg = document.createElement(lineTag);
+      seg.append(...nodes);
+      const hasImage = Boolean(seg.querySelector('img'));
+      const blank = !hasImage && !seg.textContent.trim();
+      return { seg, hasImage, blank };
+    });
+    if (isBlockWrapper) {
+      while (lines.length > 1 && lines.at(-1).blank) lines.pop();
+    } else {
+      if (hasPrevBlock) {
+        if (lines.length > 1 && lines[0].blank) lines.shift();
+      } else {
+        while (lines.length > 1 && lines[0].blank) lines.shift();
+      }
+      if (hasNextBlock) {
+        if (lines.length > 1 && lines.at(-1).blank) lines.pop();
+      } else {
+        while (lines.length > 1 && lines.at(-1).blank) lines.pop();
+      }
+    }
+    for (const line of lines) {
+      line.imgSplit = line.hasImage ? splitChecklistAtImg(line.seg) : null;
+      line.match = !line.hasImage ? line.seg.textContent.replace(/\r?\n+$/g, '').match(checklistLineRe) : null;
+    }
+    if (!lines.some(line => line.match || line.imgSplit)) {
+      const isInterBlockWhitespace = !isBlockWrapper &&
+        hasPrevBlock &&
+        hasNextBlock &&
+        replaceNodes.every(node => node.nodeType === Node.TEXT_NODE && !node.textContent.trim()) &&
+        replaceNodes.map(node => node.textContent).join('').split(/\r?\n/).length <= 2;
+      if (!isInterBlockWhitespace) activeList = null;
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    let list = activeList;
+    for (const line of lines) {
+      if (line.match) {
+        if (!list) {
+          list = document.createElement('ul');
+          frag.append(list);
+        }
+        appendChecklistLi(list, line.seg, line.match);
+      } else if (line.imgSplit) {
+        if (!list) {
+          list = document.createElement('ul');
+          frag.append(list);
+        }
+        appendChecklistLi(list, line.imgSplit.holder, line.imgSplit.match);
+        list = null;
+        frag.append(...line.imgSplit.tailNodes);
+      } else if (line.blank) {
+        list = null;
+        const blank = document.createElement(lineTag);
+        blank.append(document.createElement('br'));
+        frag.append(blank);
+      } else {
+        list = null;
+        frag.append(line.seg);
+      }
+    }
+    for (let i = 1; i < replaceNodes.length; i++) replaceNodes[i].remove();
+    replaceNodes[0].replaceWith(frag);
+    activeList = list;
+  }
+
   let child = root.firstChild;
   while (child) {
-    let nextChild = child.nextSibling;
-    if (child.nodeType === Node.TEXT_NODE) {
-      const startsLine = startsOnLine(child);
-      const lines = child.textContent.split(/\r?\n/);
-      if (lines.some((line, idx) => (idx > 0 || startsLine) && checklistLineRe.test(line))) {
-        const frag = document.createDocumentFragment();
-        let list = activeList;
-        let lastLi = null;
-        let lastLine = '';
-        for (let i = 0; i < lines.length; i++) {
-          const line = lines[i];
-          const m = (i > 0 || startsLine) ? line.match(checklistLineRe) : null;
-          if (m) {
-            if (!list) { list = document.createElement('ul'); frag.append(list); }
-            const li = document.createElement('li');
-            li.setAttribute('data-done', m[2] === ' ' ? 'false' : 'true');
-            const text = line.replace(/^\s*[-*]\s*\[[ xX✓]\]\s+/, '');
-            if (text) li.append(text);
-            list.append(li);
-            lastLi = li;
-            lastLine = line;
-          } else {
-            lastLi = null;
-            lastLine = '';
-            if (line.trim()) {
-              list = null;
-              if (!startsLine && i === 0) {
-                frag.append(document.createTextNode(line));
-              } else {
-                const div = document.createElement('div');
-                div.textContent = line;
-                frag.append(div);
-              }
-            } else if (i > 0 && i < lines.length - 1) {
-              list = null;
-              const blank = document.createElement('div');
-              blank.append(document.createElement('br'));
-              frag.append(blank);
-            }
-          }
-        }
-        if (lastLi) {
-          const stoppedAtImg = absorbTrailingSiblings(lastLi, child.nextSibling);
-          if (stoppedAtImg && !lastLi.textContent.trim()) {
-            lastLi.remove();
-            if (list && !list.children.length) list.remove();
-            frag.append(document.createTextNode(lastLine));
-            list = null;
-          }
-        }
-        nextChild = child.nextSibling;
-        child.replaceWith(frag);
-        activeList = list;
-        child = nextChild;
-        continue;
-      }
-    }
-    if (child.nodeType === Node.ELEMENT_NODE && inlineFormatTags.has(child.tagName)) {
-      const startsLine = startsOnLine(child);
-      const parts = splitNodesAtBr(child.cloneNode(true));
-      const lineItems = parts.map((nodes, idx) => {
-        const wrapper = child.cloneNode(false);
-        wrapper.append(...nodes);
-        const allow = idx > 0 || startsLine;
-        const hasImage = !!wrapper.querySelector('img');
-        const imgSplit = allow && hasImage ? splitChecklistAtImg(wrapper) : null;
-        const match = allow && !hasImage
-          ? wrapper.textContent.replace(/\r?\n+$/g, '').match(checklistLineRe)
-          : null;
-        return { nodes, wrapper, allow, imgSplit, match };
-      });
-      if (lineItems.some(item => item.match || item.imgSplit)) {
-        const frag = document.createDocumentFragment();
-        let list = activeList;
-        let lastLi = null;
-        let lastOrig = null;
-        let tailDiv = null;
-        for (let i = 0; i < lineItems.length; i++) {
-          const item = lineItems[i];
-          if (item.match) {
-            if (!list) { list = document.createElement('ul'); frag.append(list); }
-            lastOrig = item.wrapper.cloneNode(true);
-            const holder = document.createElement('div');
-            holder.append(item.wrapper);
-            appendChecklistLi(list, holder, item.match);
-            lastLi = list.lastElementChild;
-          } else if (item.imgSplit) {
-            if (!list) { list = document.createElement('ul'); frag.append(list); }
-            appendChecklistLi(list, item.imgSplit.holder, item.imgSplit.match);
-            list = null;
-            lastLi = null;
-            lastOrig = null;
-            frag.append(...item.imgSplit.tailNodes);
-          } else {
-            lastLi = null;
-            lastOrig = null;
-            if (item.nodes.length) {
-              list = null;
-              if (!startsLine && i === 0) {
-                frag.append(item.wrapper);
-              } else {
-                const div = document.createElement('div');
-                div.append(item.wrapper);
-                frag.append(div);
-                if (i === lineItems.length - 1) tailDiv = div;
-              }
-            } else if (i < lineItems.length - 1) {
-              list = null;
-              const div = document.createElement('div');
-              div.append(document.createElement('br'));
-              frag.append(div);
-            }
-          }
-        }
-        if (lastLi) {
-          const stoppedAtImg = absorbTrailingSiblings(lastLi, child.nextSibling);
-          if (stoppedAtImg && !lastLi.textContent.trim()) {
-            lastLi.remove();
-            if (list && !list.children.length) list.remove();
-            frag.append(lastOrig);
-            list = null;
-          }
-        } else if (tailDiv) {
-          collectTrailingInline(child.nextSibling, tailDiv);
-        } else if (lineItems.length > 1 && !lineItems.at(-1).nodes.length) {
-          const collected = document.createElement('div');
-          collectTrailingInline(child.nextSibling, collected);
-          if (collected.childNodes.length) {
-            frag.append(collected);
-            tailDiv = collected;
-          }
-        }
-        nextChild = tailDiv || child.nextSibling;
-        child.replaceWith(frag);
-        activeList = list;
-        child = nextChild;
-        continue;
-      }
-    }
-    if (child.nodeType === Node.ELEMENT_NODE && (child.tagName === 'DIV' || child.tagName === 'P')) {
-      if (child.querySelector('div,p')) {
-        activeList = null;
-        normalizeChecklistBlocks(child);
-        child = nextChild;
-        continue;
-      }
-      if (!child.querySelector('div,p,ul,ol,h3,blockquote,pre')) {
-        if (child.querySelector('br') || /[\r\n]/.test(child.textContent)) {
-          const tag = child.tagName.toLowerCase();
-          const segments = splitNodesAtBr(child.cloneNode(true)).map(nodes => {
-            const seg = document.createElement(tag);
-            seg.append(...nodes);
-            return seg;
-          });
-          while (segments.length > 1 && !segments.at(-1).textContent && !segments.at(-1).querySelector('*')) {
-            segments.pop();
-          }
-          const hasCheckSeg = segments.some(seg => (seg.querySelector('img')
-            ? !!splitChecklistAtImg(seg)
-            : checklistLineRe.test(seg.textContent.replace(/\r?\n+$/g, ''))));
-          if (hasCheckSeg) {
-            for (const seg of segments) {
-              const imgSplit = seg.querySelector('img') ? splitChecklistAtImg(seg) : null;
-              const m = !seg.querySelector('img') ? seg.textContent.replace(/\r?\n+$/g, '').match(checklistLineRe) : null;
-              if (m) {
-                if (!activeList) {
-                  activeList = document.createElement('ul');
-                  child.before(activeList);
-                }
-                appendChecklistLi(activeList, seg, m);
-              } else if (imgSplit) {
-                if (!activeList) {
-                  activeList = document.createElement('ul');
-                  child.before(activeList);
-                }
-                appendChecklistLi(activeList, imgSplit.holder, imgSplit.match);
-                activeList = null;
-                for (const node of imgSplit.tailNodes) child.before(node);
-              } else {
-                activeList = null;
-                if (!seg.textContent && !seg.querySelector('*')) seg.append(document.createElement('br'));
-                child.before(seg);
-              }
-            }
-            child.remove();
-            child = nextChild;
-            continue;
-          }
-        }
-        const imgSplit = child.querySelector('img') ? splitChecklistAtImg(child) : null;
-        if (imgSplit) {
-          if (!activeList) {
-            activeList = document.createElement('ul');
-            child.before(activeList);
-          }
-          appendChecklistLi(activeList, imgSplit.holder, imgSplit.match);
+    if (child.nodeType === Node.ELEMENT_NODE && blockTags.has(child.tagName)) {
+      const nextChild = child.nextSibling;
+      if (child.tagName === 'DIV' || child.tagName === 'P') {
+        if (child.querySelector('div,p')) {
           activeList = null;
-          for (const node of imgSplit.tailNodes) child.before(node);
-          child.remove();
-          child = nextChild;
-          continue;
+          normalizeChecklistBlocks(child);
+        } else if (!child.querySelector('div,p,ul,ol,h3,blockquote,pre')) {
+          normalizeRun([child], [...child.childNodes], child.tagName.toLowerCase(), false, false, true);
+        } else {
+          activeList = null;
         }
-        if (!child.querySelector('img')) {
-          const raw = child.textContent;
-          const m = raw.replace(/\r?\n+$/g, '').match(checklistLineRe);
-          if (m) {
-            if (!activeList) {
-              activeList = document.createElement('ul');
-              child.before(activeList);
-            }
-            appendChecklistLi(activeList, child, m);
-            child.remove();
-            child = nextChild;
-            continue;
-          }
-        }
+      } else {
+        activeList = null;
       }
+      child = nextChild;
+      continue;
     }
-    activeList = null;
-    child = nextChild;
+    const run = [];
+    const hasPrevBlock = Boolean(child.previousSibling);
+    while (child && !(child.nodeType === Node.ELEMENT_NODE && blockTags.has(child.tagName))) {
+      run.push(child);
+      child = child.nextSibling;
+    }
+    const hasNextBlock = Boolean(child);
+    normalizeRun(run, run, 'div', hasPrevBlock, hasNextBlock, false);
   }
 }
 
@@ -14222,29 +13995,62 @@ $('#note-form').addEventListener('submit', event => {
   event.preventDefault();
   finishNote();
 });
-function guardDialogImeCancel(dialog, extraGuard) {
+function guardDialogIme(dialog, extraGuard) {
   let composing = false;
   let imeEscape = false;
-  let imeTimer = 0;
+  let imeSubmit = false;
+  let clickedSubmit = false;
+  let escapeTimer = 0;
+  let submitTimer = 0;
+  let clickTimer = 0;
   const markImeEscape = () => {
     imeEscape = true;
-    clearTimeout(imeTimer);
-    imeTimer = setTimeout(() => { imeEscape = false; }, 0);
+    clearTimeout(escapeTimer);
+    escapeTimer = setTimeout(() => { imeEscape = false; }, 0);
   };
+  const markImeSubmit = () => {
+    imeSubmit = true;
+    clearTimeout(submitTimer);
+    submitTimer = setTimeout(() => { imeSubmit = false; }, 0);
+  };
+  dialog.addEventListener('pointerdown', event => {
+    if (event.target?.closest?.('button[type="submit"], input[type="submit"]')) {
+      clickedSubmit = true;
+      clearTimeout(clickTimer);
+      clickTimer = setTimeout(() => { clickedSubmit = false; }, 300);
+    }
+  }, true);
   dialog.addEventListener('compositionstart', () => {
     composing = true;
-    clearTimeout(imeTimer);
+    clearTimeout(escapeTimer);
+    clearTimeout(submitTimer);
     imeEscape = false;
-  });
+    imeSubmit = false;
+  }, true);
   dialog.addEventListener('compositionend', () => {
     composing = false;
     markImeEscape();
-  });
+    markImeSubmit();
+  }, true);
   dialog.addEventListener('keydown', event => {
-    if ((event.isComposing || event.keyCode === 229 || composing) &&
-        (event.key === 'Escape' || event.code === 'Escape' || event.keyCode === 27 || event.keyCode === 229)) {
-      markImeEscape();
+    const inIme = event.isComposing || event.keyCode === 229 || composing;
+    const isEscape = event.key === 'Escape' || event.code === 'Escape' || event.keyCode === 27;
+    const isEnter = event.key === 'Enter' || event.code === 'Enter' || event.keyCode === 13;
+    if (inIme && (isEscape || event.keyCode === 229)) markImeEscape();
+    if ((inIme || imeSubmit) && isEnter) {
+      markImeSubmit();
+      event.preventDefault();
+    } else if (inIme && event.keyCode === 229) {
+      markImeSubmit();
     }
+  }, true);
+  dialog.addEventListener('submit', event => {
+    if ((composing || imeSubmit) && !clickedSubmit) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+    clickedSubmit = false;
+    clearTimeout(clickTimer);
   }, true);
   dialog.addEventListener('cancel', event => {
     if ((extraGuard && extraGuard()) || composing || imeEscape) event.preventDefault();
@@ -14252,10 +14058,14 @@ function guardDialogImeCancel(dialog, extraGuard) {
   dialog.addEventListener('close', () => {
     composing = false;
     imeEscape = false;
-    clearTimeout(imeTimer);
+    imeSubmit = false;
+    clickedSubmit = false;
+    clearTimeout(escapeTimer);
+    clearTimeout(submitTimer);
+    clearTimeout(clickTimer);
   });
 }
-guardDialogImeCancel(noteDialog, () => Boolean(modalNote?.imageJob));
+guardDialogIme(noteDialog, () => Boolean(modalNote?.imageJob));
 noteDialog.addEventListener('close', () => {
   syncNote();
   modalNote = null;
@@ -14267,7 +14077,7 @@ $('#text-form').addEventListener('submit', event => {
   event.preventDefault();
   commitText();
 });
-guardDialogImeCancel(textDialog);
+guardDialogIme(textDialog);
 textDialog.addEventListener('close', () => {
   modalText = null;
   textField.setCustomValidity('');

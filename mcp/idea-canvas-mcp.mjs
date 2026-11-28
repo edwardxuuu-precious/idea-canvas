@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { domainToUnicode, fileURLToPath, pathToFileURL } from 'node:url';
 
 const SUPPORTED_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-11-05']);
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -70,6 +70,101 @@ function trimUnicode(value) {
   return String(value).replace(/^[\s\u0085\u200B\uFEFF]+|[\s\u0085\u200B\uFEFF]+$/g, '');
 }
 
+// Exact ICU Unicode Bidi_Class buckets for RFC 5893 §2 (1: R|AL, 2: AN, 3: EN, 4: ES|CS|ET|ON|BN, 5: NSM, 6: other; default 0: L).
+const BIDI_L = 0;
+const BIDI_R = 1;
+const BIDI_AN = 2;
+const BIDI_EN = 3;
+const BIDI_W = 4;
+const BIDI_NSM = 5;
+const BIDI_X = 6;
+const BIDI_PACKED_RANGES = [
+  [BIDI_R, '13k,19,1,2,2,1:1j,8,2,1,d:1b,y:2,1:2s,f:1,7:1,a:m,1:t,r:2i,b:1l,9:1,4:2,1:n,4,9,3,5:16,3:1f,2:4,9:15,4lh,16r6:1,m:4,hq,1:9,1:48,g:a2,i:1r,2:1h,14:c,37:3y,1s1:7y,1:68,3,2:4,4:13,3:3,1:4k,2:29,7:df,4:7,a:5,a:u,6:6o,v:17,2:y,9:w,6:1x,b:1c,4:3d,16o0:5r,7:30,7:144,2:7h'],
+  [BIDI_AN, '16o:5,2i:9,1:1,34,c2:1,28,1ff1:9,6:9,7q:u'],
+  [BIDI_EN, '1c:9,3c:1,5,186:9,512,3:5,6:9,se:j,15vp,19q:9,qv:q,13w4:9,250:1d,4xs:a,25h:9'],
+  [BIDI_W, '0:8,5:d,5:e,a:6,q:5,q:9,1:z,1:6,2,1:2,2:4,n,v,ch:1,7:d,2:d,5:8,1:g,38:1,8,5:1,1,32,b7,2:2,3a:1,1:1,1,1:1,2i,37,a,7g:3,e0:1,7,6t,75:7,3h:6,cg,6y:3,uq:9,2u,ii:1,8u,k:9,6:a,3,8h,3:1,48:x,14t,1:2,b:2,d:2,d:2,d:1,c:2,2:n,7:1b,1:5,4:5,a:4,b:4,h:1b,1c:1,1:3,1:1,a,1:2,5:5,1,1,1,4,b:1,4:4,5:3,2:f,15:2,4:bp,1x:p,1:43,m:a,l:13,2q:ch,1:9e,74:hf,2:3t,6d:5,e:6,74:2l,y:p,1:2g,c:5x,q:f,1:3,3:o,f,5:1,5:2,2j:1,3,2i,5g:11,9,19:1,1d:f,s:2,1e:e,c:3,4n:3,2r:1,v,534:1r,h3k:1i,92:2,2r,a:1,3k:x,2u,4f:3,c:1,1m:3,ky:1,f44:3j,1c,c:4,2:3,1:7,m:14,fd,49:f,a3:h,1s:1,1i:13,d:2,g:9,m:y,1:i,1:3,43,1:e,a:6,q:5,q:a,3e:6,1:6,1:f,75,1q:24,3:c,3,1ha,ex:6,fi,9t:8,ah:j,16i:c,1uw:s,fsg,f5p:3,318:5x,10:2,3:c3,6:m,f:g,hu:7,32:1,l:1t,3,56:2e,oa,p,v,p,v,p,v,p,v,p,27v,2cw:1,7i:17,4:2r,c:e,2:e,1:e,1:10,l:4,v,1m:5,1p,4y:5,4a:rc,3:g,3:c,3:61,6:b,4,f:b,4:1j,8:9,6:13,8:t,2:b,4:1,e:8,13:9j,8:d,2:c,3:a,3:1k,1,4:f,2:b,4:9,7:42,1:2j,a,sj:1,1eke:1,1eke:1,1eke:1,1eke:1,1eke:1,1eke:1,1eke:1,1eke:1,1eke:1,1eke:1,1eke:1,1eke:75,6o:2rz,1bem:1,1eke:1,1eke:1'],
+  [BIDI_NSM, 'lc:33,7n:6,7b:18,1,1:1,1:1,1,20:a,1c:k,g,2t:6,2:5,2:1,1:3,z,u:q,2j:a,1m:8,9,o:3,1:8,1:2,1:4,17:2,1n:8,16:n,1:v,1j,1,4:7,4,3:6,a:1,t,1m,4:3,8,k:1,q,2:1,1l,4:1,4:1,2:2,3,u:1,3,b:1,1l,4:4,1:1,4,k:1,m:5,1,1m,2,1:3,8,7:1,b:1,u,1p,c,1e,3,1j,1:2,5:2,1:3,7:1,b:1,t,1m,f:1,k:1,s:1,1l:1,4:3,8,k:1,t,20,7:2,1,2i,2:6,c:7,2q,2:8,b:6,21:1,r,1,1,1j:d,1:4,1:1,5:a,1:z,9,2u:3,1:5,1:1,2:1,p:1,4:2,g:3,d,2:1,6,f,jj:2,qa:2,t:1,u:1,u:1,1s:1,1:6,8,2:a,9,19:2,1,39:1,y,3a:2,4:1,9,6:2,63:1,2,1m,1:6,1,1,2:7,6:9,2,1c:19,2:b,k:3,1c,1:4,1,5,14:8,c:1,w:3,2:1,1:2,1k,1:1,3,1:2,1m:7,2:1,48:2,1:c,1:6,4,6,3:1,5i:1r,k0:w,2da:2,3x,2o:v,fe:3,2z:1,n9w:3,1:9,w:1,28:1,7k,3,4,p:1,5,47:1,q:h,d,12:7,p:a,1a:2,1c,2:3,2:1,13,1v:5,2:1,2:1,c,8,1b,1f,1:2,2:1,5:1,1,16:1,8,6m,2,4,f42:f,4:l,5,hq,kh:f,g:f,r1,6a,45:4,1ae:2,1:1,5:3,14:2,4,4l:1,fx:3,1t:4,8t:1,25:5,1y:a,1d:3,3f,1i:e,15,2:1,a:2,1d:3,2:1,7,1p:2,10:4,1:7,1q,c:1,1g:8,a:3,2,2n:2,2,1:1,6,2,4d,3:7,l:1,1l:1,3,11:6,3:4,1y:5,d,1,1,e:1,2d:7,2:2,1,n,2c:5,1,4:1,1:1,6m:3,6:1,1:1,r:1,2d:7,2,1:1,2y,1,2:5,1,2t,1,2:3,1:4,77:8,1:1,74:1,1,4,40:3,2:1,4,w:5,2:1,14:5,2:3,8,9:5,2:2,1a:c,1:1,5i,1:2,1,5l:6,1:5,2c:l,2:6,1:1,1:1,3e:5,3,1:1,1:6,1,20:1,3,1,9n:1,b:1,1g:4,5,1,n,44l,6:e,8ug:b,3:2,1xc:4,1n:6,t4,1r:3,29,f5k:1,3mp:19,2:m,f4:2,h:7,2:6,u:3,44:2,1iz:1i,4:1d,8,e,m:4,1:e,11s:6,1:g,2:6,1:1,1:4,2s,4g:6,af,1p:3,e4:3,72:1,6r,2,7:1,5,d6:6,31:6,gzhx:6n'],
+  [BIDI_X, '9:4,e:4,2s,4ca,1vj:a,t:6,1c,6:3,32u'],
+];
+let bidiRangeIndex = null;
+
+function getBidiRangeIndex() {
+  if (bidiRangeIndex) return bidiRangeIndex;
+  const ranges = [];
+  for (const [cls, packed] of BIDI_PACKED_RANGES) {
+    let prev = 0;
+    for (const tok of packed.split(',')) {
+      const colon = tok.indexOf(':');
+      const gap = parseInt(colon < 0 ? tok : tok.slice(0, colon), 36);
+      const span = colon < 0 ? 0 : parseInt(tok.slice(colon + 1), 36);
+      const start = prev + gap;
+      const end = start + span;
+      ranges.push([start, end, cls]);
+      prev = end + 1;
+    }
+  }
+  ranges.sort((a, b) => a[0] - b[0]);
+  bidiRangeIndex = ranges;
+  return ranges;
+}
+
+function rfc5893BidiClass(cp) {
+  const ranges = getBidiRangeIndex();
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const range = ranges[mid];
+    if (cp < range[0]) hi = mid - 1;
+    else if (cp > range[1]) lo = mid + 1;
+    else return range[2];
+  }
+  return BIDI_L;
+}
+
+function hasValidRfc5893BidiHost(asciiHost) {
+  if (!/xn--/i.test(asciiHost)) return true;
+  const unicode = domainToUnicode(asciiHost);
+  if (!unicode) return false;
+  const classified = [];
+  let isBidi = false;
+  for (const label of unicode.split('.')) {
+    if (!label) continue;
+    const classes = [];
+    for (const ch of label) {
+      const cls = rfc5893BidiClass(ch.codePointAt(0));
+      if (cls === BIDI_R || cls === BIDI_AN) isBidi = true;
+      classes.push(cls);
+    }
+    classified.push(classes);
+  }
+  if (!isBidi) return true;
+  for (const classes of classified) {
+    const first = classes[0];
+    if (first !== BIDI_L && first !== BIDI_R) return false;
+    let lastIdx = classes.length - 1;
+    while (lastIdx >= 0 && classes[lastIdx] === BIDI_NSM) lastIdx--;
+    const last = classes[lastIdx];
+    if (first === BIDI_R) {
+      let hasEN = false;
+      let hasAN = false;
+      for (const cls of classes) {
+        if (cls === BIDI_L || cls === BIDI_X) return false;
+        if (cls === BIDI_EN) hasEN = true;
+        else if (cls === BIDI_AN) hasAN = true;
+      }
+      if (hasEN && hasAN) return false;
+      if (last !== BIDI_R && last !== BIDI_EN && last !== BIDI_AN) return false;
+    } else {
+      for (const cls of classes) {
+        if (cls === BIDI_R || cls === BIDI_AN || cls === BIDI_X) return false;
+      }
+      if (last !== BIDI_L && last !== BIDI_EN) return false;
+    }
+  }
+  return true;
+}
+
 function safeLinkHref(url) {
   if (typeof url !== 'string') return null;
   const trimmed = trimUnicode(url);
@@ -77,6 +172,7 @@ function safeLinkHref(url) {
   try {
     const parsed = new URL(trimmed);
     if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return null;
+    if (!hasValidRfc5893BidiHost(parsed.hostname)) return null;
     return parsed.toString();
   } catch {
     return null;

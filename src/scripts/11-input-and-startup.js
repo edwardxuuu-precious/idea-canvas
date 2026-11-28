@@ -1516,29 +1516,62 @@ $('#note-form').addEventListener('submit', event => {
   event.preventDefault();
   finishNote();
 });
-function guardDialogImeCancel(dialog, extraGuard) {
+function guardDialogIme(dialog, extraGuard) {
   let composing = false;
   let imeEscape = false;
-  let imeTimer = 0;
+  let imeSubmit = false;
+  let clickedSubmit = false;
+  let escapeTimer = 0;
+  let submitTimer = 0;
+  let clickTimer = 0;
   const markImeEscape = () => {
     imeEscape = true;
-    clearTimeout(imeTimer);
-    imeTimer = setTimeout(() => { imeEscape = false; }, 0);
+    clearTimeout(escapeTimer);
+    escapeTimer = setTimeout(() => { imeEscape = false; }, 0);
   };
+  const markImeSubmit = () => {
+    imeSubmit = true;
+    clearTimeout(submitTimer);
+    submitTimer = setTimeout(() => { imeSubmit = false; }, 0);
+  };
+  dialog.addEventListener('pointerdown', event => {
+    if (event.target?.closest?.('button[type="submit"], input[type="submit"]')) {
+      clickedSubmit = true;
+      clearTimeout(clickTimer);
+      clickTimer = setTimeout(() => { clickedSubmit = false; }, 300);
+    }
+  }, true);
   dialog.addEventListener('compositionstart', () => {
     composing = true;
-    clearTimeout(imeTimer);
+    clearTimeout(escapeTimer);
+    clearTimeout(submitTimer);
     imeEscape = false;
-  });
+    imeSubmit = false;
+  }, true);
   dialog.addEventListener('compositionend', () => {
     composing = false;
     markImeEscape();
-  });
+    markImeSubmit();
+  }, true);
   dialog.addEventListener('keydown', event => {
-    if ((event.isComposing || event.keyCode === 229 || composing) &&
-        (event.key === 'Escape' || event.code === 'Escape' || event.keyCode === 27 || event.keyCode === 229)) {
-      markImeEscape();
+    const inIme = event.isComposing || event.keyCode === 229 || composing;
+    const isEscape = event.key === 'Escape' || event.code === 'Escape' || event.keyCode === 27;
+    const isEnter = event.key === 'Enter' || event.code === 'Enter' || event.keyCode === 13;
+    if (inIme && (isEscape || event.keyCode === 229)) markImeEscape();
+    if ((inIme || imeSubmit) && isEnter) {
+      markImeSubmit();
+      event.preventDefault();
+    } else if (inIme && event.keyCode === 229) {
+      markImeSubmit();
     }
+  }, true);
+  dialog.addEventListener('submit', event => {
+    if ((composing || imeSubmit) && !clickedSubmit) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+    clickedSubmit = false;
+    clearTimeout(clickTimer);
   }, true);
   dialog.addEventListener('cancel', event => {
     if ((extraGuard && extraGuard()) || composing || imeEscape) event.preventDefault();
@@ -1546,10 +1579,14 @@ function guardDialogImeCancel(dialog, extraGuard) {
   dialog.addEventListener('close', () => {
     composing = false;
     imeEscape = false;
-    clearTimeout(imeTimer);
+    imeSubmit = false;
+    clickedSubmit = false;
+    clearTimeout(escapeTimer);
+    clearTimeout(submitTimer);
+    clearTimeout(clickTimer);
   });
 }
-guardDialogImeCancel(noteDialog, () => Boolean(modalNote?.imageJob));
+guardDialogIme(noteDialog, () => Boolean(modalNote?.imageJob));
 noteDialog.addEventListener('close', () => {
   syncNote();
   modalNote = null;
@@ -1561,7 +1598,7 @@ $('#text-form').addEventListener('submit', event => {
   event.preventDefault();
   commitText();
 });
-guardDialogImeCancel(textDialog);
+guardDialogIme(textDialog);
 textDialog.addEventListener('close', () => {
   modalText = null;
   textField.setCustomValidity('');

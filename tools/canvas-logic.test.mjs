@@ -2834,8 +2834,8 @@ test('Round-4 (R4-F4, R4-F5, R4-F6, R4-F7, R4-F8): verbatim source URLs, folded 
   const inputSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/11-input-and-startup.js', import.meta.url)), 'utf8');
   expect(inputSrc).toContain("if (!contextMenu.hidden) return;\n  const id = event.target.dataset.card;");
   expect(inputSrc).toContain("if (key === 'tab') {\n      event.preventDefault();\n      return;\n    }");
-  expect(inputSrc).toContain('guardDialogImeCancel(noteDialog, () => Boolean(modalNote?.imageJob));');
-  expect(inputSrc).toContain('guardDialogImeCancel(textDialog);');
+  expect(inputSrc).toContain('guardDialogIme(noteDialog, () => Boolean(modalNote?.imageJob));');
+  expect(inputSrc).toContain('guardDialogIme(textDialog);');
 });
 
 test('Round-5 (R5-F1..F4): Inspector unique focusKeys, button Tab focus restore, popup/color live preservation, and dark-mode line defaults', async () => {
@@ -3850,8 +3850,264 @@ test('Round-7 (R7-F1, R7-F2): top-level text checklist preserves blank lines and
   expect(t4.querySelectorAll('ul').length).toBe(1);
   expect(t4.querySelectorAll('br').length).toBe(0);
 
-  // R7-F2: guardDialogImeCancel wires both noteDialog and textDialog
+  // R7-F2: guardDialogIme wires both noteDialog and textDialog
   const inputSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/11-input-and-startup.js', import.meta.url)), 'utf8');
-  expect(inputSrc).toContain('guardDialogImeCancel(noteDialog');
-  expect(inputSrc).toContain('guardDialogImeCancel(textDialog)');
+  expect(inputSrc).toContain('guardDialogIme(noteDialog');
+  expect(inputSrc).toContain('guardDialogIme(textDialog)');
+});
+
+test('Round-8 (R8-F1, R8-F2): unified checklist normalization handles cross-node breaks, inline continuations, and whitespace blanks; guardDialogIme blocks active-IME Enter submission', async () => {
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const NodeConsts = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+  const makeEl = (doc) => function create(nodeType, tagName = '') {
+    const n = {
+      nodeType,
+      tagName: tagName.toUpperCase(),
+      namespaceURI: 'http://www.w3.org/1999/xhtml',
+      childNodes: [],
+      attrs: {},
+      style: {},
+      parentNode: null,
+      get firstChild() { return n.childNodes[0] || null; },
+      get previousSibling() {
+        if (!n.parentNode) return null;
+        const idx = n.parentNode.childNodes.indexOf(n);
+        return idx > 0 ? n.parentNode.childNodes[idx - 1] : null;
+      },
+      get nextSibling() {
+        if (!n.parentNode) return null;
+        const idx = n.parentNode.childNodes.indexOf(n);
+        return idx >= 0 && idx < n.parentNode.childNodes.length - 1 ? n.parentNode.childNodes[idx + 1] : null;
+      },
+      get textContent() { return n.nodeType === 3 ? n._text : n.childNodes.map((c) => c.textContent).join(''); },
+      set textContent(v) {
+        if (n.nodeType === 3) { n._text = String(v); return; }
+        n.childNodes = [];
+        if (v !== '') n.append(String(v));
+      },
+      get innerHTML() { return n.childNodes.map((c) => c.nodeType === 3 ? c._text : c.outerHTML).join(''); },
+      get outerHTML() {
+        const tag = n.tagName.toLowerCase();
+        const attrs = Object.entries(n.attrs).map(([k, v]) => ` ${k}="${v}"`).join('');
+        if (tag === 'br' || tag === 'img') return `<${tag}${attrs}>`;
+        return `<${tag}${attrs}>${n.innerHTML}</${tag}>`;
+      },
+      setAttribute(k, v) { n.attrs[k] = String(v); },
+      getAttribute(k) { return n.attrs[k] ?? null; },
+      hasAttribute(k) { return k in n.attrs; },
+      normalize() {
+        const out = [];
+        for (const ch of n.childNodes) {
+          if (ch.nodeType === 3 && out.length && out.at(-1).nodeType === 3) out.at(-1)._text += ch._text;
+          else { out.push(ch); if (ch.nodeType === 1) ch.normalize(); }
+        }
+        n.childNodes = out;
+      },
+      cloneNode(deep = false) {
+        const copy = create(n.nodeType, n.tagName);
+        if (n.nodeType === 3) { copy._text = n._text; return copy; }
+        copy.attrs = { ...n.attrs };
+        if (deep) copy.append(...n.childNodes.map((c) => c.cloneNode(true)));
+        return copy;
+      },
+      append(...items) {
+        for (const item of items) {
+          const node = typeof item === 'string' ? doc.createTextNode(item) : item;
+          if (node.nodeType === 11) { n.append(...[...node.childNodes]); continue; }
+          node.remove();
+          node.parentNode = n;
+          n.childNodes.push(node);
+        }
+      },
+      before(...items) {
+        if (!n.parentNode) return;
+        const parent = n.parentNode;
+        const expanded = items.flatMap((it) => {
+          const node = typeof it === 'string' ? doc.createTextNode(it) : it;
+          return node.nodeType === 11 ? [...node.childNodes] : [node];
+        });
+        for (const node of expanded) { node.remove(); node.parentNode = parent; }
+        parent.childNodes.splice(parent.childNodes.indexOf(n), 0, ...expanded);
+      },
+      replaceWith(...items) { n.before(...items); n.remove(); },
+      remove() {
+        if (!n.parentNode) return;
+        const idx = n.parentNode.childNodes.indexOf(n);
+        if (idx >= 0) n.parentNode.childNodes.splice(idx, 1);
+        n.parentNode = null;
+      },
+      querySelectorAll(sel) {
+        const sels = sel.split(',').map((s) => s.trim());
+        const out = [];
+        const walk = (cur) => {
+          for (const ch of cur.childNodes) {
+            if (ch.nodeType !== 1) continue;
+            if (sels.some((s) => s === '*' ? true : s === 'li[data-done]' ? (ch.tagName === 'LI' && ch.hasAttribute('data-done')) : ch.tagName === s.toUpperCase())) {
+              out.push(ch);
+            }
+            walk(ch);
+          }
+        };
+        walk(n);
+        return out;
+      },
+      querySelector(sel) { return n.querySelectorAll(sel)[0] || null; },
+    };
+    if (nodeType === 3) n._text = '';
+    return n;
+  };
+  const doc = {};
+  const mk = makeEl(doc);
+  doc.createElement = (tag) => mk(1, tag);
+  doc.createTextNode = (t) => Object.assign(mk(3), { _text: String(t) });
+  doc.createDocumentFragment = () => mk(11, '#fragment');
+  const { normalizeChecklistBlocks } = new Function('document', 'Node', `${richSrc}\nreturn { normalizeChecklistBlocks };`)(doc, NodeConsts);
+  const el = (tag, ...kids) => { const n = doc.createElement(tag); n.append(...kids); return n; };
+  const br = () => el('br');
+  const aEl = (href, label) => { const a = el('a', label); a.setAttribute('href', href); return a; };
+
+  const collectText = (root) => {
+    const block = new Set(['DIV', 'P', 'H3', 'LI', 'UL', 'OL', 'BLOCKQUOTE', 'PRE']);
+    const parts = [];
+    const sep = () => { if (parts.length && !parts.at(-1).endsWith('\n')) parts.push('\n'); };
+    const walk = (cur) => {
+      for (const ch of cur.childNodes) {
+        if (ch.nodeType === 3) parts.push(ch.textContent);
+        else if (ch.tagName === 'BR') parts.push('\n');
+        else {
+          if (block.has(ch.tagName)) sep();
+          if (ch.tagName === 'LI' && ch.hasAttribute('data-done')) parts.push(ch.getAttribute('data-done') === 'true' ? '- [x] ' : '- [ ] ');
+          walk(ch);
+          if (block.has(ch.tagName)) sep();
+        }
+      }
+    };
+    walk(root);
+    return parts.join('').trim();
+  };
+
+  // R8-F1 #1: <b>- [ ] a</b>\n\n- [x] b, tail\n\n, and \n\n\n preserve blank lines & split <ul>
+  const f1a = el('div', el('strong', '- [ ] a'), '\n\n- [x] b');
+  normalizeChecklistBlocks(f1a);
+  expect(f1a.querySelectorAll('ul').length).toBe(2);
+  expect(collectText(f1a)).toBe('- [ ] a\n\n- [x] b');
+
+  const f1b = el('div', el('strong', '- [ ] a'), ' tail\n\n- [x] b');
+  normalizeChecklistBlocks(f1b);
+  expect(f1b.querySelectorAll('ul').length).toBe(2);
+  expect(collectText(f1b)).toBe('- [ ] a tail\n\n- [x] b');
+
+  const f1c = el('div', el('strong', '- [ ] a'), '\n\n\n- [x] b');
+  normalizeChecklistBlocks(f1c);
+  expect(f1c.querySelectorAll('ul').length).toBe(2);
+  expect(f1c.querySelectorAll('br').length).toBe(2);
+  expect(collectText(f1c)).toBe('- [ ] a\n\n\n- [x] b');
+
+  // R8-F1 #2: trailing \n in preceding text node still starts checklist on new visual line
+  const f2a = el('div', el('strong', '- [ ] a'), '\n\n', el('strong', '- [x] b'));
+  normalizeChecklistBlocks(f2a);
+  expect(f2a.querySelectorAll('ul').length).toBe(2);
+  expect(f2a.querySelectorAll('li[data-done]').length).toBe(2);
+  expect(collectText(f2a)).toBe('- [ ] a\n\n- [x] b');
+
+  const f2b = el('div', 'plain\n', el('strong', '- [ ] a'));
+  normalizeChecklistBlocks(f2b);
+  expect(f2b.querySelectorAll('li[data-done]').length).toBe(1);
+  expect(collectText(f2b)).toBe('plain\n- [ ] a');
+
+  const f2c = el('div', 'plain\n\n', el('strong', '- [ ] a'));
+  normalizeChecklistBlocks(f2c);
+  expect(f2c.querySelectorAll('li[data-done]').length).toBe(1);
+  expect(f2c.querySelectorAll('br').length).toBe(1);
+  expect(collectText(f2c)).toBe('plain\n\n- [ ] a');
+
+  // R8-F1 #3: plain continuation lines keep inline siblings together and consume <br>
+  const f3a = el('div', '- [ ] a\nplain', el('strong', 'bold'));
+  normalizeChecklistBlocks(f3a);
+  expect(f3a.innerHTML).toBe('<ul><li data-done="false">a</li></ul><div>plain<strong>bold</strong></div>');
+
+  const f3b = el('div', '- [ ] a\nSee ', aEl('https://example.com', 'docs'));
+  normalizeChecklistBlocks(f3b);
+  expect(f3b.innerHTML).toBe('<ul><li data-done="false">a</li></ul><div>See <a href="https://example.com">docs</a></div>');
+
+  const f3c = el('div', '- [ ] a\nplain', br(), 'next');
+  normalizeChecklistBlocks(f3c);
+  expect(f3c.querySelectorAll('br').length).toBe(0);
+  expect(collectText(f3c)).toBe('- [ ] a\nplain\nnext');
+
+  const f3d = el('div', '- [ ] a\nplain', br(), '- [x] b');
+  normalizeChecklistBlocks(f3d);
+  expect(f3d.querySelectorAll('ul').length).toBe(2);
+  expect(f3d.querySelectorAll('br').length).toBe(0);
+  expect(collectText(f3d)).toBe('- [ ] a\nplain\n- [x] b');
+
+  // R8-F1 #4: whitespace-only blank lines inside <div> and inline wrappers emit <div><br></div>
+  const f4a = el('div', el('div', '- [ ] a\n \t \n- [x] b'));
+  normalizeChecklistBlocks(f4a);
+  expect(f4a.innerHTML).toBe('<ul><li data-done="false">a</li></ul><div><br></div><ul><li data-done="true">b</li></ul>');
+
+  const f4b = el('div', el('strong', '- [ ] a\n \t \n- [x] b'));
+  normalizeChecklistBlocks(f4b);
+  expect(f4b.innerHTML).toBe('<ul><li data-done="false"><strong>a</strong></li></ul><div><br></div><ul><li data-done="true"><strong>b</strong></li></ul>');
+
+  // Idempotency: re-running normalizeChecklistBlocks leaves output identical
+  for (const tree of [f1a, f1b, f1c, f2a, f2b, f2c, f3a, f3b, f3c, f3d, f4a, f4b]) {
+    const before = tree.innerHTML;
+    normalizeChecklistBlocks(tree);
+    expect(tree.innerHTML).toBe(before);
+  }
+
+  // R8-F2: guardDialogIme blocks active-IME Enter & submit, allows normal Enter and explicit submit click
+  const inputSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/11-input-and-startup.js', import.meta.url)), 'utf8');
+  const fnStart = inputSrc.indexOf('function guardDialogIme(');
+  const fnEnd = inputSrc.indexOf('\nguardDialogIme(noteDialog', fnStart);
+  const { guardDialogIme } = new Function(`${inputSrc.slice(fnStart, fnEnd)}\nreturn { guardDialogIme };`)();
+
+  const listeners = new Map();
+  const fakeDialog = {
+    addEventListener(type, fn) { (listeners.get(type) || listeners.set(type, []).get(type)).push(fn); },
+  };
+  const emit = (type, extra = {}) => {
+    const ev = {
+      defaultPrevented: false,
+      stopped: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopImmediatePropagation() { this.stopped = true; },
+      ...extra,
+    };
+    for (const fn of listeners.get(type) || []) fn(ev);
+    return ev;
+  };
+  guardDialogIme(fakeDialog);
+
+  // Active IME composition + Enter (keyCode 13 & 229) prevents default and blocks submit
+  emit('compositionstart');
+  const kd13 = emit('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: true });
+  expect(kd13.defaultPrevented).toBe(true);
+  const sub1 = emit('submit');
+  expect(sub1.defaultPrevented).toBe(true);
+  expect(sub1.stopped).toBe(true);
+
+  const kd229 = emit('keydown', { key: 'Process', code: 'Enter', keyCode: 229, isComposing: true });
+  expect(kd229.defaultPrevented).toBe(true);
+  const sub2 = emit('submit');
+  expect(sub2.defaultPrevented).toBe(true);
+
+  // Post-compositionend same-tick Enter (macOS WebKit order) is also blocked
+  emit('compositionend');
+  const kdSameTick = emit('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: false });
+  expect(kdSameTick.defaultPrevented).toBe(true);
+  expect(emit('submit').defaultPrevented).toBe(true);
+
+  // After macrotask tick clears imeSubmit, normal Enter and submit work cleanly
+  await new Promise((r) => setTimeout(r, 15));
+  const kdNormal = emit('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: false });
+  expect(kdNormal.defaultPrevented).toBe(false);
+  expect(emit('submit').defaultPrevented).toBe(false);
+
+  // Explicit click on submit button right after compositionend is allowed
+  emit('compositionstart');
+  emit('pointerdown', { target: { closest: (sel) => sel.includes('submit') ? {} : null } });
+  emit('compositionend');
+  expect(emit('submit').defaultPrevented).toBe(false);
 });

@@ -2502,3 +2502,72 @@ test('R7-M1: decoy empty .git/ directory cannot bypass ancestor .git symlink or 
     fs.rmSync(root, { recursive: true, force: true });
   }
 }, 20000);
+
+test('R8-M1: MCP enforces RFC 5893 Bidi rules under real Node.js runtime (matching Swift ICU/WebKit/Chrome)', () => {
+  const script = `
+    import fs from 'node:fs';
+    import os from 'node:os';
+    import path from 'node:path';
+    import { runTool, validateWorkspace } from ${JSON.stringify(mcpEntry)};
+
+    const invalidUrls = [
+      'https://a\\u0627.com/',
+      'https://a\\u05d0.com/',
+      'https://a1\\u0627.com/',
+      'https://1\\u0627.com/',
+      'https://\\u0661\\u0627.com/',
+      'https://xn--a-zmc.com/',
+      'https://123.\\u0627.com/',
+      'https://1a.\\u0627.com/',
+      'https://a-.\\u0627.com/',
+      'https://\\u0661.com/',
+    ];
+    const validUrls = [
+      'https://\\u0645\\u062b\\u0627\\u0644.example/',
+      'https://\\u05d9\\u05e9\\u05e8\\u05d0\\u05dc.com/',
+      'https://xn--mgbh0fb.example/',
+      'https://abc.\\u0627.com/',
+      'https://\\u06271.com/',
+      'https://\\u0627\\u0661.com/',
+      'https://123.example.com/',
+      'https://example.com/path?q=1',
+    ];
+
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-r8-m1-node-'));
+    try {
+      const cfg = { dataDir, port: 1 };
+      await runTool('canvas_create_board', { name: 'R8-Bidi', boardId: 'r8-bidi', rootTitle: '根' }, cfg);
+      const failures = [];
+      for (const url of invalidUrls) {
+        let rejected = false;
+        try {
+          await runTool('canvas_upsert_cards', {
+            boardId: 'r8-bidi',
+            cards: [{ id: 'home', sources: [{ label: 'bad', url }] }],
+          }, cfg);
+        } catch {
+          rejected = true;
+        }
+        if (!rejected) failures.push({ kind: 'upsert-accepted-invalid', url });
+
+        const ws = JSON.parse(fs.readFileSync(path.join(dataDir, '画布数据.json'), 'utf8'));
+        ws.boards[0].nodes[0].sources = [{ label: 'bad', url }];
+        let valRejected = false;
+        try { validateWorkspace(ws); } catch { valRejected = true; }
+        if (!valRejected) failures.push({ kind: 'validate-accepted-invalid', url });
+      }
+      for (const url of validUrls) {
+        await runTool('canvas_upsert_cards', {
+          boardId: 'r8-bidi',
+          cards: [{ id: 'home', sources: [{ label: 'ok', url }] }],
+        }, cfg);
+      }
+      console.log(JSON.stringify({ ok: failures.length === 0, failures }));
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  `;
+  const out = execFileSync('node', ['--input-type=module', '-e', script], { encoding: 'utf8' });
+  const parsed = JSON.parse(out.trim());
+  expect(parsed).toEqual({ ok: true, failures: [] });
+}, 15000);

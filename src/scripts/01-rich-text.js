@@ -38,13 +38,22 @@ function utf8Slice(value, maxBytes) {
   return out;
 }
 
+const unicodeTrimRe = /^[\s\u0085\u200B\uFEFF]+|[\s\u0085\u200B\uFEFF]+$/g;
+const asciiControlRe = /[\u0000-\u001f\u007f]/;
+const unsafeExternalUrlCharRe = /[\s\u0000-\u001f\u007f\u0085\u200B\uFEFF\\]/;
+const asciiSchemeRe = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
+function trimUnicode(value) {
+  return typeof value === 'string' ? value.replace(unicodeTrimRe, '') : '';
+}
+
 function safeExternalUrl(value) {
   if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!/^https?:\/\//i.test(trimmed) || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  const trimmed = trimUnicode(value);
+  if (!/^https?:\/\/(?![/?#])/i.test(trimmed) || unsafeExternalUrlCharRe.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname ? parsed.href : null;
   } catch {
     return null;
   }
@@ -52,14 +61,15 @@ function safeExternalUrl(value) {
 
 function cleanSourceUrl(rawUrl) {
   if (typeof rawUrl !== 'string') return '';
-  const trimmed = sanitizeUnicode(rawUrl).trim();
-  if (!trimmed || utf8Encoder.encode(trimmed).length > 4096) return '';
-  const ext = safeExternalUrl(trimmed);
-  if (ext) return utf8Encoder.encode(ext).length <= 4096 ? ext : '';
-  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/[\u0000-\u001f\u007f]/.test(trimmed)) {
-    return trimmed;
+  const sanitized = sanitizeUnicode(rawUrl);
+  if (utf8Encoder.encode(sanitized).length > 4096 || asciiControlRe.test(sanitized)) return '';
+  const trimmed = trimUnicode(sanitized);
+  if (!trimmed) return '';
+  if (asciiSchemeRe.test(trimmed)) {
+    const safe = safeExternalUrl(trimmed);
+    return safe && utf8Encoder.encode(safe).length <= 4096 ? safe : '';
   }
-  return '';
+  return trimmed;
 }
 
 function richFragment(html) {
@@ -120,6 +130,7 @@ function richFragment(html) {
     }
   }
   copy(source.content, result, 0);
+  result.normalize?.();
   return result;
 }
 
@@ -181,30 +192,63 @@ function appendChecklistLi(list, sourceEl, match) {
 }
 
 function normalizeChecklistBlocks(root) {
+  root.normalize?.();
   let activeList = null;
   for (const child of [...root.childNodes]) {
+    if (child.parentNode !== root) continue;
     if (child.nodeType === Node.TEXT_NODE) {
+      const prev = child.previousSibling;
+      const startsLine = !prev || (prev.nodeType === Node.ELEMENT_NODE && (prev.tagName === 'BR' || blockTags.has(prev.tagName)));
       const lines = child.textContent.split(/\r?\n/);
-      if (lines.some(line => checklistLineRe.test(line))) {
+      if (lines.some((line, idx) => (idx > 0 || startsLine) && checklistLineRe.test(line))) {
         const frag = document.createDocumentFragment();
-        let list = null;
-        for (const line of lines) {
-          const m = line.match(checklistLineRe);
+        let list = activeList;
+        let lastLi = null;
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+          const m = (i > 0 || startsLine) ? line.match(checklistLineRe) : null;
           if (m) {
             if (!list) { list = document.createElement('ul'); frag.append(list); }
             const li = document.createElement('li');
             li.setAttribute('data-done', m[2] === ' ' ? 'false' : 'true');
-            li.textContent = line.replace(/^\s*[-*]\s*\[[ xX✓]\]\s+/, '');
+            const text = line.replace(/^\s*[-*]\s*\[[ xX✓]\]\s+/, '');
+            if (text) li.append(text);
             list.append(li);
-          } else if (line.trim()) {
-            list = null;
-            const div = document.createElement('div');
-            div.textContent = line;
-            frag.append(div);
+            lastLi = li;
+          } else {
+            lastLi = null;
+            if (line.trim()) {
+              list = null;
+              const div = document.createElement('div');
+              div.textContent = line;
+              frag.append(div);
+            }
+          }
+        }
+        if (lastLi) {
+          let next = child.nextSibling;
+          while (next) {
+            const after = next.nextSibling;
+            if (next.nodeType === Node.ELEMENT_NODE && next.tagName === 'BR') {
+              if (after) next.remove();
+              break;
+            }
+            if (next.nodeType === Node.ELEMENT_NODE && blockTags.has(next.tagName)) break;
+            if (next.nodeType === Node.TEXT_NODE && /[\r\n]/.test(next.textContent)) {
+              const nlIdx = next.textContent.search(/\r?\n/);
+              const head = next.textContent.slice(0, nlIdx);
+              const tail = next.textContent.slice(nlIdx).replace(/^\r?\n/, '');
+              if (head) lastLi.append(head);
+              if (tail) next.textContent = tail;
+              else next.remove();
+              break;
+            }
+            lastLi.append(next);
+            next = after;
           }
         }
         child.replaceWith(frag);
-        activeList = null;
+        activeList = list;
         continue;
       }
     }

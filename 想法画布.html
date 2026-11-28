@@ -1338,6 +1338,7 @@ button.card-chip:hover, .card-chip.is-sources[aria-expanded="true"], .card-fold:
 }
 .selection-subpopover {
   position: fixed; z-index: 28; width: 224px; padding: 6px;
+  overflow-y: auto; overscroll-behavior: contain;
 }
 .selection-subpopover .menu-item { min-height: 32px; padding: 5px 9px; font-size: 12.5px; }
 .tone-popover { width: 244px; }
@@ -1983,13 +1984,22 @@ function utf8Slice(value, maxBytes) {
   return out;
 }
 
+const unicodeTrimRe = /^[\s\u0085\u200B\uFEFF]+|[\s\u0085\u200B\uFEFF]+$/g;
+const asciiControlRe = /[\u0000-\u001f\u007f]/;
+const unsafeExternalUrlCharRe = /[\s\u0000-\u001f\u007f\u0085\u200B\uFEFF\\]/;
+const asciiSchemeRe = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
+function trimUnicode(value) {
+  return typeof value === 'string' ? value.replace(unicodeTrimRe, '') : '';
+}
+
 function safeExternalUrl(value) {
   if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!/^https?:\/\//i.test(trimmed) || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  const trimmed = trimUnicode(value);
+  if (!/^https?:\/\/(?![/?#])/i.test(trimmed) || unsafeExternalUrlCharRe.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname ? parsed.href : null;
   } catch {
     return null;
   }
@@ -1997,14 +2007,15 @@ function safeExternalUrl(value) {
 
 function cleanSourceUrl(rawUrl) {
   if (typeof rawUrl !== 'string') return '';
-  const trimmed = sanitizeUnicode(rawUrl).trim();
-  if (!trimmed || utf8Encoder.encode(trimmed).length > 4096) return '';
-  const ext = safeExternalUrl(trimmed);
-  if (ext) return utf8Encoder.encode(ext).length <= 4096 ? ext : '';
-  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/[\u0000-\u001f\u007f]/.test(trimmed)) {
-    return trimmed;
+  const sanitized = sanitizeUnicode(rawUrl);
+  if (utf8Encoder.encode(sanitized).length > 4096 || asciiControlRe.test(sanitized)) return '';
+  const trimmed = trimUnicode(sanitized);
+  if (!trimmed) return '';
+  if (asciiSchemeRe.test(trimmed)) {
+    const safe = safeExternalUrl(trimmed);
+    return safe && utf8Encoder.encode(safe).length <= 4096 ? safe : '';
   }
-  return '';
+  return trimmed;
 }
 
 function richFragment(html) {
@@ -2065,6 +2076,7 @@ function richFragment(html) {
     }
   }
   copy(source.content, result, 0);
+  result.normalize?.();
   return result;
 }
 
@@ -2126,30 +2138,63 @@ function appendChecklistLi(list, sourceEl, match) {
 }
 
 function normalizeChecklistBlocks(root) {
+  root.normalize?.();
   let activeList = null;
   for (const child of [...root.childNodes]) {
+    if (child.parentNode !== root) continue;
     if (child.nodeType === Node.TEXT_NODE) {
+      const prev = child.previousSibling;
+      const startsLine = !prev || (prev.nodeType === Node.ELEMENT_NODE && (prev.tagName === 'BR' || blockTags.has(prev.tagName)));
       const lines = child.textContent.split(/\r?\n/);
-      if (lines.some(line => checklistLineRe.test(line))) {
+      if (lines.some((line, idx) => (idx > 0 || startsLine) && checklistLineRe.test(line))) {
         const frag = document.createDocumentFragment();
-        let list = null;
-        for (const line of lines) {
-          const m = line.match(checklistLineRe);
+        let list = activeList;
+        let lastLi = null;
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+          const m = (i > 0 || startsLine) ? line.match(checklistLineRe) : null;
           if (m) {
             if (!list) { list = document.createElement('ul'); frag.append(list); }
             const li = document.createElement('li');
             li.setAttribute('data-done', m[2] === ' ' ? 'false' : 'true');
-            li.textContent = line.replace(/^\s*[-*]\s*\[[ xX✓]\]\s+/, '');
+            const text = line.replace(/^\s*[-*]\s*\[[ xX✓]\]\s+/, '');
+            if (text) li.append(text);
             list.append(li);
-          } else if (line.trim()) {
-            list = null;
-            const div = document.createElement('div');
-            div.textContent = line;
-            frag.append(div);
+            lastLi = li;
+          } else {
+            lastLi = null;
+            if (line.trim()) {
+              list = null;
+              const div = document.createElement('div');
+              div.textContent = line;
+              frag.append(div);
+            }
+          }
+        }
+        if (lastLi) {
+          let next = child.nextSibling;
+          while (next) {
+            const after = next.nextSibling;
+            if (next.nodeType === Node.ELEMENT_NODE && next.tagName === 'BR') {
+              if (after) next.remove();
+              break;
+            }
+            if (next.nodeType === Node.ELEMENT_NODE && blockTags.has(next.tagName)) break;
+            if (next.nodeType === Node.TEXT_NODE && /[\r\n]/.test(next.textContent)) {
+              const nlIdx = next.textContent.search(/\r?\n/);
+              const head = next.textContent.slice(0, nlIdx);
+              const tail = next.textContent.slice(nlIdx).replace(/^\r?\n/, '');
+              if (head) lastLi.append(head);
+              if (tail) next.textContent = tail;
+              else next.remove();
+              break;
+            }
+            lastLi.append(next);
+            next = after;
           }
         }
         child.replaceWith(frag);
-        activeList = null;
+        activeList = list;
         continue;
       }
     }
@@ -2373,7 +2418,7 @@ const CanvasData = (() => {
   ];
   const isColor = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
   const listed = (value, choices, fallback) => choices.includes(value) ? value : fallback;
-  const asText = (value, limit) => typeof value === 'string' ? sliceChars(value.replace(/^[\s\u0085\u200B\uFEFF]+|[\s\u0085\u200B\uFEFF]+$/g, ''), limit) : '';
+  const asText = (value, limit) => typeof value === 'string' ? sliceChars(trimUnicode(value), limit) : '';
 
   function newAppearance() {
     return { background: '#f8f9fb', grid: 'none', gridColor: '#94a3b8', gridSize: 24, accent: '#0f766e',
@@ -4929,6 +4974,7 @@ const CanvasInspector = (() => {
   let tab = 'board';
   let chosenTheme = '';
   let selection = '';
+  let renderedBinding = '';
   let followSelection = true;
   let activePointer = null;
   let refreshPending = false;
@@ -5106,7 +5152,7 @@ const CanvasInspector = (() => {
 
   function commitOnEnter(input, handler) {
     input.addEventListener('keydown', event => {
-      if (event.key !== 'Enter' || event.isComposing) return;
+      if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       handler();
     });
@@ -5187,6 +5233,7 @@ const CanvasInspector = (() => {
         toast('已有同名主题', 'error');
         return;
       }
+      input.blur();
       applyChange(() => {
         chosenTheme = CanvasData.uid();
         workspace.themes.push({ id: chosenTheme, name, appearance: structuredClone(board().settings.appearance) });
@@ -5565,7 +5612,7 @@ const CanvasInspector = (() => {
     if (layout.mode !== 'matrix' || (layout.rows !== 'status' && layout.columns !== 'status') || !guides.length) return;
     const hidden = folded.length ? CanvasLayout.foldedDescendants(hierarchy, folded) : null;
     const visible = (hidden ? current.nodes.filter(node => !hidden.has(node.id)) : current.nodes).map(cardRect);
-    if (!visible.length) return;
+    if (!visible.length || visible.every(node => node.pinned)) return;
     const result = CanvasLayout.compute(visible, current.edges, {
       ...layout, scope: 'board', hierarchy: null, statuses, obstacles: [],
     });
@@ -5583,7 +5630,7 @@ const CanvasInspector = (() => {
       shiftFoldedDescendants(movedDeltas);
       CanvasViews.resetFrameBoxesForMoved([...movedDeltas.keys()]);
     }
-    current.settings.guides = result.guides;
+    if (result.guides.length) current.settings.guides = result.guides;
   }
 
   function definitionEditor(kind, settings, folded = false) {
@@ -5641,6 +5688,7 @@ const CanvasInspector = (() => {
         toast('已有同名' + kind, 'error');
         return;
       }
+      input.blur();
       applyChange(() => {
         items.push({ id: CanvasData.uid(), name, color: colors[items.length % colors.length], icon: '●' });
         if (status) relayoutStatusMatrix();
@@ -5668,16 +5716,29 @@ const CanvasInspector = (() => {
 
   const painters = { board: showBoard, card: showCard, branch: showBranch, link: showLink, state: showState };
 
+  function isFocusedFormControl() {
+    const active = document.activeElement;
+    return !!active && !!panel && panel.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
+  }
+
   function refresh(force = false) {
     if (!panel || panel.hidden) return;
     if (!force && activePointer !== null) {
       refreshPending = true;
       return;
     }
-    refreshPending = false;
     const nextSelection = selectionKey();
-    if (!force && selection !== nextSelection && followSelection) tab = contextTab();
+    const nextTab = !force && selection !== nextSelection && followSelection ? contextTab() : tab;
+    const nextBinding = nextTab + ':' + nextSelection;
+    if (!force && isFocusedFormControl() && nextBinding === renderedBinding) {
+      refreshPending = true;
+      $('#inspector-scope').textContent = scopeLabel();
+      return;
+    }
+    refreshPending = false;
+    tab = nextTab;
     selection = nextSelection;
+    renderedBinding = nextBinding;
 
     const openSections = new Set([...body.querySelectorAll('details[open]')].map(item => item.dataset.inspectorSection));
     const scroll = body.scrollTop;
@@ -5716,6 +5777,7 @@ const CanvasInspector = (() => {
     if (!panel) return;
     activePointer = null;
     refreshPending = false;
+    renderedBinding = '';
     panel.hidden = true;
     setExpanded(false);
     scheduleMap();
@@ -5751,6 +5813,12 @@ const CanvasInspector = (() => {
     panel.addEventListener('pointerdown', () => {
       if (inlineEdit) finishInline({ keepFocus: true });
     }, true);
+    panel.addEventListener('focusout', () => {
+      if (!refreshPending) return;
+      setTimeout(() => {
+        if (refreshPending && !panel.hidden && !isFocusedFormControl()) refresh();
+      }, 0);
+    });
     window.addEventListener('pointerup', finishPointer, true);
     window.addEventListener('pointercancel', finishPointer, true);
     window.addEventListener('contextmenu', clearActivePointer, true);
@@ -5761,6 +5829,7 @@ const CanvasInspector = (() => {
       if (event.target.closest('[data-inspector-close]')) close();
     });
     panel.addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return;
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
       if (mod && key === 'k') return;
@@ -7071,6 +7140,7 @@ const CanvasViews = (() => {
       }
     });
     panel.addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return;
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
       if (mod && key === 'k') return;
@@ -7674,25 +7744,67 @@ function trimBareUrlSuffix(url) {
   return [url.slice(0, end), url.slice(end)];
 }
 
-function appendLinkedText(container, text) {
-  const tokenRe = /\[([^\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|((?:(?!https?:\/\/)[^（()\s\n；·，。：])(?:(?!https?:\/\/)[^（()\n；·，。：])*)（(https?:\/\/[^\s）<>"']+)）|(https?:\/\/[^\s<>"'，。；：！？、【】《》「」『』（）\[\]]+)/gi;
+function appendExternalLink(container, href, label) {
+  const link = document.createElement('a');
+  link.href = href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.title = href;
+  link.textContent = label ? `${label} ↗` : compactUrlLabel(href);
+  container.append(link);
+}
+
+function scanMarkdownLink(text, start) {
+  if (text[start] !== '[') return null;
+  let bracketDepth = 1;
+  let j = start + 1;
+  while (j < text.length && bracketDepth > 0) {
+    const ch = text[j];
+    if (ch === '\n' || ch === '\r') return null;
+    if (ch === '[') {
+      bracketDepth++;
+      if (bracketDepth > 32) return null;
+    } else if (ch === ']') {
+      bracketDepth--;
+    }
+    if (bracketDepth > 0) j++;
+  }
+  if (bracketDepth !== 0) return null;
+  const label = text.slice(start + 1, j);
+  if (!label || text[j + 1] !== '(') return null;
+  const urlStart = j + 2;
+  if (!/^https?:\/\//i.test(text.slice(urlStart))) return null;
+  let parenDepth = 1;
+  let k = urlStart;
+  while (k < text.length && parenDepth > 0) {
+    const ch = text[k];
+    if (/[\s\u0000-\u001f\u007f]/.test(ch)) return null;
+    if (ch === '(') {
+      parenDepth++;
+      if (parenDepth > 32) return null;
+    } else if (ch === ')') {
+      parenDepth--;
+    }
+    if (parenDepth > 0) k++;
+  }
+  if (parenDepth !== 0) return null;
+  const href = safeExternalUrl(text.slice(urlStart, k));
+  return href ? { end: k + 1, label, href } : null;
+}
+
+function appendNonMarkdownLinks(container, text) {
+  const tokenRe = /((?:(?!https?:\/\/)[^（()\s\n；·，。：])(?:(?!https?:\/\/)[^（()\n；·，。：])*)（(https?:\/\/[^\s）<>"']+)）|(https?:\/\/[^\s<>"'，。；：！？、【】《》「」『』（）\[\]]+)/gi;
   let lastIndex = 0;
   for (const match of text.matchAll(tokenRe)) {
     const start = match.index;
     if (start > lastIndex) container.append(text.slice(lastIndex, start));
-    const label = match[1] || match[3]?.trim() || '';
-    let rawUrl = match[2] || match[4] || match[5];
+    const label = match[1]?.trim() || '';
+    let rawUrl = match[2] || match[3];
     let suffix = '';
-    if (match[5]) [rawUrl, suffix] = trimBareUrlSuffix(rawUrl);
+    if (match[3]) [rawUrl, suffix] = trimBareUrlSuffix(rawUrl);
     const href = safeExternalUrl(rawUrl);
     if (href) {
-      const link = document.createElement('a');
-      link.href = href;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.title = href;
-      link.textContent = label ? `${label} ↗` : compactUrlLabel(href);
-      container.append(link);
+      appendExternalLink(container, href, label);
       if (suffix) container.append(suffix);
     } else {
       container.append(match[0]);
@@ -7700,6 +7812,24 @@ function appendLinkedText(container, text) {
     lastIndex = start + match[0].length;
   }
   if (lastIndex < text.length) container.append(text.slice(lastIndex));
+}
+
+function appendLinkedText(container, text) {
+  let plainStart = 0;
+  let idx = text.indexOf('[');
+  while (idx !== -1) {
+    if (text.indexOf('](', idx) === -1) break;
+    const md = scanMarkdownLink(text, idx);
+    if (md) {
+      if (idx > plainStart) appendNonMarkdownLinks(container, text.slice(plainStart, idx));
+      appendExternalLink(container, md.href, md.label);
+      plainStart = md.end;
+      idx = text.indexOf('[', plainStart);
+    } else {
+      idx = text.indexOf('[', idx + 1);
+    }
+  }
+  if (plainStart < text.length) appendNonMarkdownLinks(container, text.slice(plainStart));
 }
 
 function renderPlainCardBody(container, text) {
@@ -8287,10 +8417,12 @@ function positionSelectionSubPopover() {
   const entry = selectionSubPopovers[openSelectionSubPopover];
   if (!entry || entry.panel.hidden || $('#selection-tools').hidden) return;
   const anchorRect = entry.toggle.getBoundingClientRect();
-  const popW = entry.panel.offsetWidth || 224;
-  const popH = entry.panel.offsetHeight || 180;
-  const left = clamp(anchorRect.left + anchorRect.width / 2 - popW / 2, 16, Math.max(16, window.innerWidth - popW - 16));
   const topMin = chromeTopLimit();
+  const maxH = Math.max(80, Math.floor(window.innerHeight - topMin - 16));
+  entry.panel.style.maxHeight = maxH + 'px';
+  const popW = entry.panel.offsetWidth || 224;
+  const popH = entry.panel.offsetHeight || Math.min(180, maxH);
+  const left = clamp(anchorRect.left + anchorRect.width / 2 - popW / 2, 16, Math.max(16, window.innerWidth - popW - 16));
   const above = anchorRect.top - popH - 8;
   const below = anchorRect.bottom + 8;
   const top = above >= topMin ? above : clamp(below, topMin, Math.max(topMin, window.innerHeight - popH - 16));
@@ -8816,7 +8948,7 @@ function readNoteSourcesFromForm() {
   const items = [];
   for (const row of noteSourcesRows.children) {
     const [labelInput, urlInput] = row.querySelectorAll('input');
-    const label = utf8Slice(labelInput.value.replace(/^[\s\u0085\u200B\uFEFF]+|[\s\u0085\u200B\uFEFF]+$/g, ''), 600);
+    const label = utf8Slice(trimUnicode(labelInput.value), 600);
     if (!label) continue;
     const url = cleanSourceUrl(urlInput.value);
     items.push(url ? { label, url } : { label });
@@ -8826,6 +8958,7 @@ function readNoteSourcesFromForm() {
 }
 
 function openNote(node, isNew = false, parent = null) {
+  if (!node || (!isNew && !board().nodes.includes(node))) return;
   if (inlineEdit) finishInline({ keepFocus: true });
   dismissIdleTip();
   closePopover();
@@ -9319,6 +9452,69 @@ function toggleChecklistCommand(container, editCallback) {
   editCallback();
 }
 
+function hasInlineBeforeOnLine(target, stopAt) {
+  for (let cur = target; cur && cur !== stopAt; cur = cur.parentElement) {
+    for (let prev = cur.previousSibling; prev; prev = prev.previousSibling) {
+      if (prev.nodeType === Node.ELEMENT_NODE) {
+        if (prev.tagName === 'BR' || blockTags.has(prev.tagName)) return false;
+        if (prev.tagName === 'IMG') return true;
+        if (prev.querySelector('br')) {
+          let walk = prev.lastChild;
+          while (walk) {
+            if (walk.nodeType === Node.ELEMENT_NODE) {
+              if (walk.tagName === 'BR' || blockTags.has(walk.tagName)) return false;
+              if (walk.tagName === 'IMG') return true;
+              if (walk.lastChild) { walk = walk.lastChild; continue; }
+            } else if (walk.nodeType === Node.TEXT_NODE && walk.textContent) {
+              const nl = walk.textContent.lastIndexOf('\n');
+              if (nl >= 0) return walk.textContent.slice(nl + 1).trim().length > 0;
+              if (walk.textContent.trim().length > 0) return true;
+            }
+            while (walk && walk !== prev && !walk.previousSibling) walk = walk.parentNode;
+            walk = walk && walk !== prev ? walk.previousSibling : null;
+          }
+          continue;
+        }
+        if (prev.textContent.trim().length > 0 || prev.querySelector('img')) return true;
+      } else if (prev.nodeType === Node.TEXT_NODE && prev.textContent) {
+        const nl = prev.textContent.lastIndexOf('\n');
+        if (nl >= 0) return prev.textContent.slice(nl + 1).trim().length > 0;
+        if (prev.textContent.trim().length > 0) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function splitSiblingsAtBreak(firstSibling) {
+  const sameLine = [];
+  const afterBreak = [];
+  let broken = false;
+  for (let sib = firstSibling; sib; ) {
+    const next = sib.nextSibling;
+    if (!broken && sib.nodeType === Node.ELEMENT_NODE && sib.tagName === 'BR') {
+      sib.remove();
+      broken = true;
+    } else if (!broken && sib.nodeType === Node.ELEMENT_NODE && blockTags.has(sib.tagName)) {
+      broken = true;
+      afterBreak.push(sib);
+    } else if (broken) {
+      afterBreak.push(sib);
+    } else {
+      sameLine.push(sib);
+    }
+    sib = next;
+  }
+  return { sameLine, afterBreak, broken };
+}
+
+function appendTrailingBlock(anchor, tagName, nodes) {
+  if (!nodes.some(n => n.nodeType !== Node.TEXT_NODE || n.textContent.length > 0)) return;
+  const afterBlock = document.createElement(tagName.toLowerCase());
+  afterBlock.append(...nodes);
+  anchor.after(afterBlock);
+}
+
 function maybeConvertChecklistShortcut(container, editCallback) {
   const sel = window.getSelection();
   if (!sel?.rangeCount || !sel.isCollapsed) return;
@@ -9332,6 +9528,7 @@ function maybeConvertChecklistShortcut(container, editCallback) {
   const done = match[1] && match[1] !== ' ' ? 'true' : 'false';
   const li = node.parentElement?.closest?.('li');
   if (li && container.contains(li)) {
+    if (hasInlineBeforeOnLine(node, li)) return;
     ensureUlParent([li]);
     li.setAttribute('data-done', done);
     node.textContent = rest;
@@ -9356,6 +9553,7 @@ function maybeConvertChecklistShortcut(container, editCallback) {
       topBlock = topBlock.parentElement;
     }
     const directBlock = topBlock && topBlock.parentElement === container && /^(DIV|P)$/.test(topBlock.tagName) ? topBlock : null;
+    if (hasInlineBeforeOnLine(node, directBlock || container)) return;
     const ul = document.createElement('ul');
     const item = document.createElement('li');
     item.setAttribute('data-done', done);
@@ -9366,35 +9564,54 @@ function maybeConvertChecklistShortcut(container, editCallback) {
       const hasPreceding = hasContentBefore(node, directBlock);
       node.textContent = rest;
       if (!hasPreceding) {
-        while (directBlock.firstChild) item.append(directBlock.firstChild);
+        const { sameLine, afterBreak } = splitSiblingsAtBreak(directBlock.firstChild);
+        item.append(...sameLine);
         if (!rest && !item.textContent.length && !item.querySelector('br,img')) node.after(document.createElement('br'));
         directBlock.replaceWith(ul);
+        appendTrailingBlock(ul, directBlock.tagName, afterBreak);
       } else if (!hasContentBefore(node, branch)) {
         const prevBr = branch.previousSibling?.nodeName === 'BR' ? branch.previousSibling : null;
-        const tail = [];
-        for (let sib = branch.nextSibling; sib; sib = sib.nextSibling) tail.push(sib);
+        const { sameLine, afterBreak } = splitSiblingsAtBreak(branch.nextSibling);
         if (prevBr) prevBr.remove();
-        item.append(branch, ...tail);
+        item.append(branch, ...sameLine);
         if (!rest && !item.textContent.length && !item.querySelector('br,img')) node.after(document.createElement('br'));
         directBlock.after(ul);
+        appendTrailingBlock(ul, directBlock.tagName, afterBreak);
       } else {
         const prevBr = node.previousSibling?.nodeName === 'BR' ? node.previousSibling : null;
-        const tail = [];
-        for (let sib = node.nextSibling; sib; sib = sib.nextSibling) tail.push(sib);
         if (prevBr) prevBr.remove();
+        let { sameLine, afterBreak, broken } = splitSiblingsAtBreak(node.nextSibling);
+        let hitBreak = broken;
         let wrapped = node;
+        let afterNodes = [];
         let cur = node.parentElement;
         while (cur && cur !== directBlock) {
           const clone = cur.cloneNode(false);
-          clone.append(wrapped, ...tail);
-          tail.length = 0;
-          for (let sib = cur.nextSibling; sib; sib = sib.nextSibling) tail.push(sib);
+          clone.append(wrapped, ...sameLine);
           wrapped = clone;
+          if (afterNodes.length || afterBreak.length) {
+            const afterClone = cur.cloneNode(false);
+            afterClone.append(...afterNodes, ...afterBreak);
+            afterNodes = [afterClone];
+          }
+          if (hitBreak) {
+            sameLine = [];
+            afterBreak = [];
+            for (let sib = cur.nextSibling; sib; ) {
+              const next = sib.nextSibling;
+              afterBreak.push(sib);
+              sib = next;
+            }
+          } else {
+            ({ sameLine, afterBreak, broken } = splitSiblingsAtBreak(cur.nextSibling));
+            if (broken) hitBreak = true;
+          }
           cur = cur.parentElement;
         }
-        item.append(wrapped, ...tail);
+        item.append(wrapped, ...sameLine);
         if (!rest && !item.textContent.length && !item.querySelector('br,img')) node.after(document.createElement('br'));
         directBlock.after(ul);
+        appendTrailingBlock(ul, directBlock.tagName, [...afterNodes, ...afterBreak]);
       }
     } else {
       let branch = node;
@@ -9403,10 +9620,16 @@ function maybeConvertChecklistShortcut(container, editCallback) {
       if (prevBr) prevBr.remove();
       node.textContent = rest;
       const inlineTail = [];
+      let trailingBr = null;
       for (let sib = branch.nextSibling; sib; sib = sib.nextSibling) {
-        if (sib.nodeType === Node.ELEMENT_NODE && (sib.tagName === 'BR' || blockTags.has(sib.tagName))) break;
+        if (sib.nodeType === Node.ELEMENT_NODE && sib.tagName === 'BR') {
+          trailingBr = sib;
+          break;
+        }
+        if (sib.nodeType === Node.ELEMENT_NODE && blockTags.has(sib.tagName)) break;
         inlineTail.push(sib);
       }
+      if (trailingBr?.nextSibling) trailingBr.remove();
       branch.before(ul);
       item.append(branch, ...inlineTail);
       if (!rest && !item.textContent.length && !item.querySelector('br,img')) node.after(document.createElement('br'));
@@ -9473,38 +9696,99 @@ function handleChecklistEnter(event, container, editCallback) {
   if (event.key !== 'Enter' || event.shiftKey || event.metaKey || event.ctrlKey || event.isComposing || event.keyCode === 229) return false;
   const sel = window.getSelection();
   if (!sel?.rangeCount) return false;
-  const anchor = sel.getRangeAt(0).startContainer;
+  const range = sel.getRangeAt(0);
+  const anchor = range.startContainer;
   let li = resolveChecklistLi(container, sel);
-  if (!li && anchor.nodeType === Node.TEXT_NODE && container.contains(anchor)) {
-    const lineMatch = anchor.textContent.match(checklistLineRe);
-    if (lineMatch) {
-      event.preventDefault();
-      event.stopImmediatePropagation?.();
-      const block = anchor.parentElement && anchor.parentElement !== container ? anchor.parentElement : null;
-      const ul = document.createElement('ul');
-      li = document.createElement('li');
-      li.setAttribute('data-done', lineMatch[2] === ' ' ? 'false' : 'true');
-      li.textContent = anchor.textContent.replace(/^\s*[-*]\s*\[[ xX✓]\]\s+/, '');
-      const nextLi = document.createElement('li');
-      nextLi.setAttribute('data-done', 'false');
-      nextLi.append(document.createElement('br'));
-      ul.append(li, nextLi);
-      if (block && block.parentElement === container && !anchor.previousSibling && !anchor.nextSibling) block.replaceWith(ul);
-      else anchor.replaceWith(ul);
-      const nextRange = document.createRange();
-      nextRange.setStart(nextLi, 0);
-      nextRange.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(nextRange);
-      editCallback();
-      return true;
+  if (!li && container.contains(anchor)) {
+    const anchorEl = anchor.nodeType === Node.TEXT_NODE ? anchor.parentElement : anchor;
+    const forbidden = anchorEl?.closest?.('li,pre,blockquote');
+    if (!forbidden || !container.contains(forbidden)) {
+      let topBlock = anchorEl;
+      while (topBlock && topBlock !== container && topBlock.parentElement !== container) {
+        topBlock = topBlock.parentElement;
+      }
+      const directBlock = topBlock && topBlock.parentElement === container && /^(DIV|P)$/.test(topBlock.tagName) ? topBlock : null;
+      const scope = directBlock || container;
+      if (range.collapsed || scope.contains(range.endContainer)) {
+        let branch = anchor === scope
+          ? (scope.childNodes[range.startOffset] || scope.childNodes[range.startOffset - 1] || null)
+          : anchor;
+        while (branch && branch.parentNode !== scope) branch = branch.parentNode;
+        const isLineBreak = n => n?.nodeType === Node.ELEMENT_NODE && (n.tagName === 'BR' || blockTags.has(n.tagName));
+        if (branch && !isLineBreak(branch)) {
+          let lineFirst = branch;
+          while (lineFirst.previousSibling && !isLineBreak(lineFirst.previousSibling)) {
+            lineFirst = lineFirst.previousSibling;
+          }
+          const lineNodes = [];
+          for (let cur = lineFirst; cur && !isLineBreak(cur); cur = cur.nextSibling) {
+            lineNodes.push(cur);
+          }
+          const lineText = lineNodes.map(n => n.textContent).join('');
+          const lineMatch = lineText.match(checklistLineRe);
+          if (lineMatch) {
+            event.preventDefault();
+            event.stopImmediatePropagation?.();
+            const prefixLen = lineText.match(/^\s*[-*]\s*\[[ xX✓]\]\s+/)?.[0].length || 0;
+            const prevBr = lineFirst.previousSibling?.nodeName === 'BR' ? lineFirst.previousSibling : null;
+            const lastLineNode = lineNodes.at(-1);
+            const afterBreak = directBlock ? splitSiblingsAtBreak(lastLineNode.nextSibling).afterBreak : [];
+            const trailingBr = !directBlock && lastLineNode.nextSibling?.nodeName === 'BR' ? lastLineNode.nextSibling : null;
+            const ul = document.createElement('ul');
+            li = document.createElement('li');
+            li.setAttribute('data-done', lineMatch[2] === ' ' ? 'false' : 'true');
+            const nextLi = document.createElement('li');
+            nextLi.setAttribute('data-done', 'false');
+            const preCursorRange = document.createRange();
+            preCursorRange.setStartBefore(lineFirst);
+            preCursorRange.setEnd(range.startContainer, range.startOffset);
+            const cursorOffset = preCursorRange.toString().length;
+            if (cursorOffset >= prefixLen) {
+              if (!range.collapsed) range.deleteContents();
+              const tailRange = document.createRange();
+              tailRange.setStart(range.startContainer, range.startOffset);
+              tailRange.setEndAfter(lastLineNode);
+              const tailFrag = tailRange.extractContents();
+              if (tailFrag.textContent.length || tailFrag.querySelector?.('img')) nextLi.append(tailFrag);
+            }
+            if (!directBlock) lineFirst.before(ul);
+            for (const part of lineNodes) {
+              if (part.parentNode === scope) li.append(part);
+            }
+            if (prefixLen > 0) stripLeadingChars(li, prefixLen);
+            while (li.firstChild?.nodeType === Node.ELEMENT_NODE && !li.firstChild.textContent && !li.firstChild.querySelector('img,br')) {
+              li.firstChild.remove();
+            }
+            if (!li.textContent.length && !li.querySelector('img')) li.append(document.createElement('br'));
+            if (!nextLi.firstChild) nextLi.append(document.createElement('br'));
+            ul.append(li, nextLi);
+            if (directBlock) {
+              if (prevBr) prevBr.remove();
+              const hasBefore = [...directBlock.childNodes].some(n => n.nodeType !== Node.TEXT_NODE || n.textContent.length > 0);
+              if (hasBefore) directBlock.after(ul);
+              else directBlock.replaceWith(ul);
+              appendTrailingBlock(ul, directBlock.tagName, afterBreak);
+            } else {
+              if (prevBr) prevBr.remove();
+              if (trailingBr?.nextSibling) trailingBr.remove();
+            }
+            const nextRange = document.createRange();
+            nextRange.setStart(nextLi, 0);
+            nextRange.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(nextRange);
+            editCallback();
+            return true;
+          }
+        }
+      }
     }
   }
   if (!li || !container.contains(li)) return false;
   event.preventDefault();
   event.stopImmediatePropagation?.();
   const isEmpty = !li.textContent.trim() && !li.querySelector('img');
-  if (isEmpty) {
+  if (range.collapsed && isEmpty) {
     const ul = li.parentElement;
     const div = document.createElement('div');
     div.dataset.exitCheck = '1';
@@ -9530,7 +9814,6 @@ function handleChecklistEnter(event, container, editCallback) {
     editCallback();
     return true;
   }
-  const range = sel.getRangeAt(0);
   const nextLi = document.createElement('li');
   nextLi.setAttribute('data-done', 'false');
   if (li.contains(range.endContainer)) {
@@ -9540,6 +9823,26 @@ function handleChecklistEnter(event, container, editCallback) {
     tailRange.setEnd(li, li.childNodes.length);
     const tailFrag = tailRange.extractContents();
     if (tailFrag.textContent.length || tailFrag.querySelector?.('img')) nextLi.append(tailFrag);
+  } else if (!range.collapsed) {
+    const endEl = range.endContainer.nodeType === Node.TEXT_NODE ? range.endContainer.parentElement : range.endContainer;
+    let endBlock = endEl?.closest?.('li') || null;
+    if (!endBlock || !container.contains(endBlock)) {
+      let cur = endEl;
+      while (cur && cur !== container && cur.parentElement !== container) cur = cur.parentElement;
+      endBlock = cur && cur.parentElement === container && /^(DIV|P)$/.test(cur.tagName) ? cur : null;
+    }
+    if (!li.contains(range.startContainer)) range.setStart(li, 0);
+    range.deleteContents();
+    if (endBlock && endBlock !== li && container.contains(endBlock)) {
+      if (endBlock.textContent.length || endBlock.querySelector?.('img')) {
+        while (endBlock.firstChild) nextLi.append(endBlock.firstChild);
+      }
+      const endParent = endBlock.parentElement;
+      endBlock.remove();
+      if (endParent && endParent !== container && /^(UL|OL|DIV|P)$/.test(endParent.tagName) && !endParent.childNodes.length) {
+        endParent.remove();
+      }
+    }
   }
   if (!li.textContent.length && !li.querySelector('img')) li.append(document.createElement('br'));
   if (!nextLi.firstChild) nextLi.append(document.createElement('br'));
@@ -9595,6 +9898,15 @@ function syncInline() {
     inlineEdit.isNew = false;
     selection = { kind: 'cards', ids: new Set([node.id]) };
     if (CanvasViews.ensureVisible([node.id])) render();
+    else {
+      hierarchy = CanvasLayout.tree(board().nodes, board().edges);
+      renderEdges();
+      renderSelection();
+      CanvasInspector?.refresh?.();
+      if (!CanvasViews?.isDragging?.()) CanvasViews?.refresh?.();
+    }
+  } else {
+    CanvasInspector?.refresh?.();
   }
   queueSave();
 }
@@ -9647,6 +9959,7 @@ function cancelInline() {
 }
 
 function openInline(node, { isNew = false, parent = null, focusBody = false, triggerKey = null } = {}) {
+  if (!node || (!isNew && !board().nodes.includes(node))) return;
   if (inlineEdit?.node.id === node.id) {
     (focusBody ? inlineEdit.bodyEditor : inlineEdit.titleInput).focus({ preventScroll: true });
     return;
@@ -9659,6 +9972,7 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
   closeContextMenu();
   hideGlancePreview();
   if (isNew) {
+    selection = noSelection();
     if (!board().nodes.includes(node) && !cardIndex.has(node.id)) {
       const createdView = createCardView(node.id);
       createdView.element.dataset.tone = node.tone;
@@ -9668,7 +9982,6 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
     }
   } else {
     selection = { kind: 'cards', ids: new Set([node.id]) };
-    renderSelection();
   }
   const view = cardIndex.get(node.id);
   if (!view) return openNote(node, isNew, parent);
@@ -9754,10 +10067,12 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
   const positionInlineTonePopover = () => {
     if (inlineTonePopover.hidden) return;
     const anchorRect = toneBtn.getBoundingClientRect();
-    const popW = inlineTonePopover.offsetWidth || 236;
-    const popH = inlineTonePopover.offsetHeight || 220;
-    const left = clamp(anchorRect.left + anchorRect.width / 2 - popW / 2, 16, Math.max(16, window.innerWidth - popW - 16));
     const topMin = chromeTopLimit();
+    const maxH = Math.max(80, Math.floor(window.innerHeight - topMin - 16));
+    inlineTonePopover.style.maxHeight = maxH + 'px';
+    const popW = inlineTonePopover.offsetWidth || 236;
+    const popH = inlineTonePopover.offsetHeight || Math.min(220, maxH);
+    const left = clamp(anchorRect.left + anchorRect.width / 2 - popW / 2, 16, Math.max(16, window.innerWidth - popW - 16));
     const above = anchorRect.top - popH - 8;
     const below = anchorRect.bottom + 8;
     const preferAbove = above >= topMin;
@@ -9860,6 +10175,8 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
     },
   };
   renderSelection();
+  CanvasInspector?.refresh?.();
+  if (!CanvasViews?.isDragging?.()) CanvasViews?.refresh?.();
 
   let suppressKey = triggerKey ? triggerKey.toLowerCase() : null;
   const initialTitleValue = node.title;
@@ -10073,6 +10390,7 @@ function removeSelected() {
   const ids = new Set(noteIds());
   const edge = chosenEdge();
   if (!ids.size && !edge) return;
+  closeContextMenu();
   hoveredCardId = null;
   hideGlancePreview();
   checkpoint();
@@ -12580,6 +12898,10 @@ function addContextDivider() {
 }
 
 function openContextMenu(event) {
+  if (gesture) {
+    event.preventDefault();
+    return;
+  }
   if (modalOpen() || layoutDraft || inlineEdit) return;
   event.preventDefault();
   closePopover();
@@ -12595,16 +12917,19 @@ function openContextMenu(event) {
   if (cardId) {
     if (!noteIds().includes(cardId)) setSelected([cardId]);
     const selectedNodes = noteIds().map(nodeBy).filter(Boolean);
+    if (!selectedNodes.length) return;
     const single = selectedNodes.length === 1 ? selectedNodes[0] : null;
     const hasSubBoard = !!(single?.subBoardId && workspace.boards.some(b => b.id === single.subBoardId));
     if (single) {
       if (hasSubBoard) {
-        addContextItem('进入子画布', () => switchBoard(single.subBoardId));
+        addContextItem('进入子画布', () => {
+          if (board().nodes.includes(single) && workspace.boards.some(b => b.id === single.subBoardId)) switchBoard(single.subBoardId);
+        });
       }
-      addContextItem('原位编辑', () => openInline(single), { shortcut: '双击' });
-      addContextItem('大窗富文本 / 插图编辑', () => openNote(single));
-      addContextItem('添加子分支', () => addBranch(false), { shortcut: 'Tab' });
-      addContextItem('添加同级卡片', () => addBranch(true), { shortcut: 'Enter' });
+      addContextItem('原位编辑', () => { if (board().nodes.includes(single)) openInline(single); }, { shortcut: '双击' });
+      addContextItem('大窗富文本 / 插图编辑', () => { if (board().nodes.includes(single)) openNote(single); });
+      addContextItem('添加子分支', () => { if (board().nodes.includes(single)) addBranch(false); }, { shortcut: 'Tab' });
+      addContextItem('添加同级卡片', () => { if (board().nodes.includes(single)) addBranch(true); }, { shortcut: 'Enter' });
       addContextDivider();
     }
     const toneTitle = document.createElement('div');
@@ -12627,7 +12952,8 @@ function openContextMenu(event) {
       pill.append(createToneSwatch(spec.id), label);
       pill.addEventListener('click', () => {
         closeContextMenu();
-        setNodesTone(selectedNodes, spec.id);
+        const liveNodes = selectedNodes.filter(n => board().nodes.includes(n));
+        if (liveNodes.length) setNodesTone(liveNodes, spec.id);
         focusCanvas();
       });
       toneGrid.append(pill);
@@ -12645,10 +12971,12 @@ function openContextMenu(event) {
   } else if (edgeId) {
     setSelected([], edgeId);
     const edge = edgeBy(edgeId);
-    addContextItem('编辑连线说明', () => openText('edge', edge.label, edge.id));
+    if (!edge) return;
+    addContextItem('编辑连线说明', () => { if (board().edges.includes(edge)) openText('edge', edge.label, edge.id); });
     const currentStyle = edgeStyle(edge);
     const nextDash = currentStyle.dash === 'dashed' ? 'solid' : 'dashed';
     addContextItem(currentStyle.dash === 'dashed' ? '切换为实线' : '切换为虚线', () => {
+      if (!board().edges.includes(edge)) return;
       applyChange(() => {
         const inheritedDash = edgeStyle({ ...edge, style: undefined }).dash;
         const next = { ...edge.style };
@@ -12658,7 +12986,7 @@ function openContextMenu(event) {
         else delete edge.style;
       });
     });
-    addContextItem('调整连线样式', () => CanvasInspector.open(edge.kind === 'branch' ? 'branch' : 'link'));
+    addContextItem('调整连线样式', () => { if (board().edges.includes(edge)) CanvasInspector.open(edge.kind === 'branch' ? 'branch' : 'link'); });
     addContextDivider();
     addContextItem('删除连线', removeSelected, { shortcut: 'Del', danger: true });
   } else if (frameId) {
@@ -12769,7 +13097,10 @@ viewport.addEventListener('pointerout', event => {
     if (hoveredCardId) { hoveredCardId = null; updateHoverHighlight(); }
   }
 });
-$('#palette-backdrop')?.addEventListener('click', closePopover);
+$('#palette-backdrop')?.addEventListener('click', () => {
+  closePopover();
+  focusCanvas();
+});
 viewport.addEventListener('contextmenu', openContextMenu);
 viewport.addEventListener('focusin', event => {
   const id = event.target.dataset.card;
@@ -12982,7 +13313,7 @@ document.addEventListener('keydown', event => {
     focusCanvas();
     return;
   }
-  if (layoutDraft || isTextInputEl(event.target)) return;
+  if (layoutDraft || !contextMenu.hidden || isTextInputEl(event.target)) return;
   if (mod) {
     if (key === 'z') {
       event.preventDefault();

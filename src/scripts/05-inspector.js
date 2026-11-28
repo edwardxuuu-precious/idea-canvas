@@ -40,6 +40,7 @@ const CanvasInspector = (() => {
   let tab = 'board';
   let chosenTheme = '';
   let selection = '';
+  let renderedBinding = '';
   let followSelection = true;
   let activePointer = null;
   let refreshPending = false;
@@ -217,7 +218,7 @@ const CanvasInspector = (() => {
 
   function commitOnEnter(input, handler) {
     input.addEventListener('keydown', event => {
-      if (event.key !== 'Enter' || event.isComposing) return;
+      if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       handler();
     });
@@ -298,6 +299,7 @@ const CanvasInspector = (() => {
         toast('已有同名主题', 'error');
         return;
       }
+      input.blur();
       applyChange(() => {
         chosenTheme = CanvasData.uid();
         workspace.themes.push({ id: chosenTheme, name, appearance: structuredClone(board().settings.appearance) });
@@ -676,7 +678,7 @@ const CanvasInspector = (() => {
     if (layout.mode !== 'matrix' || (layout.rows !== 'status' && layout.columns !== 'status') || !guides.length) return;
     const hidden = folded.length ? CanvasLayout.foldedDescendants(hierarchy, folded) : null;
     const visible = (hidden ? current.nodes.filter(node => !hidden.has(node.id)) : current.nodes).map(cardRect);
-    if (!visible.length) return;
+    if (!visible.length || visible.every(node => node.pinned)) return;
     const result = CanvasLayout.compute(visible, current.edges, {
       ...layout, scope: 'board', hierarchy: null, statuses, obstacles: [],
     });
@@ -694,7 +696,7 @@ const CanvasInspector = (() => {
       shiftFoldedDescendants(movedDeltas);
       CanvasViews.resetFrameBoxesForMoved([...movedDeltas.keys()]);
     }
-    current.settings.guides = result.guides;
+    if (result.guides.length) current.settings.guides = result.guides;
   }
 
   function definitionEditor(kind, settings, folded = false) {
@@ -752,6 +754,7 @@ const CanvasInspector = (() => {
         toast('已有同名' + kind, 'error');
         return;
       }
+      input.blur();
       applyChange(() => {
         items.push({ id: CanvasData.uid(), name, color: colors[items.length % colors.length], icon: '●' });
         if (status) relayoutStatusMatrix();
@@ -779,16 +782,29 @@ const CanvasInspector = (() => {
 
   const painters = { board: showBoard, card: showCard, branch: showBranch, link: showLink, state: showState };
 
+  function isFocusedFormControl() {
+    const active = document.activeElement;
+    return !!active && !!panel && panel.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
+  }
+
   function refresh(force = false) {
     if (!panel || panel.hidden) return;
     if (!force && activePointer !== null) {
       refreshPending = true;
       return;
     }
-    refreshPending = false;
     const nextSelection = selectionKey();
-    if (!force && selection !== nextSelection && followSelection) tab = contextTab();
+    const nextTab = !force && selection !== nextSelection && followSelection ? contextTab() : tab;
+    const nextBinding = nextTab + ':' + nextSelection;
+    if (!force && isFocusedFormControl() && nextBinding === renderedBinding) {
+      refreshPending = true;
+      $('#inspector-scope').textContent = scopeLabel();
+      return;
+    }
+    refreshPending = false;
+    tab = nextTab;
     selection = nextSelection;
+    renderedBinding = nextBinding;
 
     const openSections = new Set([...body.querySelectorAll('details[open]')].map(item => item.dataset.inspectorSection));
     const scroll = body.scrollTop;
@@ -827,6 +843,7 @@ const CanvasInspector = (() => {
     if (!panel) return;
     activePointer = null;
     refreshPending = false;
+    renderedBinding = '';
     panel.hidden = true;
     setExpanded(false);
     scheduleMap();
@@ -862,6 +879,12 @@ const CanvasInspector = (() => {
     panel.addEventListener('pointerdown', () => {
       if (inlineEdit) finishInline({ keepFocus: true });
     }, true);
+    panel.addEventListener('focusout', () => {
+      if (!refreshPending) return;
+      setTimeout(() => {
+        if (refreshPending && !panel.hidden && !isFocusedFormControl()) refresh();
+      }, 0);
+    });
     window.addEventListener('pointerup', finishPointer, true);
     window.addEventListener('pointercancel', finishPointer, true);
     window.addEventListener('contextmenu', clearActivePointer, true);
@@ -872,6 +895,7 @@ const CanvasInspector = (() => {
       if (event.target.closest('[data-inspector-close]')) close();
     });
     panel.addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return;
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
       if (mod && key === 'k') return;

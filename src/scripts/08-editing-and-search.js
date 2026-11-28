@@ -152,7 +152,7 @@ function readNoteSourcesFromForm() {
   const items = [];
   for (const row of noteSourcesRows.children) {
     const [labelInput, urlInput] = row.querySelectorAll('input');
-    const label = utf8Slice(labelInput.value.replace(/^[\s\u0085\u200B\uFEFF]+|[\s\u0085\u200B\uFEFF]+$/g, ''), 600);
+    const label = utf8Slice(trimUnicode(labelInput.value), 600);
     if (!label) continue;
     const url = cleanSourceUrl(urlInput.value);
     items.push(url ? { label, url } : { label });
@@ -162,6 +162,7 @@ function readNoteSourcesFromForm() {
 }
 
 function openNote(node, isNew = false, parent = null) {
+  if (!node || (!isNew && !board().nodes.includes(node))) return;
   if (inlineEdit) finishInline({ keepFocus: true });
   dismissIdleTip();
   closePopover();
@@ -655,6 +656,69 @@ function toggleChecklistCommand(container, editCallback) {
   editCallback();
 }
 
+function hasInlineBeforeOnLine(target, stopAt) {
+  for (let cur = target; cur && cur !== stopAt; cur = cur.parentElement) {
+    for (let prev = cur.previousSibling; prev; prev = prev.previousSibling) {
+      if (prev.nodeType === Node.ELEMENT_NODE) {
+        if (prev.tagName === 'BR' || blockTags.has(prev.tagName)) return false;
+        if (prev.tagName === 'IMG') return true;
+        if (prev.querySelector('br')) {
+          let walk = prev.lastChild;
+          while (walk) {
+            if (walk.nodeType === Node.ELEMENT_NODE) {
+              if (walk.tagName === 'BR' || blockTags.has(walk.tagName)) return false;
+              if (walk.tagName === 'IMG') return true;
+              if (walk.lastChild) { walk = walk.lastChild; continue; }
+            } else if (walk.nodeType === Node.TEXT_NODE && walk.textContent) {
+              const nl = walk.textContent.lastIndexOf('\n');
+              if (nl >= 0) return walk.textContent.slice(nl + 1).trim().length > 0;
+              if (walk.textContent.trim().length > 0) return true;
+            }
+            while (walk && walk !== prev && !walk.previousSibling) walk = walk.parentNode;
+            walk = walk && walk !== prev ? walk.previousSibling : null;
+          }
+          continue;
+        }
+        if (prev.textContent.trim().length > 0 || prev.querySelector('img')) return true;
+      } else if (prev.nodeType === Node.TEXT_NODE && prev.textContent) {
+        const nl = prev.textContent.lastIndexOf('\n');
+        if (nl >= 0) return prev.textContent.slice(nl + 1).trim().length > 0;
+        if (prev.textContent.trim().length > 0) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function splitSiblingsAtBreak(firstSibling) {
+  const sameLine = [];
+  const afterBreak = [];
+  let broken = false;
+  for (let sib = firstSibling; sib; ) {
+    const next = sib.nextSibling;
+    if (!broken && sib.nodeType === Node.ELEMENT_NODE && sib.tagName === 'BR') {
+      sib.remove();
+      broken = true;
+    } else if (!broken && sib.nodeType === Node.ELEMENT_NODE && blockTags.has(sib.tagName)) {
+      broken = true;
+      afterBreak.push(sib);
+    } else if (broken) {
+      afterBreak.push(sib);
+    } else {
+      sameLine.push(sib);
+    }
+    sib = next;
+  }
+  return { sameLine, afterBreak, broken };
+}
+
+function appendTrailingBlock(anchor, tagName, nodes) {
+  if (!nodes.some(n => n.nodeType !== Node.TEXT_NODE || n.textContent.length > 0)) return;
+  const afterBlock = document.createElement(tagName.toLowerCase());
+  afterBlock.append(...nodes);
+  anchor.after(afterBlock);
+}
+
 function maybeConvertChecklistShortcut(container, editCallback) {
   const sel = window.getSelection();
   if (!sel?.rangeCount || !sel.isCollapsed) return;
@@ -668,6 +732,7 @@ function maybeConvertChecklistShortcut(container, editCallback) {
   const done = match[1] && match[1] !== ' ' ? 'true' : 'false';
   const li = node.parentElement?.closest?.('li');
   if (li && container.contains(li)) {
+    if (hasInlineBeforeOnLine(node, li)) return;
     ensureUlParent([li]);
     li.setAttribute('data-done', done);
     node.textContent = rest;
@@ -692,6 +757,7 @@ function maybeConvertChecklistShortcut(container, editCallback) {
       topBlock = topBlock.parentElement;
     }
     const directBlock = topBlock && topBlock.parentElement === container && /^(DIV|P)$/.test(topBlock.tagName) ? topBlock : null;
+    if (hasInlineBeforeOnLine(node, directBlock || container)) return;
     const ul = document.createElement('ul');
     const item = document.createElement('li');
     item.setAttribute('data-done', done);
@@ -702,35 +768,54 @@ function maybeConvertChecklistShortcut(container, editCallback) {
       const hasPreceding = hasContentBefore(node, directBlock);
       node.textContent = rest;
       if (!hasPreceding) {
-        while (directBlock.firstChild) item.append(directBlock.firstChild);
+        const { sameLine, afterBreak } = splitSiblingsAtBreak(directBlock.firstChild);
+        item.append(...sameLine);
         if (!rest && !item.textContent.length && !item.querySelector('br,img')) node.after(document.createElement('br'));
         directBlock.replaceWith(ul);
+        appendTrailingBlock(ul, directBlock.tagName, afterBreak);
       } else if (!hasContentBefore(node, branch)) {
         const prevBr = branch.previousSibling?.nodeName === 'BR' ? branch.previousSibling : null;
-        const tail = [];
-        for (let sib = branch.nextSibling; sib; sib = sib.nextSibling) tail.push(sib);
+        const { sameLine, afterBreak } = splitSiblingsAtBreak(branch.nextSibling);
         if (prevBr) prevBr.remove();
-        item.append(branch, ...tail);
+        item.append(branch, ...sameLine);
         if (!rest && !item.textContent.length && !item.querySelector('br,img')) node.after(document.createElement('br'));
         directBlock.after(ul);
+        appendTrailingBlock(ul, directBlock.tagName, afterBreak);
       } else {
         const prevBr = node.previousSibling?.nodeName === 'BR' ? node.previousSibling : null;
-        const tail = [];
-        for (let sib = node.nextSibling; sib; sib = sib.nextSibling) tail.push(sib);
         if (prevBr) prevBr.remove();
+        let { sameLine, afterBreak, broken } = splitSiblingsAtBreak(node.nextSibling);
+        let hitBreak = broken;
         let wrapped = node;
+        let afterNodes = [];
         let cur = node.parentElement;
         while (cur && cur !== directBlock) {
           const clone = cur.cloneNode(false);
-          clone.append(wrapped, ...tail);
-          tail.length = 0;
-          for (let sib = cur.nextSibling; sib; sib = sib.nextSibling) tail.push(sib);
+          clone.append(wrapped, ...sameLine);
           wrapped = clone;
+          if (afterNodes.length || afterBreak.length) {
+            const afterClone = cur.cloneNode(false);
+            afterClone.append(...afterNodes, ...afterBreak);
+            afterNodes = [afterClone];
+          }
+          if (hitBreak) {
+            sameLine = [];
+            afterBreak = [];
+            for (let sib = cur.nextSibling; sib; ) {
+              const next = sib.nextSibling;
+              afterBreak.push(sib);
+              sib = next;
+            }
+          } else {
+            ({ sameLine, afterBreak, broken } = splitSiblingsAtBreak(cur.nextSibling));
+            if (broken) hitBreak = true;
+          }
           cur = cur.parentElement;
         }
-        item.append(wrapped, ...tail);
+        item.append(wrapped, ...sameLine);
         if (!rest && !item.textContent.length && !item.querySelector('br,img')) node.after(document.createElement('br'));
         directBlock.after(ul);
+        appendTrailingBlock(ul, directBlock.tagName, [...afterNodes, ...afterBreak]);
       }
     } else {
       let branch = node;
@@ -739,10 +824,16 @@ function maybeConvertChecklistShortcut(container, editCallback) {
       if (prevBr) prevBr.remove();
       node.textContent = rest;
       const inlineTail = [];
+      let trailingBr = null;
       for (let sib = branch.nextSibling; sib; sib = sib.nextSibling) {
-        if (sib.nodeType === Node.ELEMENT_NODE && (sib.tagName === 'BR' || blockTags.has(sib.tagName))) break;
+        if (sib.nodeType === Node.ELEMENT_NODE && sib.tagName === 'BR') {
+          trailingBr = sib;
+          break;
+        }
+        if (sib.nodeType === Node.ELEMENT_NODE && blockTags.has(sib.tagName)) break;
         inlineTail.push(sib);
       }
+      if (trailingBr?.nextSibling) trailingBr.remove();
       branch.before(ul);
       item.append(branch, ...inlineTail);
       if (!rest && !item.textContent.length && !item.querySelector('br,img')) node.after(document.createElement('br'));
@@ -809,38 +900,99 @@ function handleChecklistEnter(event, container, editCallback) {
   if (event.key !== 'Enter' || event.shiftKey || event.metaKey || event.ctrlKey || event.isComposing || event.keyCode === 229) return false;
   const sel = window.getSelection();
   if (!sel?.rangeCount) return false;
-  const anchor = sel.getRangeAt(0).startContainer;
+  const range = sel.getRangeAt(0);
+  const anchor = range.startContainer;
   let li = resolveChecklistLi(container, sel);
-  if (!li && anchor.nodeType === Node.TEXT_NODE && container.contains(anchor)) {
-    const lineMatch = anchor.textContent.match(checklistLineRe);
-    if (lineMatch) {
-      event.preventDefault();
-      event.stopImmediatePropagation?.();
-      const block = anchor.parentElement && anchor.parentElement !== container ? anchor.parentElement : null;
-      const ul = document.createElement('ul');
-      li = document.createElement('li');
-      li.setAttribute('data-done', lineMatch[2] === ' ' ? 'false' : 'true');
-      li.textContent = anchor.textContent.replace(/^\s*[-*]\s*\[[ xX✓]\]\s+/, '');
-      const nextLi = document.createElement('li');
-      nextLi.setAttribute('data-done', 'false');
-      nextLi.append(document.createElement('br'));
-      ul.append(li, nextLi);
-      if (block && block.parentElement === container && !anchor.previousSibling && !anchor.nextSibling) block.replaceWith(ul);
-      else anchor.replaceWith(ul);
-      const nextRange = document.createRange();
-      nextRange.setStart(nextLi, 0);
-      nextRange.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(nextRange);
-      editCallback();
-      return true;
+  if (!li && container.contains(anchor)) {
+    const anchorEl = anchor.nodeType === Node.TEXT_NODE ? anchor.parentElement : anchor;
+    const forbidden = anchorEl?.closest?.('li,pre,blockquote');
+    if (!forbidden || !container.contains(forbidden)) {
+      let topBlock = anchorEl;
+      while (topBlock && topBlock !== container && topBlock.parentElement !== container) {
+        topBlock = topBlock.parentElement;
+      }
+      const directBlock = topBlock && topBlock.parentElement === container && /^(DIV|P)$/.test(topBlock.tagName) ? topBlock : null;
+      const scope = directBlock || container;
+      if (range.collapsed || scope.contains(range.endContainer)) {
+        let branch = anchor === scope
+          ? (scope.childNodes[range.startOffset] || scope.childNodes[range.startOffset - 1] || null)
+          : anchor;
+        while (branch && branch.parentNode !== scope) branch = branch.parentNode;
+        const isLineBreak = n => n?.nodeType === Node.ELEMENT_NODE && (n.tagName === 'BR' || blockTags.has(n.tagName));
+        if (branch && !isLineBreak(branch)) {
+          let lineFirst = branch;
+          while (lineFirst.previousSibling && !isLineBreak(lineFirst.previousSibling)) {
+            lineFirst = lineFirst.previousSibling;
+          }
+          const lineNodes = [];
+          for (let cur = lineFirst; cur && !isLineBreak(cur); cur = cur.nextSibling) {
+            lineNodes.push(cur);
+          }
+          const lineText = lineNodes.map(n => n.textContent).join('');
+          const lineMatch = lineText.match(checklistLineRe);
+          if (lineMatch) {
+            event.preventDefault();
+            event.stopImmediatePropagation?.();
+            const prefixLen = lineText.match(/^\s*[-*]\s*\[[ xX✓]\]\s+/)?.[0].length || 0;
+            const prevBr = lineFirst.previousSibling?.nodeName === 'BR' ? lineFirst.previousSibling : null;
+            const lastLineNode = lineNodes.at(-1);
+            const afterBreak = directBlock ? splitSiblingsAtBreak(lastLineNode.nextSibling).afterBreak : [];
+            const trailingBr = !directBlock && lastLineNode.nextSibling?.nodeName === 'BR' ? lastLineNode.nextSibling : null;
+            const ul = document.createElement('ul');
+            li = document.createElement('li');
+            li.setAttribute('data-done', lineMatch[2] === ' ' ? 'false' : 'true');
+            const nextLi = document.createElement('li');
+            nextLi.setAttribute('data-done', 'false');
+            const preCursorRange = document.createRange();
+            preCursorRange.setStartBefore(lineFirst);
+            preCursorRange.setEnd(range.startContainer, range.startOffset);
+            const cursorOffset = preCursorRange.toString().length;
+            if (cursorOffset >= prefixLen) {
+              if (!range.collapsed) range.deleteContents();
+              const tailRange = document.createRange();
+              tailRange.setStart(range.startContainer, range.startOffset);
+              tailRange.setEndAfter(lastLineNode);
+              const tailFrag = tailRange.extractContents();
+              if (tailFrag.textContent.length || tailFrag.querySelector?.('img')) nextLi.append(tailFrag);
+            }
+            if (!directBlock) lineFirst.before(ul);
+            for (const part of lineNodes) {
+              if (part.parentNode === scope) li.append(part);
+            }
+            if (prefixLen > 0) stripLeadingChars(li, prefixLen);
+            while (li.firstChild?.nodeType === Node.ELEMENT_NODE && !li.firstChild.textContent && !li.firstChild.querySelector('img,br')) {
+              li.firstChild.remove();
+            }
+            if (!li.textContent.length && !li.querySelector('img')) li.append(document.createElement('br'));
+            if (!nextLi.firstChild) nextLi.append(document.createElement('br'));
+            ul.append(li, nextLi);
+            if (directBlock) {
+              if (prevBr) prevBr.remove();
+              const hasBefore = [...directBlock.childNodes].some(n => n.nodeType !== Node.TEXT_NODE || n.textContent.length > 0);
+              if (hasBefore) directBlock.after(ul);
+              else directBlock.replaceWith(ul);
+              appendTrailingBlock(ul, directBlock.tagName, afterBreak);
+            } else {
+              if (prevBr) prevBr.remove();
+              if (trailingBr?.nextSibling) trailingBr.remove();
+            }
+            const nextRange = document.createRange();
+            nextRange.setStart(nextLi, 0);
+            nextRange.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(nextRange);
+            editCallback();
+            return true;
+          }
+        }
+      }
     }
   }
   if (!li || !container.contains(li)) return false;
   event.preventDefault();
   event.stopImmediatePropagation?.();
   const isEmpty = !li.textContent.trim() && !li.querySelector('img');
-  if (isEmpty) {
+  if (range.collapsed && isEmpty) {
     const ul = li.parentElement;
     const div = document.createElement('div');
     div.dataset.exitCheck = '1';
@@ -866,7 +1018,6 @@ function handleChecklistEnter(event, container, editCallback) {
     editCallback();
     return true;
   }
-  const range = sel.getRangeAt(0);
   const nextLi = document.createElement('li');
   nextLi.setAttribute('data-done', 'false');
   if (li.contains(range.endContainer)) {
@@ -876,6 +1027,26 @@ function handleChecklistEnter(event, container, editCallback) {
     tailRange.setEnd(li, li.childNodes.length);
     const tailFrag = tailRange.extractContents();
     if (tailFrag.textContent.length || tailFrag.querySelector?.('img')) nextLi.append(tailFrag);
+  } else if (!range.collapsed) {
+    const endEl = range.endContainer.nodeType === Node.TEXT_NODE ? range.endContainer.parentElement : range.endContainer;
+    let endBlock = endEl?.closest?.('li') || null;
+    if (!endBlock || !container.contains(endBlock)) {
+      let cur = endEl;
+      while (cur && cur !== container && cur.parentElement !== container) cur = cur.parentElement;
+      endBlock = cur && cur.parentElement === container && /^(DIV|P)$/.test(cur.tagName) ? cur : null;
+    }
+    if (!li.contains(range.startContainer)) range.setStart(li, 0);
+    range.deleteContents();
+    if (endBlock && endBlock !== li && container.contains(endBlock)) {
+      if (endBlock.textContent.length || endBlock.querySelector?.('img')) {
+        while (endBlock.firstChild) nextLi.append(endBlock.firstChild);
+      }
+      const endParent = endBlock.parentElement;
+      endBlock.remove();
+      if (endParent && endParent !== container && /^(UL|OL|DIV|P)$/.test(endParent.tagName) && !endParent.childNodes.length) {
+        endParent.remove();
+      }
+    }
   }
   if (!li.textContent.length && !li.querySelector('img')) li.append(document.createElement('br'));
   if (!nextLi.firstChild) nextLi.append(document.createElement('br'));
@@ -931,6 +1102,15 @@ function syncInline() {
     inlineEdit.isNew = false;
     selection = { kind: 'cards', ids: new Set([node.id]) };
     if (CanvasViews.ensureVisible([node.id])) render();
+    else {
+      hierarchy = CanvasLayout.tree(board().nodes, board().edges);
+      renderEdges();
+      renderSelection();
+      CanvasInspector?.refresh?.();
+      if (!CanvasViews?.isDragging?.()) CanvasViews?.refresh?.();
+    }
+  } else {
+    CanvasInspector?.refresh?.();
   }
   queueSave();
 }
@@ -983,6 +1163,7 @@ function cancelInline() {
 }
 
 function openInline(node, { isNew = false, parent = null, focusBody = false, triggerKey = null } = {}) {
+  if (!node || (!isNew && !board().nodes.includes(node))) return;
   if (inlineEdit?.node.id === node.id) {
     (focusBody ? inlineEdit.bodyEditor : inlineEdit.titleInput).focus({ preventScroll: true });
     return;
@@ -995,6 +1176,7 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
   closeContextMenu();
   hideGlancePreview();
   if (isNew) {
+    selection = noSelection();
     if (!board().nodes.includes(node) && !cardIndex.has(node.id)) {
       const createdView = createCardView(node.id);
       createdView.element.dataset.tone = node.tone;
@@ -1004,7 +1186,6 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
     }
   } else {
     selection = { kind: 'cards', ids: new Set([node.id]) };
-    renderSelection();
   }
   const view = cardIndex.get(node.id);
   if (!view) return openNote(node, isNew, parent);
@@ -1090,10 +1271,12 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
   const positionInlineTonePopover = () => {
     if (inlineTonePopover.hidden) return;
     const anchorRect = toneBtn.getBoundingClientRect();
-    const popW = inlineTonePopover.offsetWidth || 236;
-    const popH = inlineTonePopover.offsetHeight || 220;
-    const left = clamp(anchorRect.left + anchorRect.width / 2 - popW / 2, 16, Math.max(16, window.innerWidth - popW - 16));
     const topMin = chromeTopLimit();
+    const maxH = Math.max(80, Math.floor(window.innerHeight - topMin - 16));
+    inlineTonePopover.style.maxHeight = maxH + 'px';
+    const popW = inlineTonePopover.offsetWidth || 236;
+    const popH = inlineTonePopover.offsetHeight || Math.min(220, maxH);
+    const left = clamp(anchorRect.left + anchorRect.width / 2 - popW / 2, 16, Math.max(16, window.innerWidth - popW - 16));
     const above = anchorRect.top - popH - 8;
     const below = anchorRect.bottom + 8;
     const preferAbove = above >= topMin;
@@ -1196,6 +1379,8 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
     },
   };
   renderSelection();
+  CanvasInspector?.refresh?.();
+  if (!CanvasViews?.isDragging?.()) CanvasViews?.refresh?.();
 
   let suppressKey = triggerKey ? triggerKey.toLowerCase() : null;
   const initialTitleValue = node.title;
@@ -1409,6 +1594,7 @@ function removeSelected() {
   const ids = new Set(noteIds());
   const edge = chosenEdge();
   if (!ids.size && !edge) return;
+  closeContextMenu();
   hoveredCardId = null;
   hideGlancePreview();
   checkpoint();

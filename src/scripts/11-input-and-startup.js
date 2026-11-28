@@ -801,6 +801,10 @@ function addContextDivider() {
 }
 
 function openContextMenu(event) {
+  if (gesture) {
+    event.preventDefault();
+    return;
+  }
   if (modalOpen() || layoutDraft || inlineEdit) return;
   event.preventDefault();
   closePopover();
@@ -816,16 +820,19 @@ function openContextMenu(event) {
   if (cardId) {
     if (!noteIds().includes(cardId)) setSelected([cardId]);
     const selectedNodes = noteIds().map(nodeBy).filter(Boolean);
+    if (!selectedNodes.length) return;
     const single = selectedNodes.length === 1 ? selectedNodes[0] : null;
     const hasSubBoard = !!(single?.subBoardId && workspace.boards.some(b => b.id === single.subBoardId));
     if (single) {
       if (hasSubBoard) {
-        addContextItem('进入子画布', () => switchBoard(single.subBoardId));
+        addContextItem('进入子画布', () => {
+          if (board().nodes.includes(single) && workspace.boards.some(b => b.id === single.subBoardId)) switchBoard(single.subBoardId);
+        });
       }
-      addContextItem('原位编辑', () => openInline(single), { shortcut: '双击' });
-      addContextItem('大窗富文本 / 插图编辑', () => openNote(single));
-      addContextItem('添加子分支', () => addBranch(false), { shortcut: 'Tab' });
-      addContextItem('添加同级卡片', () => addBranch(true), { shortcut: 'Enter' });
+      addContextItem('原位编辑', () => { if (board().nodes.includes(single)) openInline(single); }, { shortcut: '双击' });
+      addContextItem('大窗富文本 / 插图编辑', () => { if (board().nodes.includes(single)) openNote(single); });
+      addContextItem('添加子分支', () => { if (board().nodes.includes(single)) addBranch(false); }, { shortcut: 'Tab' });
+      addContextItem('添加同级卡片', () => { if (board().nodes.includes(single)) addBranch(true); }, { shortcut: 'Enter' });
       addContextDivider();
     }
     const toneTitle = document.createElement('div');
@@ -848,7 +855,8 @@ function openContextMenu(event) {
       pill.append(createToneSwatch(spec.id), label);
       pill.addEventListener('click', () => {
         closeContextMenu();
-        setNodesTone(selectedNodes, spec.id);
+        const liveNodes = selectedNodes.filter(n => board().nodes.includes(n));
+        if (liveNodes.length) setNodesTone(liveNodes, spec.id);
         focusCanvas();
       });
       toneGrid.append(pill);
@@ -866,10 +874,12 @@ function openContextMenu(event) {
   } else if (edgeId) {
     setSelected([], edgeId);
     const edge = edgeBy(edgeId);
-    addContextItem('编辑连线说明', () => openText('edge', edge.label, edge.id));
+    if (!edge) return;
+    addContextItem('编辑连线说明', () => { if (board().edges.includes(edge)) openText('edge', edge.label, edge.id); });
     const currentStyle = edgeStyle(edge);
     const nextDash = currentStyle.dash === 'dashed' ? 'solid' : 'dashed';
     addContextItem(currentStyle.dash === 'dashed' ? '切换为实线' : '切换为虚线', () => {
+      if (!board().edges.includes(edge)) return;
       applyChange(() => {
         const inheritedDash = edgeStyle({ ...edge, style: undefined }).dash;
         const next = { ...edge.style };
@@ -879,7 +889,7 @@ function openContextMenu(event) {
         else delete edge.style;
       });
     });
-    addContextItem('调整连线样式', () => CanvasInspector.open(edge.kind === 'branch' ? 'branch' : 'link'));
+    addContextItem('调整连线样式', () => { if (board().edges.includes(edge)) CanvasInspector.open(edge.kind === 'branch' ? 'branch' : 'link'); });
     addContextDivider();
     addContextItem('删除连线', removeSelected, { shortcut: 'Del', danger: true });
   } else if (frameId) {
@@ -990,7 +1000,10 @@ viewport.addEventListener('pointerout', event => {
     if (hoveredCardId) { hoveredCardId = null; updateHoverHighlight(); }
   }
 });
-$('#palette-backdrop')?.addEventListener('click', closePopover);
+$('#palette-backdrop')?.addEventListener('click', () => {
+  closePopover();
+  focusCanvas();
+});
 viewport.addEventListener('contextmenu', openContextMenu);
 viewport.addEventListener('focusin', event => {
   const id = event.target.dataset.card;
@@ -1203,7 +1216,7 @@ document.addEventListener('keydown', event => {
     focusCanvas();
     return;
   }
-  if (layoutDraft || isTextInputEl(event.target)) return;
+  if (layoutDraft || !contextMenu.hidden || isTextInputEl(event.target)) return;
   if (mod) {
     if (key === 'z') {
       event.preventDefault();

@@ -1282,6 +1282,7 @@ const CanvasViews = (() => {
       }
     });
     panel.addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return;
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
       if (mod && key === 'k') return;

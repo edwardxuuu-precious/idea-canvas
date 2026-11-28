@@ -556,25 +556,67 @@ function trimBareUrlSuffix(url) {
   return [url.slice(0, end), url.slice(end)];
 }
 
-function appendLinkedText(container, text) {
-  const tokenRe = /\[([^\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|((?:(?!https?:\/\/)[^（()\s\n；·，。：])(?:(?!https?:\/\/)[^（()\n；·，。：])*)（(https?:\/\/[^\s）<>"']+)）|(https?:\/\/[^\s<>"'，。；：！？、【】《》「」『』（）\[\]]+)/gi;
+function appendExternalLink(container, href, label) {
+  const link = document.createElement('a');
+  link.href = href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.title = href;
+  link.textContent = label ? `${label} ↗` : compactUrlLabel(href);
+  container.append(link);
+}
+
+function scanMarkdownLink(text, start) {
+  if (text[start] !== '[') return null;
+  let bracketDepth = 1;
+  let j = start + 1;
+  while (j < text.length && bracketDepth > 0) {
+    const ch = text[j];
+    if (ch === '\n' || ch === '\r') return null;
+    if (ch === '[') {
+      bracketDepth++;
+      if (bracketDepth > 32) return null;
+    } else if (ch === ']') {
+      bracketDepth--;
+    }
+    if (bracketDepth > 0) j++;
+  }
+  if (bracketDepth !== 0) return null;
+  const label = text.slice(start + 1, j);
+  if (!label || text[j + 1] !== '(') return null;
+  const urlStart = j + 2;
+  if (!/^https?:\/\//i.test(text.slice(urlStart))) return null;
+  let parenDepth = 1;
+  let k = urlStart;
+  while (k < text.length && parenDepth > 0) {
+    const ch = text[k];
+    if (/[\s\u0000-\u001f\u007f]/.test(ch)) return null;
+    if (ch === '(') {
+      parenDepth++;
+      if (parenDepth > 32) return null;
+    } else if (ch === ')') {
+      parenDepth--;
+    }
+    if (parenDepth > 0) k++;
+  }
+  if (parenDepth !== 0) return null;
+  const href = safeExternalUrl(text.slice(urlStart, k));
+  return href ? { end: k + 1, label, href } : null;
+}
+
+function appendNonMarkdownLinks(container, text) {
+  const tokenRe = /((?:(?!https?:\/\/)[^（()\s\n；·，。：])(?:(?!https?:\/\/)[^（()\n；·，。：])*)（(https?:\/\/[^\s）<>"']+)）|(https?:\/\/[^\s<>"'，。；：！？、【】《》「」『』（）\[\]]+)/gi;
   let lastIndex = 0;
   for (const match of text.matchAll(tokenRe)) {
     const start = match.index;
     if (start > lastIndex) container.append(text.slice(lastIndex, start));
-    const label = match[1] || match[3]?.trim() || '';
-    let rawUrl = match[2] || match[4] || match[5];
+    const label = match[1]?.trim() || '';
+    let rawUrl = match[2] || match[3];
     let suffix = '';
-    if (match[5]) [rawUrl, suffix] = trimBareUrlSuffix(rawUrl);
+    if (match[3]) [rawUrl, suffix] = trimBareUrlSuffix(rawUrl);
     const href = safeExternalUrl(rawUrl);
     if (href) {
-      const link = document.createElement('a');
-      link.href = href;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.title = href;
-      link.textContent = label ? `${label} ↗` : compactUrlLabel(href);
-      container.append(link);
+      appendExternalLink(container, href, label);
       if (suffix) container.append(suffix);
     } else {
       container.append(match[0]);
@@ -582,6 +624,24 @@ function appendLinkedText(container, text) {
     lastIndex = start + match[0].length;
   }
   if (lastIndex < text.length) container.append(text.slice(lastIndex));
+}
+
+function appendLinkedText(container, text) {
+  let plainStart = 0;
+  let idx = text.indexOf('[');
+  while (idx !== -1) {
+    if (text.indexOf('](', idx) === -1) break;
+    const md = scanMarkdownLink(text, idx);
+    if (md) {
+      if (idx > plainStart) appendNonMarkdownLinks(container, text.slice(plainStart, idx));
+      appendExternalLink(container, md.href, md.label);
+      plainStart = md.end;
+      idx = text.indexOf('[', plainStart);
+    } else {
+      idx = text.indexOf('[', idx + 1);
+    }
+  }
+  if (plainStart < text.length) appendNonMarkdownLinks(container, text.slice(plainStart));
 }
 
 function renderPlainCardBody(container, text) {
@@ -1169,10 +1229,12 @@ function positionSelectionSubPopover() {
   const entry = selectionSubPopovers[openSelectionSubPopover];
   if (!entry || entry.panel.hidden || $('#selection-tools').hidden) return;
   const anchorRect = entry.toggle.getBoundingClientRect();
-  const popW = entry.panel.offsetWidth || 224;
-  const popH = entry.panel.offsetHeight || 180;
-  const left = clamp(anchorRect.left + anchorRect.width / 2 - popW / 2, 16, Math.max(16, window.innerWidth - popW - 16));
   const topMin = chromeTopLimit();
+  const maxH = Math.max(80, Math.floor(window.innerHeight - topMin - 16));
+  entry.panel.style.maxHeight = maxH + 'px';
+  const popW = entry.panel.offsetWidth || 224;
+  const popH = entry.panel.offsetHeight || Math.min(180, maxH);
+  const left = clamp(anchorRect.left + anchorRect.width / 2 - popW / 2, 16, Math.max(16, window.innerWidth - popW - 16));
   const above = anchorRect.top - popH - 8;
   const below = anchorRect.bottom + 8;
   const top = above >= topMin ? above : clamp(below, topMin, Math.max(topMin, window.innerHeight - popH - 16));

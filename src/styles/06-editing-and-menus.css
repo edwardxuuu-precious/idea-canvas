@@ -199,6 +199,7 @@
 }
 .selection-subpopover {
   position: fixed; z-index: 28; width: 224px; padding: 6px;
+  overflow-y: auto; overscroll-behavior: contain;
 }
 .selection-subpopover .menu-item { min-height: 32px; padding: 5px 9px; font-size: 12.5px; }
 .tone-popover { width: 244px; }

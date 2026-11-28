@@ -20,7 +20,7 @@ function loadFrontendModules() {
   const factory = new Function(
     'clamp',
     'richContent',
-    `${richSrc}\n${dataSrc}\n${layoutModuleSrc}\n${curveModuleSrc}\n${parseMdSrc}\nreturn { utf8Slice, safeExternalUrl, cleanSourceUrl, CanvasData, CanvasLayout, linkCurve, routedBranchCurve, branchEdgeCurve, parseMarkdownTree };`,
+    `${richSrc}\n${dataSrc}\n${layoutModuleSrc}\n${curveModuleSrc}\n${parseMdSrc}\nreturn { trimUnicode, utf8Slice, safeExternalUrl, cleanSourceUrl, CanvasData, CanvasLayout, linkCurve, routedBranchCurve, branchEdgeCurve, parseMarkdownTree };`,
   );
   const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
   const richContent = (html) => ({ text: String(html || ''), html: String(html || '') });
@@ -28,7 +28,7 @@ function loadFrontendModules() {
 }
 
 const {
-  utf8Slice, safeExternalUrl, cleanSourceUrl, CanvasData, CanvasLayout, linkCurve, routedBranchCurve, branchEdgeCurve, parseMarkdownTree,
+  trimUnicode, utf8Slice, safeExternalUrl, cleanSourceUrl, CanvasData, CanvasLayout, linkCurve, routedBranchCurve, branchEdgeCurve, parseMarkdownTree,
 } = loadFrontendModules();
 
 test('CanvasData.parse migrates legacy default appearance and preserves valid subBoard links', () => {
@@ -2123,6 +2123,12 @@ test('Round-2: extractToSubBoard preserves frames, invalidateCrossBoardUndo drop
           if (typeof it === 'object' && it) { it.parentNode = node; node.children.push(it); node.childNodes.push(it); }
         }
       },
+      prepend(...items) {
+        const objs = items.filter((it) => typeof it === 'object' && it);
+        for (const it of objs) it.parentNode = node;
+        node.children.unshift(...objs);
+        node.childNodes.unshift(...objs);
+      },
       replaceChildren(...items) { node.children.length = 0; node.childNodes.length = 0; node.append(...items); },
       addEventListener(ev, fn) { (node.listeners[ev] ||= []).push(fn); },
       querySelectorAll(sel) {
@@ -2202,4 +2208,251 @@ test('Round-2: extractToSubBoard preserves frames, invalidateCrossBoardUndo drop
   const hLines = mBoard.settings.guides.filter((g) => g.kind === 'line' && g.y === g.y2);
   expect(hLines.length).toBe(3); // 1 status + 1 empty row => 3 horizontal grid lines (was 4)
   expect(mNodes[1].y).toBeLessThan(initialY2);
+});
+
+test('Round-3 (R3-F1, R3-F10): canonical 3-way URL contract and balanced-delimiter markdown link scanner', () => {
+  expect(trimUnicode('\u200B\u0085\uFEFF  有效  \u200B\uFEFF')).toBe('有效');
+  expect(cleanSourceUrl('\u200b')).toBe('');
+  expect(cleanSourceUrl('\u0085')).toBe('');
+  expect(cleanSourceUrl('\uFEFF')).toBe('');
+  expect(cleanSourceUrl('\u200bjavascript:alert(1)')).toBe('');
+  expect(safeExternalUrl('\u200bjavascript:alert(1)')).toBeNull();
+  expect(safeExternalUrl('https:///path')).toBeNull();
+  expect(safeExternalUrl('https://?q=1')).toBeNull();
+  expect(safeExternalUrl('https://#frag')).toBeNull();
+  expect(cleanSourceUrl('https:///path')).toBe('');
+  expect(safeExternalUrl('https://example.com\\evil')).toBeNull();
+  expect(cleanSourceUrl('https://example.com\\evil')).toBe('');
+  expect(safeExternalUrl('https://example.com/a\u200Bb')).toBeNull();
+  expect(safeExternalUrl('https://example.com/a\u0085b')).toBeNull();
+  expect(safeExternalUrl('https://example.com/a\uFEFFb')).toBeNull();
+  expect(safeExternalUrl('\u200Bhttps://example.com/ok\uFEFF')).toBe('https://example.com/ok');
+  expect(cleanSourceUrl('docs/foo:bar.md')).toBe('docs/foo:bar.md');
+  expect(cleanSourceUrl(' ' + 'a'.repeat(4096))).toBe('');
+  expect(cleanSourceUrl('\thttps://example.com')).toBe('');
+
+  const renderSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/07-render.js', import.meta.url)), 'utf8');
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const linkStart = renderSrc.indexOf('function compactUrlLabel(');
+  const linkEnd = renderSrc.indexOf('function renderPlainCardBody(');
+  const fakeDoc = {
+    createElement: (tag) => ({ tagName: tag.toUpperCase(), href: '', target: '', rel: '', title: '', textContent: '' }),
+  };
+  const { appendLinkedText } = new Function(
+    'document',
+    `${richSrc}\n${renderSrc.slice(linkStart, linkEnd)}\nreturn { appendLinkedText };`,
+  )(fakeDoc);
+  const runLinkify = (text) => {
+    const out = [];
+    appendLinkedText({ append: (...items) => out.push(...items) }, text);
+    return out;
+  };
+
+  const nestedBrackets = runLinkify('见 [数组 [1]](https://example.com/arr) 结束');
+  expect(nestedBrackets.length).toBe(3);
+  expect(nestedBrackets[0]).toBe('见 ');
+  expect(nestedBrackets[1].href).toBe('https://example.com/arr');
+  expect(nestedBrackets[1].textContent).toBe('数组 [1] ↗');
+  expect(nestedBrackets[2]).toBe(' 结束');
+
+  const nestedParens = runLinkify('见 [嵌套括号](https://en.wikipedia.org/wiki/Foo_(a_(b))) 结束');
+  expect(nestedParens.length).toBe(3);
+  expect(nestedParens[1].href).toBe('https://en.wikipedia.org/wiki/Foo_(a_(b))');
+  expect(nestedParens[1].textContent).toBe('嵌套括号 ↗');
+
+  const outerBracket = runLinkify('[外层 [内层](https://example.com/in)]');
+  expect(outerBracket.length).toBe(3);
+  expect(outerBracket[0]).toBe('[外层 ');
+  expect(outerBracket[1].href).toBe('https://example.com/in');
+  expect(outerBracket[1].textContent).toBe('内层 ↗');
+  expect(outerBracket[2]).toBe(']');
+
+  expect(runLinkify('[bad](https:///evil)').every((x) => typeof x === 'string')).toBe(true);
+  expect(runLinkify('[bad](https://example.com\\x)').every((x) => typeof x === 'string')).toBe(true);
+  const pathological = runLinkify('['.repeat(2000) + '](https://example.com/p)');
+  expect(pathological.length).toBeGreaterThan(0);
+});
+
+test('Round-3 (R3-F3, R3-F4, R3-F10): Inspector preserves pinned matrix guides, defers rebuild for focused controls, and honors IME guards', async () => {
+  const inspSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/05-inspector.js', import.meta.url)), 'utf8');
+  const viewsSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/06-views.js', import.meta.url)), 'utf8');
+
+  const mNodes = [
+    { id: 'm1', x: 0, y: 0, w: 180, h: 80, tone: 'idea', status: 's1', title: 'M1', body: '' },
+    { id: 'm2', x: 0, y: 200, w: 180, h: 80, tone: 'idea', status: 's2', title: 'M2', body: '' },
+  ];
+  const mStatuses = [
+    { id: 's1', name: '待办', color: '#ad7429', icon: '○' },
+    { id: 's2', name: '完成', color: '#3d7c61', icon: '✓' },
+  ];
+  const initialMatrix = CanvasLayout.compute(mNodes, [], { mode: 'matrix', rows: 'status', columns: 'tone', statuses: mStatuses, nodeGap: 24, levelGap: 76 });
+  for (const n of mNodes) {
+    Object.assign(n, initialMatrix.positions.get(n.id));
+    n.pinned = true;
+  }
+  const mBoard = {
+    id: 'mb', name: 'M', view: null, nodes: mNodes, edges: [],
+    settings: {
+      ...CanvasData.newSettings(),
+      statuses: mStatuses,
+      layout: { mode: 'matrix', rows: 'status', columns: 'tone', nodeGap: 24, levelGap: 76, rootId: null },
+      guides: structuredClone(initialMatrix.guides),
+    },
+  };
+  let selectedIds = ['m1'];
+  const makeNode = (tag = 'div') => {
+    const node = {
+      tagName: tag.toUpperCase(), hidden: false, children: [], childNodes: [], dataset: {},
+      style: {}, listeners: {}, attrs: {}, className: '', textContent: '', value: '',
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      setAttribute(k, v) { node.attrs[k] = v; },
+      append(...items) {
+        for (const it of items) {
+          if (typeof it === 'object' && it) { it.parentNode = node; node.children.push(it); node.childNodes.push(it); }
+        }
+      },
+      prepend(...items) {
+        const objs = items.filter((it) => typeof it === 'object' && it);
+        for (const it of objs) it.parentNode = node;
+        node.children.unshift(...objs);
+        node.childNodes.unshift(...objs);
+      },
+      replaceChildren(...items) { node.children.length = 0; node.childNodes.length = 0; node.append(...items); },
+      addEventListener(ev, fn) { (node.listeners[ev] ||= []).push(fn); },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (cur) => {
+          for (const ch of cur.children || []) {
+            if (sel === 'details[open]' && ch.tagName === 'DETAILS' && ch.open) out.push(ch);
+            else if (sel === '[data-inspector-tab]' && ch.dataset?.inspectorTab) out.push(ch);
+            else if (sel === 'details[data-inspector-section]' && ch.tagName === 'DETAILS' && ch.dataset?.inspectorSection) out.push(ch);
+            else if (sel === 'button' && ch.tagName === 'BUTTON') out.push(ch);
+            else if (sel === 'input' && ch.tagName === 'INPUT') out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(node);
+        return out;
+      },
+      contains(target) {
+        if (target === node) return true;
+        return node.children.some((ch) => ch.contains?.(target));
+      },
+      focus() {},
+      blur() { if (fakeDoc.activeElement === node) fakeDoc.activeElement = null; },
+    };
+    return node;
+  };
+  const inspPanel = makeNode('aside');
+  const inspBody = makeNode('div');
+  const inspScope = makeNode('p');
+  inspPanel.append(inspBody, inspScope);
+  const inspSel = { '#inspector-panel': inspPanel, '#inspector-body': inspBody, '#inspector-scope': inspScope };
+  const fakeDoc = {
+    activeElement: null,
+    createElement: makeNode,
+    querySelector: (s) => inspSel[s] || null,
+    querySelectorAll: () => [],
+  };
+  const fakeWorkspace = { themes: [] };
+  const CanvasInspector = new Function('ctx', `with(ctx){\n${inspSrc}\nreturn CanvasInspector;\n}`)({
+    document: fakeDoc,
+    window: { addEventListener() {} },
+    $: (s) => inspSel[s] || null,
+    board: () => mBoard,
+    workspace: fakeWorkspace,
+    hierarchy: CanvasLayout.tree(mNodes, []),
+    noteIds: () => selectedIds,
+    chosenEdge: () => null,
+    nodeBy: (id) => mNodes.find((n) => n.id === id) || null,
+    edgeBy: () => null,
+    cardRect: (n) => n,
+    cardDefaultsFor: () => ({}),
+    coordinate: (v) => v,
+    shiftFoldedDescendants() {},
+    CanvasViews: { resetFrameBoxesForMoved() {} },
+    CanvasData, CanvasLayout,
+    applyChange: (fn) => { fn(); CanvasInspector.refresh(); },
+    scheduleMap() {}, toast() {},
+    isDarkHex: () => false, mixHex: (a) => a, nodeDepths: new Map(),
+    inlineEdit: null, finishInline() {},
+  });
+
+  // 1. R3-F3: deleting a status when all visible cards are pinned must NOT wipe matrix guides
+  CanvasInspector.mount();
+  CanvasInspector.open('state');
+  const delBtn = inspBody.querySelectorAll('button').find((b) => b.attrs['aria-label'] === '删除状态「待办」');
+  expect(delBtn).toBeDefined();
+  delBtn.listeners.click[0]({ stopPropagation() {} });
+  expect(mBoard.settings.statuses.map((s) => s.id)).toEqual(['s2']);
+  expect(mBoard.settings.guides.length).toBe(initialMatrix.guides.length);
+
+  // 2. R3-F4: refresh() defers DOM rebuild when focus is in an inspector <input> for the same binding, flushes on focusout, rebuilds on selection change
+  CanvasInspector.open('card');
+  const sizeInput = inspBody.querySelectorAll('input').find((i) => i.attrs['aria-label'] === '文字字号');
+  expect(sizeInput).toBeDefined();
+  const rootBefore = inspBody.children[0];
+  fakeDoc.activeElement = sizeInput;
+  mNodes[0].title = 'M1-Updated';
+  CanvasInspector.refresh();
+  expect(inspBody.children[0]).toBe(rootBefore);
+  expect(inspScope.textContent).toBe('M1-Updated');
+
+  fakeDoc.activeElement = null;
+  inspPanel.listeners.focusout[0]();
+  await new Promise((r) => setTimeout(r, 15));
+  expect(inspBody.children[0]).not.toBe(rootBefore);
+
+  const sizeInput2 = inspBody.querySelectorAll('input').find((i) => i.attrs['aria-label'] === '文字字号');
+  const rootBeforeSwitch = inspBody.children[0];
+  fakeDoc.activeElement = sizeInput2;
+  selectedIds = ['m2'];
+  CanvasInspector.refresh();
+  expect(inspBody.children[0]).not.toBe(rootBeforeSwitch);
+  expect(inspScope.textContent).toBe('M2');
+  fakeDoc.activeElement = null;
+
+  // 3. R3-F10: IME composition guards on Inspector panel keydown, commitOnEnter, and Views panel keydown
+  inspPanel.listeners.keydown[0]({ key: 'Escape', isComposing: true, keyCode: 229, target: { closest: () => null }, stopPropagation() {} });
+  expect(inspPanel.hidden).toBe(false);
+  inspPanel.listeners.keydown[0]({ key: 'Escape', isComposing: false, keyCode: 229, target: { closest: () => null }, stopPropagation() {} });
+  expect(inspPanel.hidden).toBe(false);
+
+  CanvasInspector.open('board');
+  const themeInput = inspBody.querySelectorAll('input').find((i) => i.attrs['aria-label'] === '新主题名称');
+  expect(themeInput).toBeDefined();
+  themeInput.value = '输入法未上屏';
+  themeInput.listeners.keydown[0]({ key: 'Enter', isComposing: false, keyCode: 229, preventDefault() {} });
+  expect(fakeWorkspace.themes.length).toBe(0);
+
+  const viewsPanel = makeNode('aside');
+  const viewsSel = {
+    '#views-panel': viewsPanel,
+    '#view-outline-list': makeNode('div'),
+    '#frames': makeNode('div'),
+    '#view-focus-strip': Object.assign(makeNode('div'), { hidden: true }),
+    '#view-filter-strip': Object.assign(makeNode('div'), { hidden: true }),
+  };
+  const CanvasViews = new Function('ctx', `with(ctx){\n${viewsSrc}\nreturn CanvasViews;\n}`)({
+    Element: class {},
+    document: { documentElement: { dataset: { chrome: 'light' } }, activeElement: null, querySelector: () => null, querySelectorAll: () => [] },
+    window: { addEventListener() {} },
+    $: (s) => viewsSel[s] || null,
+    controls: { 'view-options': { setAttribute() {} }, outline: { setAttribute() {} } },
+    board: () => mBoard,
+    hierarchy: CanvasLayout.tree(mNodes, []),
+    visibility: { hidden: new Set(), dimmed: new Set() },
+    cardRect: (n) => n, cardIndex: new Map(), nodeBy: () => null, noteIds: () => [], setSelected() {}, boundsOf: () => null,
+    coordinate: (v) => v, camera: { x: 0, y: 0, scale: 1 }, applyChange: (fn) => fn(), render() {},
+    CanvasLayout, CanvasData, CanvasInspector: { close() {} }, icon: () => '', toast() {}, focusCanvas() {},
+    animateCamera() {}, fitNodes() {}, capturePositions: () => new Map(), animatePositions() {},
+    layoutAnchor: () => null, titleOf: (n) => n.title, viewport: { classList: { remove() {}, contains: () => false, toggle() {} } },
+    scheduleMap() {}, inlineEdit: null,
+  });
+  CanvasViews.mount();
+  viewsPanel.hidden = false;
+  viewsPanel.listeners.keydown[0]({ key: 'Escape', isComposing: true, keyCode: 229, target: { closest: () => null }, stopPropagation() {}, preventDefault() {} });
+  expect(viewsPanel.hidden).toBe(false);
+  viewsPanel.listeners.keydown[0]({ key: 'Escape', isComposing: false, keyCode: 229, target: { closest: () => null }, stopPropagation() {}, preventDefault() {} });
+  expect(viewsPanel.hidden).toBe(false);
 });

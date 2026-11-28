@@ -47,7 +47,7 @@ const CanvasData = (() => {
   ];
   const isColor = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
   const listed = (value, choices, fallback) => choices.includes(value) ? value : fallback;
-  const asText = (value, limit) => typeof value === 'string' ? sliceChars(value.replace(/^[\s\u0085\u200B\uFEFF]+|[\s\u0085\u200B\uFEFF]+$/g, ''), limit) : '';
+  const asText = (value, limit) => typeof value === 'string' ? sliceChars(trimUnicode(value), limit) : '';
 
   function newAppearance() {
     return { background: '#f8f9fb', grid: 'none', gridColor: '#94a3b8', gridSize: 24, accent: '#0f766e',

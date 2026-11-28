@@ -339,9 +339,12 @@ final class CanvasApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     nonisolated static func sanitizeExportFilename(_ filename: String, kind: String) -> String {
         let fallback = "想法画布.\(kind)"
-        let tail = filename.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+        let tail = filename.unicodeScalars
+            .split(whereSeparator: { $0 == "/" || $0 == "\\" })
+            .last
+            .map { String(String.UnicodeScalarView($0)) } ?? ""
         let stripped = String(tail.unicodeScalars.filter { scalar in
-            scalar.value > 0x1F && scalar.value != 0x7F && scalar != ":"
+            scalar.value > 0x1F && scalar.value != 0x7F && scalar != ":" && scalar != "/" && scalar != "\\"
         })
         let trimmed = stripped.trimmingCharacters(in: exportFilenameTrimCharacters)
         let kindSuffix = ".\(kind)"
@@ -397,12 +400,16 @@ final class CanvasApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
         return result
     }
 
-    private nonisolated static func resolvedPath(_ url: URL) -> String {
+    private nonisolated static func splitPathComponents(_ path: String) -> [String] {
+        path.unicodeScalars
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map { String(String.UnicodeScalarView($0)) }
+    }
+
+    private nonisolated static func resolvedPath(_ url: URL, followFinalSymlink: Bool = true) -> String {
         let manager = FileManager.default
         var resolved: [String] = []
-        var pending: [String] = url.path.split(separator: "/", omittingEmptySubsequences: true)
-            .map(String.init)
-            .reversed()
+        var pending: [String] = splitPathComponents(url.path).reversed()
         var symlinkHops = 0
         let maxSymlinkHops = 40
 
@@ -413,6 +420,9 @@ final class CanvasApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
                 continue
             }
             resolved.append(part)
+            if !followFinalSymlink && pending.isEmpty {
+                continue
+            }
             let candidate = "/" + resolved.joined(separator: "/")
             var st = stat()
             if lstat(candidate, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK {
@@ -422,11 +432,10 @@ final class CanvasApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
                 }
                 symlinkHops += 1
                 resolved.removeLast()
-                if target.hasPrefix("/") {
+                if target.unicodeScalars.first == "/" {
                     resolved.removeAll(keepingCapacity: true)
                 }
-                let targetParts = target.split(separator: "/", omittingEmptySubsequences: true)
-                    .map(String.init)
+                let targetParts = splitPathComponents(target)
                 for component in targetParts.reversed() {
                     pending.append(component)
                 }
@@ -444,51 +453,62 @@ final class CanvasApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     nonisolated static func isExportDestination(_ destination: URL, insideRoot root: URL) -> Bool {
-        let resolvedDest = resolvedPath(destination)
         let resolvedRoot = resolvedPath(root)
-        let outputPath = resolvedDest.precomposedStringWithCanonicalMapping.lowercased()
-        let rootPath = resolvedRoot.precomposedStringWithCanonicalMapping.lowercased()
-        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
-        if outputPath == rootPath || outputPath.hasPrefix(prefix) {
-            return true
-        }
+        let normalizedRootComponents = splitPathComponents(resolvedRoot).map(normalizedPathComponent)
 
-        var rootAnchorParts = resolvedRoot.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        var rootAnchorParts = splitPathComponents(resolvedRoot)
         var rootTail: [String] = []
         var rootAnchorStat = stat()
+        var hasRootAnchor = false
         while true {
             let candidate = "/" + rootAnchorParts.joined(separator: "/")
             if stat(candidate, &rootAnchorStat) == 0 {
+                hasRootAnchor = true
                 break
             }
             guard let popped = rootAnchorParts.popLast() else {
-                return false
+                break
             }
             rootTail.append(popped)
         }
         rootTail.reverse()
         let normalizedRootTail = rootTail.map(normalizedPathComponent)
 
-        let destParts = resolvedDest.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        var probeStat = stat()
-        for count in stride(from: destParts.count, through: 0, by: -1) {
-            if destParts.count - count < normalizedRootTail.count { continue }
-            let probePath = "/" + destParts[..<count].joined(separator: "/")
-            if stat(probePath, &probeStat) == 0,
-               probeStat.st_dev == rootAnchorStat.st_dev,
-               probeStat.st_ino == rootAnchorStat.st_ino {
-                if normalizedRootTail.isEmpty {
-                    return true
-                }
-                let matchesTail = zip(destParts[count...], normalizedRootTail).allSatisfy {
-                    normalizedPathComponent($0) == $1
-                }
-                if matchesTail {
-                    return true
+        func isPathInsideRoot(_ candidatePath: String) -> Bool {
+            let destParts = splitPathComponents(candidatePath)
+            let normalizedDestComponents = destParts.map(normalizedPathComponent)
+            if normalizedDestComponents.count >= normalizedRootComponents.count
+                && zip(normalizedDestComponents, normalizedRootComponents).allSatisfy(==) {
+                return true
+            }
+            guard hasRootAnchor else { return false }
+            var probeStat = stat()
+            for count in stride(from: destParts.count, through: 0, by: -1) {
+                if destParts.count - count < normalizedRootTail.count { continue }
+                let probePath = "/" + destParts[..<count].joined(separator: "/")
+                if stat(probePath, &probeStat) == 0,
+                   probeStat.st_dev == rootAnchorStat.st_dev,
+                   probeStat.st_ino == rootAnchorStat.st_ino {
+                    if normalizedRootTail.isEmpty {
+                        return true
+                    }
+                    let matchesTail = zip(destParts[count...], normalizedRootTail).allSatisfy {
+                        normalizedPathComponent($0) == $1
+                    }
+                    if matchesTail {
+                        return true
+                    }
                 }
             }
+            return false
         }
-        return false
+
+        let resolvedDest = resolvedPath(destination, followFinalSymlink: true)
+        if isPathInsideRoot(resolvedDest) {
+            return true
+        }
+        let resolvedParentDest = resolvedPath(destination, followFinalSymlink: false)
+        return resolvedParentDest != resolvedDest && isPathInsideRoot(resolvedParentDest)
     }
 
     private func export(_ body: [String: Any], replyHandler: @escaping (Any?, String?) -> Void) {

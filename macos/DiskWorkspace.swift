@@ -145,7 +145,7 @@ private struct DiskSnapshot {
     init(_ bytes: Data) throws {
         guard !bytes.starts(with: [0xEF, 0xBB, 0xBF]),
               let json = String(data: bytes, encoding: .utf8),
-              !json.hasPrefix("\u{feff}") else {
+              json.unicodeScalars.first != "\u{feff}" else {
             throw CanvasValidationError("画布数据必须是 UTF-8 编码的 JSON。")
         }
         let workspace: Workspace
@@ -321,16 +321,17 @@ private struct DiskSnapshot {
         }
         let trimmed = url.trimmingCharacters(in: sourceLabelTrimCharacters)
         guard !trimmed.isEmpty else { return false }
-        if let scheme = asciiScheme(of: trimmed) {
-            let lowerScheme = scheme.lowercased()
-            let afterScheme = trimmed.dropFirst(scheme.count)
+        let bytes = Array(trimmed.utf8)[...]
+        if let scheme = asciiScheme(of: bytes) {
+            let lowerScheme = String(decoding: scheme, as: UTF8.self).lowercased()
+            let afterScheme = bytes.dropFirst(scheme.count)
             guard (lowerScheme == "http" || lowerScheme == "https"),
-                  afterScheme.hasPrefix("://") else {
+                  afterScheme.starts(with: [0x3A, 0x2F, 0x2F]) else {
                 return false
             }
             let rest = afterScheme.dropFirst(3)
             guard let firstAfterSlashes = rest.first,
-                  firstAfterSlashes != "/", firstAfterSlashes != "?", firstAfterSlashes != "#",
+                  firstAfterSlashes != 0x2F, firstAfterSlashes != 0x3F, firstAfterSlashes != 0x23,
                   !trimmed.unicodeScalars.contains(where: { sourceLabelTrimCharacters.contains($0) || $0 == "\\" }) else {
                 return false
             }
@@ -358,8 +359,8 @@ private struct DiskSnapshot {
         }
     }
 
-    private static func percentDecodeHost(_ host: Substring) -> String? {
-        let bytes = Array(host.utf8)
+    private static func percentDecodeHost(_ host: ArraySlice<UInt8>) -> String? {
+        let bytes = Array(host)
         var out: [UInt8] = []
         out.reserveCapacity(bytes.count)
         var index = 0
@@ -377,26 +378,38 @@ private struct DiskSnapshot {
         return String(bytes: out, encoding: .utf8)
     }
 
-    private static func validWHATWGAuthority(in afterSchemeSlashes: Substring) -> Bool {
-        let authorityEnd = afterSchemeSlashes.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" })
+    private static func hasASCIIPunycodePrefix(_ label: ArraySlice<UInt8>) -> Bool {
+        guard label.count >= 4 else { return false }
+        let i0 = label.startIndex
+        let i1 = label.index(after: i0)
+        let i2 = label.index(after: i1)
+        let i3 = label.index(after: i2)
+        return (label[i0] == 0x78 || label[i0] == 0x58)
+            && (label[i1] == 0x6E || label[i1] == 0x4E)
+            && label[i2] == 0x2D
+            && label[i3] == 0x2D
+    }
+
+    private static func validWHATWGAuthority(in afterSchemeSlashes: ArraySlice<UInt8>) -> Bool {
+        let authorityEnd = afterSchemeSlashes.firstIndex(where: { $0 == 0x2F || $0 == 0x3F || $0 == 0x23 })
             ?? afterSchemeSlashes.endIndex
         let authority = afterSchemeSlashes[..<authorityEnd]
-        let hostPort = authority.lastIndex(of: "@")
+        let hostPort = authority.lastIndex(of: 0x40)
             .map { authority[authority.index(after: $0)...] } ?? authority
         guard !hostPort.isEmpty else { return false }
-        if hostPort.hasPrefix("[") {
-            guard let closeBracket = hostPort.firstIndex(of: "]") else { return false }
+        if hostPort.first == 0x5B {
+            guard let closeBracket = hostPort.firstIndex(of: 0x5D) else { return false }
             let afterBracket = hostPort[hostPort.index(after: closeBracket)...]
             if !afterBracket.isEmpty {
-                guard afterBracket.hasPrefix(":"), validPort(afterBracket.dropFirst()) else {
+                guard afterBracket.first == 0x3A, validPort(afterBracket.dropFirst()) else {
                     return false
                 }
             }
             let ipv6 = hostPort[hostPort.index(after: hostPort.startIndex)..<closeBracket]
             return validWHATWGIPv6(ipv6)
         }
-        let host: Substring
-        if let colon = hostPort.firstIndex(of: ":") {
+        let host: ArraySlice<UInt8>
+        if let colon = hostPort.firstIndex(of: 0x3A) {
             guard colon > hostPort.startIndex,
                   validPort(hostPort[hostPort.index(after: colon)...]) else {
                 return false
@@ -407,14 +420,17 @@ private struct DiskSnapshot {
         }
         guard !host.isEmpty,
               let decodedHost = percentDecodeHost(host),
-              !decodedHost.isEmpty,
-              !decodedHost.utf8.contains(where: isForbiddenDomainByte) else {
+              !decodedHost.isEmpty else {
+            return false
+        }
+        let decodedBytes = Array(decodedHost.utf8)[...]
+        guard !decodedBytes.contains(where: isForbiddenDomainByte) else {
             return false
         }
         let asciiDomain: String
-        let isPureASCII = decodedHost.utf8.allSatisfy { $0 < 0x80 }
-        let hasPunycode = decodedHost.split(separator: ".", omittingEmptySubsequences: false)
-            .contains { $0.lowercased().hasPrefix("xn--") }
+        let isPureASCII = decodedBytes.allSatisfy { $0 < 0x80 }
+        let hasPunycode = decodedBytes.split(separator: 0x2E, omittingEmptySubsequences: false)
+            .contains(where: hasASCIIPunycodePrefix)
         if isPureASCII && !hasPunycode {
             asciiDomain = decodedHost.lowercased()
         } else {
@@ -424,8 +440,8 @@ private struct DiskSnapshot {
         return validWHATWGDomainOrIPv4(asciiDomain)
     }
 
-    private static func validWHATWGIPv6(_ input: Substring) -> Bool {
-        let bytes = Array(input.utf8)
+    private static func validWHATWGIPv6(_ input: ArraySlice<UInt8>) -> Bool {
+        let bytes = Array(input)
         var pieceIndex = 0
         var compress: Int?
         var index = 0
@@ -498,9 +514,9 @@ private struct DiskSnapshot {
         return compress != nil || pieceIndex == 8
     }
 
-    private static func parseWHATWGIPv4Number(_ part: Substring) -> UInt64? {
+    private static func parseWHATWGIPv4Number(_ part: ArraySlice<UInt8>) -> UInt64? {
         if part.isEmpty { return nil }
-        let bytes = Array(part.utf8)
+        let bytes = Array(part)
         var radix: UInt64 = 10
         var start = 0
         if bytes.count >= 2 && bytes[0] == 0x30 && (bytes[1] == 0x78 || bytes[1] == 0x58) {
@@ -535,17 +551,18 @@ private struct DiskSnapshot {
     }
 
     private static func validWHATWGDomainOrIPv4(_ asciiDomain: String) -> Bool {
-        guard !asciiDomain.isEmpty,
-              !asciiDomain.utf8.contains(where: isForbiddenDomainByte) else {
+        let bytes = Array(asciiDomain.utf8)[...]
+        guard !bytes.isEmpty,
+              !bytes.contains(where: isForbiddenDomainByte) else {
             return false
         }
-        var parts = asciiDomain.split(separator: ".", omittingEmptySubsequences: false)
-        if parts.last == "" {
+        var parts = bytes.split(separator: 0x2E, omittingEmptySubsequences: false)
+        if let lastPart = parts.last, lastPart.isEmpty {
             if parts.count == 1 { return true }
             parts.removeLast()
         }
         guard let last = parts.last else { return true }
-        let allDigits = !last.isEmpty && last.utf8.allSatisfy { (48...57).contains($0) }
+        let allDigits = !last.isEmpty && last.allSatisfy { (48...57).contains($0) }
         guard allDigits || parseWHATWGIPv4Number(last) != nil else { return true }
 
         guard parts.count <= 4 else { return false }
@@ -563,10 +580,10 @@ private struct DiskSnapshot {
         return lastNumber < lastLimit
     }
 
-    private static func validPort(_ port: Substring) -> Bool {
+    private static func validPort(_ port: ArraySlice<UInt8>) -> Bool {
         if port.isEmpty { return true }
         var value = 0
-        for byte in port.utf8 {
+        for byte in port {
             guard (48...57).contains(byte) else { return false }
             value = value * 10 + Int(byte - 48)
             if value > 65_535 { return false }
@@ -574,18 +591,18 @@ private struct DiskSnapshot {
         return true
     }
 
-    private static func asciiScheme(of value: String) -> String? {
-        guard let colon = value.firstIndex(of: ":") else { return nil }
-        let prefix = value[..<colon]
-        guard let first = prefix.utf8.first,
+    private static func asciiScheme(of bytes: ArraySlice<UInt8>) -> ArraySlice<UInt8>? {
+        guard let colon = bytes.firstIndex(of: 0x3A) else { return nil }
+        let prefix = bytes[..<colon]
+        guard let first = prefix.first,
               (65...90).contains(first) || (97...122).contains(first) else {
             return nil
         }
-        let valid = prefix.utf8.dropFirst().allSatisfy { byte in
+        let valid = prefix.dropFirst().allSatisfy { byte in
             (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte)
                 || byte == 43 || byte == 45 || byte == 46
         }
-        return valid ? String(prefix) : nil
+        return valid ? prefix : nil
     }
 
     func sameContent(as other: DiskSnapshot) -> Bool {

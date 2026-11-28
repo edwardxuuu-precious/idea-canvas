@@ -10,6 +10,9 @@ import { runTool, validateWorkspace } from '../mcp/idea-canvas-mcp.mjs';
 const projectDir = fileURLToPath(new URL('..', import.meta.url));
 let harnessDir = '';
 let swiftBin = '';
+const PROXY_ENV_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'];
+const NO_PROXY_ENV_KEYS = ['NO_PROXY', 'no_proxy'];
+const savedProxyEnv = {};
 
 function loadFrontendHelpers() {
   const richSrc = fs.readFileSync(path.join(projectDir, 'src/scripts/01-rich-text.js'), 'utf8');
@@ -29,6 +32,17 @@ function loadFrontendHelpers() {
 const { sanitizeUnicode, sliceChars, CanvasData, CanvasLayout } = loadFrontendHelpers();
 
 beforeAll(() => {
+  // Bun 1.3.x still honors host HTTP_PROXY on fetch(..., { proxy: '' }) and ignores NO_PROXY after deleting an unset key;
+  // assign empty proxy vars and loopback NO_PROXY directly so loopback tests never route through a host proxy.
+  for (const key of PROXY_ENV_KEYS) {
+    savedProxyEnv[key] = process.env[key];
+    process.env[key] = '';
+  }
+  for (const key of NO_PROXY_ENV_KEYS) {
+    savedProxyEnv[key] = process.env[key];
+    const existing = process.env[key];
+    process.env[key] = existing ? `${existing},127.0.0.1,localhost,::1` : '127.0.0.1,localhost,::1';
+  }
   harnessDir = fs.mkdtempSync(path.join(os.tmpdir(), 'idea-canvas-swift-contract-'));
   const driverSwift = path.join(harnessDir, 'ContractDriver.swift');
   const canvasAppSwift = path.join(harnessDir, 'CanvasApp.swift');
@@ -131,6 +145,20 @@ struct ContractDriver {
             let rawData = Data(base64Encoded: args[3]) ?? Data()
             let rawName = String(decoding: rawData, as: UTF8.self)
             print(CanvasApplication.sanitizeExportFilename(rawName, kind: kind))
+        case "sanitize-and-write":
+            let dir = URL(fileURLWithPath: args[2], isDirectory: true)
+            let kind = args[3]
+            let rawData = Data(base64Encoded: args[4]) ?? Data()
+            let rawName = String(decoding: rawData, as: UTF8.self)
+            let safeName = CanvasApplication.sanitizeExportFilename(rawName, kind: kind)
+            let outURL = dir.appendingPathComponent(safeName)
+            do {
+                try Data("ok".utf8).write(to: outURL, options: .atomic)
+                print(safeName)
+            } catch {
+                fputs("WRITE_ERROR:\\(error.localizedDescription)\\n", stderr)
+                exit(13)
+            }
         case "local-api-menu":
             let root = URL(fileURLWithPath: args[2], isDirectory: true)
             Task { @MainActor in
@@ -181,6 +209,10 @@ struct ContractDriver {
 }, 30000);
 
 afterAll(() => {
+  for (const key of [...PROXY_ENV_KEYS, ...NO_PROXY_ENV_KEYS]) {
+    if (savedProxyEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = savedProxyEnv[key];
+  }
   if (harnessDir) fs.rmSync(harnessDir, { recursive: true, force: true });
 });
 
@@ -418,6 +450,21 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
     'https://①。②。③。④。⑤/',
     'https://4294967296/',
     'https://127.16777216/',
+    // R5-S1: Unicode combining marks adjacent to ASCII URL delimiters must not mask scheme/authority boundaries
+    'javascript:\u0301alert(1)',
+    'data:\u0301text/html,<script>alert(1)</script>',
+    'vbscript:\u0301msgbox(1)',
+    'file:\u0301///etc/passwd',
+    'http:\u0301//[invalid]',
+    'https://[invalid_ipv6]/\u0301@example.com',
+    'https://bad:99999/\u0301@example.com',
+    'https://a%FFb.com?\u0301@example.com',
+    'https://xn--invalid---#\u0301@example.com',
+    'https://[::1]\u0301/foo',
+    'https://[::1]:\u0301/foo',
+    'https://example.com:80\u0301/foo',
+    'http://\u034F/',
+    'https://example.com\\\u0301foo',
   ]) {
     const wsBadUrl = makeBaseWorkspace();
     wsBadUrl.boards[0].nodes[0].sources = [{ label: '来源', url: badUrl }];
@@ -430,6 +477,7 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
       expect(() => new URL(badUrl)).toThrow();
     }
   }
+  expect(() => new URL('http:\u0301//[invalid]')).toThrow();
   for (const goodUrl of [
     'https://example.com/path?q=1#frag',
     'http://127.0.0.1:47471/api/agent/health',
@@ -467,6 +515,15 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
     'https://example.com:0/ok',
     'https://example.com:/ok',
     'https://user:99999@example.com/ok',
+    // R5-S1: Combining marks after ASCII delimiters in path/query/hash/authority remain valid per WHATWG
+    'https://example.com/\u0301foo',
+    'https://example.com?\u0301foo',
+    'https://example.com#\u0301foo',
+    'https://[::1]/\u0301foo',
+    'https://[::1]?\u0301foo',
+    'https://[::1]#\u0301foo',
+    'http://\u034F.com',
+    'https://user@\u034Fexample.com',
     'docs/调研/访谈.md',
     'docs/foo:bar.md',
   ]) {
@@ -752,6 +809,41 @@ test('Real Swift CanvasApplication guards symlinked export paths, sanitizes file
     expect(checkGuard(path.join(firmlinkedRealParent, 'firmlink-missing-root', 'out.html'), missingUnderReal)).toBe('BLOCKED');
     expect(checkGuard(path.join(firmlinkedRealParent, 'firmlink-other-root', 'out.html'), missingUnderReal)).toBe('ALLOWED');
 
+    // R5-S3(a): Combining mark after '/' must not merge with '/' and let '..' pop root
+    expect(checkGuard(`${rootDir}/\u0301sub/../escaped.html`)).toBe('BLOCKED');
+    expect(checkGuard(`${rootDir}/\u0301file.html`)).toBe('BLOCKED');
+    expect(checkGuard(`${missingRootViaReal}/\u0301file.html`, missingRootViaReal)).toBe('BLOCKED');
+    const combiningSymlinkToRoot = path.join(outsideDir, 'combining-link-to-root');
+    fs.symlinkSync(`${rootDir}/\u0301sub/../out.html`, combiningSymlinkToRoot);
+    expect(checkGuard(combiningSymlinkToRoot)).toBe('BLOCKED');
+
+    // R5-S3(b): Final-component symlinks inside root pointing outside (atomic write replaces link inside root)
+    const outsideTarget = path.join(outsideDir, 'target.html');
+    fs.writeFileSync(outsideTarget, 'outside');
+    const linkInRootToOutside = path.join(rootDir, 'link_to_outside.html');
+    fs.symlinkSync(outsideTarget, linkInRootToOutside);
+    expect(checkGuard(linkInRootToOutside)).toBe('BLOCKED');
+    expect(checkGuard(path.join(firmlinkedRoot, 'link_to_outside.html'))).toBe('BLOCKED');
+    expect(checkGuard(path.join(symlinkToRoot, 'link_to_outside.html'))).toBe('BLOCKED');
+
+    const brokenLinkInRoot = path.join(rootDir, 'broken_out.html');
+    fs.symlinkSync(path.join(outsideDir, 'nonexistent.html'), brokenLinkInRoot);
+    expect(checkGuard(brokenLinkInRoot)).toBe('BLOCKED');
+    expect(checkGuard(path.join(firmlinkedRoot, 'broken_out.html'))).toBe('BLOCKED');
+
+    // Symlink outside root pointing into root, root itself, and sibling directory
+    const outsideLinkToRootFile = path.join(outsideDir, 'link_to_root_file.json');
+    fs.symlinkSync(path.join(rootDir, '画布数据.json'), outsideLinkToRootFile);
+    expect(checkGuard(outsideLinkToRootFile)).toBe('BLOCKED');
+    const outsideBrokenLinkIntoRoot = path.join(outsideDir, 'broken_link_into_root.html');
+    fs.symlinkSync(path.join(rootDir, 'not-yet.html'), outsideBrokenLinkIntoRoot);
+    expect(checkGuard(outsideBrokenLinkIntoRoot)).toBe('BLOCKED');
+    expect(checkGuard(rootDir)).toBe('BLOCKED');
+    expect(checkGuard(symlinkToRoot)).toBe('BLOCKED');
+    const rootSiblingDir = path.join(dir, '想法画布-sibling');
+    fs.mkdirSync(rootSiblingDir, { mode: 0o700 });
+    expect(checkGuard(path.join(rootSiblingDir, 'out.html'))).toBe('ALLOWED');
+
     const sanitize = (kind, raw) => execFileSync(
       swiftBin,
       ['sanitize-filename', kind, Buffer.from(raw, 'utf8').toString('base64')],
@@ -783,6 +875,32 @@ test('Real Swift CanvasApplication guards symlinked export paths, sanitizes file
     expect(Buffer.byteLength(longZwj, 'utf8')).toBeLessThanOrEqual(255);
     expect(longZwj.endsWith('.png')).toBe(true);
     expect(longZwj).toBe('👨‍👩‍👧‍👦'.repeat(10) + '.png');
+
+    // R5-S2: Combining marks after '/' or '\' must still split on Unicode scalars and strip separators
+    expect(sanitize('html', 'foo/\u0301bar.html')).toBe('\u0301bar.html');
+    expect(sanitize('html', '../\u0301evil.html')).toBe('\u0301evil.html');
+    expect(sanitize('html', 'foo\\\u0301bar.html')).toBe('\u0301bar.html');
+    const tmpSanitizeParent = fs.mkdtempSync(path.join('/tmp', 'ic-r5-s2-'));
+    const tmpSanitizeTarget = path.join(tmpSanitizeParent, 'child');
+    fs.mkdirSync(tmpSanitizeTarget, { mode: 0o700 });
+    try {
+      for (const [raw, expected] of [
+        ['foo/\u0301bar.html', '\u0301bar.html'],
+        ['../\u0301evil.html', '\u0301evil.html'],
+      ]) {
+        const writtenName = execFileSync(
+          swiftBin,
+          ['sanitize-and-write', tmpSanitizeTarget, 'html', Buffer.from(raw, 'utf8').toString('base64')],
+          { encoding: 'utf8' },
+        ).trimEnd();
+        expect(writtenName).toBe(expected);
+        expect(writtenName.includes('/') || writtenName.includes('\\')).toBe(false);
+        expect(fs.readFileSync(path.join(tmpSanitizeTarget, expected), 'utf8')).toBe('ok');
+        expect(fs.existsSync(path.join(tmpSanitizeParent, expected))).toBe(false);
+      }
+    } finally {
+      fs.rmSync(tmpSanitizeParent, { recursive: true, force: true });
+    }
 
     const apiRoot = path.join(dir, 'api-root');
     fs.mkdirSync(apiRoot, { mode: 0o700 });

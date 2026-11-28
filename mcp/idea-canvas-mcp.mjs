@@ -153,67 +153,61 @@ function extractBodyWithLinks(node) {
     .replace(/\n{3,}/g, '\n\n');
 }
 
-const CN_INLINE_LINK_RE = /([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）/g;
+const CN_INLINE_LINK_RE =
+  /((?:(?!https?:\/\/)[^（()\s\n；·，。：])(?:(?!https?:\/\/)[^（()\n；·，。：])*)（(https?:\/\/[^\s）<>"']+)）|(https?:\/\/[^\s<>"'，。；：！？、【】《》「」『』（）\[\]]+)/gi;
 const MAX_LINK_NESTING = 32;
+
+function scanMarkdownLink(text, start) {
+  if (text[start] !== '[') return null;
+  let bracketDepth = 1;
+  let j = start + 1;
+  while (j < text.length && bracketDepth > 0) {
+    const ch = text[j];
+    if (ch === '\n' || ch === '\r') return null;
+    if (ch === '[') {
+      bracketDepth += 1;
+      if (bracketDepth > MAX_LINK_NESTING) return null;
+    } else if (ch === ']') {
+      bracketDepth -= 1;
+    }
+    if (bracketDepth > 0) j += 1;
+  }
+  if (bracketDepth !== 0) return null;
+  const label = text.slice(start + 1, j);
+  if (!label.trim() || text[j + 1] !== '(') return null;
+  const urlStart = j + 2;
+  if (!/^https?:\/\//i.test(text.slice(urlStart, urlStart + 8))) return null;
+  let parenDepth = 1;
+  let k = urlStart;
+  while (k < text.length && parenDepth > 0) {
+    const ch = text[k];
+    if (/[\s\u0000-\u001f\u007f]/.test(ch)) return null;
+    if (ch === '(') {
+      parenDepth += 1;
+      if (parenDepth > MAX_LINK_NESTING) return null;
+    } else if (ch === ')') {
+      parenDepth -= 1;
+    }
+    if (parenDepth > 0) k += 1;
+  }
+  if (parenDepth !== 0) return null;
+  const rawUrl = text.slice(urlStart, k);
+  const href = safeLinkHref(rawUrl);
+  return href ? { start, end: k + 1, label, url: rawUrl, href } : null;
+}
 
 function findMarkdownLinks(text) {
   if (!text || !text.includes('](')) return [];
   const matches = [];
-  const bracketStack = [];
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (ch === '\n' || ch === '\r') {
-      bracketStack.length = 0;
-      continue;
-    }
-    if (ch === '[') {
-      bracketStack.push({ idx: i, maxDepth: 1 });
-      continue;
-    }
-    if (ch === ']') {
-      if (bracketStack.length === 0) continue;
-      const top = bracketStack.pop();
-      if (bracketStack.length > 0) {
-        const parent = bracketStack[bracketStack.length - 1];
-        if (top.maxDepth + 1 > parent.maxDepth) parent.maxDepth = top.maxDepth + 1;
-      }
-      if (top.maxDepth > MAX_LINK_NESTING) continue;
-      if (text[i + 1] !== '(') continue;
-      const label = text.slice(top.idx + 1, i);
-      if (!label.trim()) continue;
-      const urlStart = i + 2;
-      if (!/^https?:\/\//i.test(text.slice(urlStart, urlStart + 8))) continue;
-      let depth = 1;
-      let pos = urlStart;
-      let closeIdx = -1;
-      while (pos < text.length) {
-        const uCh = text[pos];
-        if (/[\s\u0000-\u001f\u007f]/.test(uCh)) break;
-        if (uCh === '(') {
-          depth += 1;
-          if (depth > MAX_LINK_NESTING) break;
-        } else if (uCh === ')') {
-          depth -= 1;
-          if (depth === 0) {
-            closeIdx = pos;
-            break;
-          }
-        }
-        pos += 1;
-      }
-      if (closeIdx === -1) continue;
-      const rawUrl = text.slice(urlStart, closeIdx);
-      const href = safeLinkHref(rawUrl);
-      if (!href) continue;
-      matches.push({
-        start: top.idx,
-        end: closeIdx + 1,
-        label,
-        url: rawUrl,
-        href,
-      });
-      bracketStack.length = 0;
-      i = closeIdx;
+  let idx = text.indexOf('[');
+  while (idx !== -1) {
+    if (text.indexOf('](', idx) === -1) break;
+    const md = scanMarkdownLink(text, idx);
+    if (md) {
+      matches.push(md);
+      idx = text.indexOf('[', md.end);
+    } else {
+      idx = text.indexOf('[', idx + 1);
     }
   }
   return matches;
@@ -230,6 +224,7 @@ function findInlineLinks(text) {
     const slice = text.slice(from, to);
     if (!slice.includes('（')) return;
     for (const m of slice.matchAll(CN_INLINE_LINK_RE)) {
+      if (!m[1] || !m[2]) continue;
       const label = m[1];
       const href = safeLinkHref(m[2]);
       if (!href || !label.trim()) continue;
@@ -466,6 +461,23 @@ function lstatOrNull(targetPath) {
   } catch (err) {
     if (err?.code === 'ENOENT') return null;
     throw err;
+  }
+}
+
+function resolveCanonicalDir(dir) {
+  let cur = path.resolve(dir);
+  const trailing = [];
+  while (true) {
+    try {
+      const real = fs.realpathSync(cur);
+      return trailing.length ? path.join(real, ...trailing.reverse()) : real;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+      const parent = path.dirname(cur);
+      if (parent === cur) return cur;
+      trailing.push(path.basename(cur));
+      cur = parent;
+    }
   }
 }
 
@@ -2042,11 +2054,11 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         throw new CanvasToolError('项目镜像文件必须只包含 1 张画布。', 'invalid_mirror');
       }
       const mirrorBoard = mirrorSpace.boards[0];
-      const mirrorDir = path.dirname(mirrorAbs);
+      const gitWorkDir = resolveCanonicalDir(path.dirname(mirrorAbs));
       const runGit = (gitArgs) => {
         try {
           return execFileSync('git', gitArgs, {
-            cwd: mirrorDir,
+            cwd: gitWorkDir,
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'ignore'],
           }).replace(/[\r\n]+$/, '');
@@ -2056,7 +2068,7 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
       };
       const resolveGitBaselinePath = (name) => {
         const raw = runGit(['rev-parse', '--git-path', name]);
-        return raw ? path.resolve(mirrorDir, raw) : null;
+        return raw ? path.resolve(gitWorkDir, raw) : null;
       };
       const findNearestDotGit = (startDir) => {
         let cur = startDir;
@@ -2071,9 +2083,9 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
       let baselinePath = null;
       const legacyGitPath = resolveGitBaselinePath(`benebox-canvas-sync-${mirrorBoard.id}.sha256`);
       if (legacyGitPath) {
-        const dotGitPath = findNearestDotGit(mirrorDir);
+        const dotGitPath = findNearestDotGit(gitWorkDir);
         const allowedSymlinks = new Set();
-        let anc = dotGitPath ? path.dirname(dotGitPath) : mirrorDir;
+        let anc = dotGitPath ? path.dirname(dotGitPath) : gitWorkDir;
         while (true) {
           allowedSymlinks.add(anc);
           const parent = path.dirname(anc);
@@ -2120,7 +2132,7 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           }
         }
         const rawCommonDir = runGit(['rev-parse', '--git-common-dir']);
-        if (rawCommonDir) assertSafeGitDirPath(path.resolve(mirrorDir, rawCommonDir));
+        if (rawCommonDir) assertSafeGitDirPath(path.resolve(gitWorkDir, rawCommonDir));
         assertSafeGitDirPath(path.dirname(legacyGitPath));
         baselinePath = lstatOrNull(legacyGitPath)
           ? legacyGitPath

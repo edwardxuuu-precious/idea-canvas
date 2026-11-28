@@ -1840,7 +1840,7 @@ test('R3-3: Markdown links support nested parentheses in URLs and balanced brack
     `<p>参考 <a href="${arrUrl}" target="_blank" rel="noopener noreferrer">数组 [1]</a> 结论</p>`,
   );
   expect(makeRichBody(`参考 [数组 [1]](${nestedUrl}) 与 官网（https://example.com/zh）`)).toBe(
-    `<p>参考 <a href="${nestedUrl}" target="_blank" rel="noopener noreferrer">数组 [1]</a><a href="https://example.com/zh" target="_blank" rel="noopener noreferrer">与 官网</a></p>`,
+    `<p>参考 <a href="${nestedUrl}" target="_blank" rel="noopener noreferrer">数组 [1]</a> <a href="https://example.com/zh" target="_blank" rel="noopener noreferrer">与 官网</a></p>`,
   );
   expect(makeRichBody(`[注意 [数组 [1]](${arrUrl})`)).toBe(
     `<p>[注意 <a href="${arrUrl}" target="_blank" rel="noopener noreferrer">数组 [1]</a></p>`,
@@ -2144,6 +2144,153 @@ test('R4-M3: findMarkdownLinks validates safeLinkHref before committing, preserv
     expect(badNode.richBody).toBeUndefined();
     expect(outerNode.richBody).toBe(
       '<p><a href="https://ok.com/" target="_blank" rel="noopener noreferrer">outer [inner](https://a.com/x\\y) tail</a></p>',
+    );
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('R5-M1: canvas_sync_mirror canonicalizes symlinked mirrorDir consistently across git rev-parse and dotGit checks', async () => {
+  const cfg = makeTempEnv();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'idea-canvas-r5-m1-'));
+  try {
+    await runTool('canvas_create_board', { name: 'R5符号链接目录', boardId: 'r5-git', rootTitle: '根' }, cfg);
+    const disk = JSON.parse(fs.readFileSync(path.join(cfg.dataDir, '画布数据.json'), 'utf8'));
+    const mirrorPayload = JSON.stringify({ version: 3, activeId: 'r5-git', boards: [disk.boards[0]], themes: [] }, null, 2);
+
+    // (a) repo/a/b/link -> repo/real (same valid repo): succeeds and writes baseline into repo/.git
+    const repo = path.join(root, 'repo');
+    const realDir = path.join(repo, 'real');
+    const nestedParent = path.join(repo, 'a', 'b');
+    fs.mkdirSync(realDir, { recursive: true });
+    fs.mkdirSync(nestedParent, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    fs.writeFileSync(path.join(realDir, 'mirror.json'), mirrorPayload, 'utf8');
+    fs.symlinkSync(realDir, path.join(nestedParent, 'link'));
+
+    const sameRepoMirror = path.join(nestedParent, 'link', 'mirror.json');
+    const sameRepoBaseline = path.join(repo, '.git', 'idea-canvas-sync-r5-git.sha256');
+    const chkA = await runTool('canvas_sync_mirror', { mirrorPath: sameRepoMirror, direction: 'check' }, cfg);
+    expect(chkA.alignment).toBe('same');
+    const pullA = await runTool('canvas_sync_mirror', { mirrorPath: sameRepoMirror, direction: 'pull' }, cfg);
+    expect(pullA.alignment).toBe('same');
+    expect(fs.lstatSync(sameRepoBaseline).isFile()).toBe(true);
+
+    // (b) outer/link -> other_repo/sub where outer has valid .git and other_repo/.git is a symlink to evil-git: rejected as invalid_mirror
+    const outer = path.join(root, 'outer');
+    fs.mkdirSync(outer, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: outer });
+
+    const otherRepo = path.join(root, 'other-repo');
+    const otherSub = path.join(otherRepo, 'sub');
+    const evilGit = path.join(root, 'evil-git');
+    fs.mkdirSync(otherSub, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: otherRepo });
+    fs.renameSync(path.join(otherRepo, '.git'), evilGit);
+    fs.symlinkSync(evilGit, path.join(otherRepo, '.git'));
+    fs.writeFileSync(path.join(otherSub, 'mirror.json'), mirrorPayload, 'utf8');
+    fs.symlinkSync(otherSub, path.join(outer, 'link'));
+
+    const evilLinkedMirror = path.join(outer, 'link', 'mirror.json');
+    for (const direction of ['check', 'pull', 'push']) {
+      let caught = null;
+      try {
+        await runTool('canvas_sync_mirror', { mirrorPath: evilLinkedMirror, direction }, cfg);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeTruthy();
+      expect(caught.code).toBe('invalid_mirror');
+      expect(caught.message).toMatch(/符号链接/);
+    }
+    expect(fs.existsSync(path.join(evilGit, 'idea-canvas-sync-r5-git.sha256'))).toBe(false);
+    expect(fs.existsSync(path.join(outer, '.git', 'idea-canvas-sync-r5-git.sha256'))).toBe(false);
+
+    // (c) outer/link-valid -> other_valid_repo/sub (both valid repos): succeeds and writes baseline into other_valid_repo/.git only
+    const otherValidRepo = path.join(root, 'other-valid-repo');
+    const otherValidSub = path.join(otherValidRepo, 'sub');
+    fs.mkdirSync(otherValidSub, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: otherValidRepo });
+    fs.writeFileSync(path.join(otherValidSub, 'mirror.json'), mirrorPayload, 'utf8');
+    fs.symlinkSync(otherValidSub, path.join(outer, 'link-valid'));
+
+    const validLinkedMirror = path.join(outer, 'link-valid', 'mirror.json');
+    const pullC = await runTool('canvas_sync_mirror', { mirrorPath: validLinkedMirror, direction: 'pull' }, cfg);
+    expect(pullC.alignment).toBe('same');
+    expect(fs.lstatSync(path.join(otherValidRepo, '.git', 'idea-canvas-sync-r5-git.sha256')).isFile()).toBe(true);
+    expect(fs.existsSync(path.join(outer, '.git', 'idea-canvas-sync-r5-git.sha256'))).toBe(false);
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}, 20000);
+
+test('R5-M2 & R5-M3: Markdown link outermost-first scan and CN-paren inline links match frontend parity', async () => {
+  // R5-M2: outermost-first matching parity with frontend scanMarkdownLink
+  expect(makeRichBody('[outer [inner](https://ok.com)](https://ok2.com)')).toBe(
+    '<p><a href="https://ok2.com/" target="_blank" rel="noopener noreferrer">outer [inner](https://ok.com)</a></p>',
+  );
+  expect(makeRichBody('[outer [inner](https://a.com) [bad](https://a.com/x\\y) tail](https://ok.com)')).toBe(
+    '<p><a href="https://ok.com/" target="_blank" rel="noopener noreferrer">outer [inner](https://a.com) [bad](https://a.com/x\\y) tail</a></p>',
+  );
+  expect(makeRichBody('[outer [bad](https://a.com/x\\y) [inner](https://a.com) tail](https://ok.com)')).toBe(
+    '<p><a href="https://ok.com/" target="_blank" rel="noopener noreferrer">outer [bad](https://a.com/x\\y) [inner](https://a.com) tail</a></p>',
+  );
+  expect(makeRichBody('[outer [inner](https://ok.com) tail](https:///bad)')).toBe(
+    '<p>[outer <a href="https://ok.com/" target="_blank" rel="noopener noreferrer">inner</a> tail](https:///bad)</p>',
+  );
+  expect(makeRichBody('[a [b [c]]](https://x.com)')).toBe(
+    '<p><a href="https://x.com/" target="_blank" rel="noopener noreferrer">a [b [c]]</a></p>',
+  );
+  expect(makeRichBody(`${'['.repeat(40)} [ok](https://ok.com)`)).toBe(
+    `<p>${'['.repeat(40)} <a href="https://ok.com/" target="_blank" rel="noopener noreferrer">ok</a></p>`,
+  );
+  expect(makeRichBody(`${'['.repeat(32)}x${']'.repeat(32)}(https://ok.com)`)).toBe(
+    `<p><a href="https://ok.com/" target="_blank" rel="noopener noreferrer">${'['.repeat(31)}x${']'.repeat(31)}</a></p>`,
+  );
+  expect(makeRichBody(`${'['.repeat(33)}x${']'.repeat(33)}(https://ok.com)`)).toBeUndefined();
+
+  // R5-M3: CN-paren inline links do not swallow preceding bare URLs and match schemes case-insensitively
+  expect(makeRichBody('参考 https://a.com 文档（https://b.com）')).toBe(
+    '<p>参考 https://a.com <a href="https://b.com/" target="_blank" rel="noopener noreferrer">文档</a></p>',
+  );
+  expect(makeRichBody('参考 https://bad/\\ 文档（https://ok.com）')).toBe(
+    '<p>参考 https://bad/\\ <a href="https://ok.com/" target="_blank" rel="noopener noreferrer">文档</a></p>',
+  );
+  expect(makeRichBody('文档（HTTPS://ok.com）')).toBe(
+    '<p><a href="https://ok.com/" target="_blank" rel="noopener noreferrer">文档</a></p>',
+  );
+  expect(makeRichBody('参考 HTTPS://a.com 文档（HtTp://b.com/doc）')).toBe(
+    '<p>参考 HTTPS://a.com <a href="http://b.com/doc" target="_blank" rel="noopener noreferrer">文档</a></p>',
+  );
+  expect(makeRichBody('参考 https://a.com/x（https://b.com）')).toBeUndefined();
+
+  // End-to-end check through canvas_upsert_cards
+  const cfg = makeTempEnv();
+  try {
+    await runTool('canvas_create_board', { name: 'R5链接回归', boardId: 'r5-links', rootTitle: '根' }, cfg);
+    await runTool(
+      'canvas_upsert_cards',
+      {
+        boardId: 'r5-links',
+        cards: [
+          { id: 'md-outer', parentId: 'home', title: '外层优先', body: '[outer [inner](https://ok.com)](https://ok2.com)' },
+          { id: 'md-fallback', parentId: 'home', title: '回退内层', body: '[outer [inner](https://ok.com) tail](https:///bad)' },
+          { id: 'cn-bare', parentId: 'home', title: '中文括号链接', body: '参考 https://a.com 文档（HTTPS://b.com）' },
+        ],
+      },
+      cfg,
+    );
+    const disk = JSON.parse(fs.readFileSync(path.join(cfg.dataDir, '画布数据.json'), 'utf8'));
+    const byId = new Map(disk.boards[0].nodes.map((n) => [n.id, n]));
+    expect(byId.get('md-outer').richBody).toBe(
+      '<p><a href="https://ok2.com/" target="_blank" rel="noopener noreferrer">outer [inner](https://ok.com)</a></p>',
+    );
+    expect(byId.get('md-fallback').richBody).toBe(
+      '<p>[outer <a href="https://ok.com/" target="_blank" rel="noopener noreferrer">inner</a> tail](https:///bad)</p>',
+    );
+    expect(byId.get('cn-bare').richBody).toBe(
+      '<p>参考 https://a.com <a href="https://b.com/" target="_blank" rel="noopener noreferrer">文档</a></p>',
     );
   } finally {
     fs.rmSync(cfg.dataDir, { recursive: true, force: true });

@@ -350,6 +350,8 @@ const CanvasViews = (() => {
   }
 
   function close() {
+    activePointer = null;
+    refreshPending = false;
     $('#views-panel').hidden = true;
     controls['view-options'].setAttribute('aria-expanded', 'false');
     controls.outline.setAttribute('aria-expanded', 'false');
@@ -601,13 +603,26 @@ const CanvasViews = (() => {
     row.dataset.dropSide = ratio < 0.25 ? 'before' : ratio > 0.75 ? 'after' : 'inside';
   }
 
+  function hasRemovableParentEdge(edges, parentId, childId) {
+    if (edges.some(edge => edge.from === parentId && edge.to === childId && edge.kind === 'branch')) return true;
+    return edges.some(edge => edge.from === parentId && edge.to === childId && edge.kind === 'link' && !edge.label?.trim());
+  }
+
   function setParentEdge(source, newParent) {
     const current = board();
     const tree = graph();
+    if (!nodeBy(source) || (newParent && !nodeBy(newParent))) return false;
+    if (newParent && CanvasLayout.subtree(tree, source).includes(newParent)) return false;
     const oldParent = tree.parent.get(source);
     if (oldParent && oldParent !== newParent) {
-      current.edges = current.edges.filter(edge =>
-        !(edge.from === oldParent && edge.to === source && (edge.kind === 'branch' || edge.kind === 'link')));
+      const hasBranch = current.edges.some(edge =>
+        edge.from === oldParent && edge.to === source && edge.kind === 'branch');
+      current.edges = current.edges.filter(edge => {
+        if (edge.from !== oldParent || edge.to !== source) return true;
+        if (edge.kind === 'branch') return false;
+        if (!hasBranch && edge.kind === 'link' && !edge.label?.trim()) return false;
+        return true;
+      });
     }
     if (newParent && oldParent !== newParent) {
       const existing = current.edges.find(edge =>
@@ -622,6 +637,7 @@ const CanvasViews = (() => {
       }
       current.settings.folded = current.settings.folded.filter(id => id !== newParent);
     }
+    return true;
   }
 
   function relayoutAround(current, anchorIds, unpinIds = null) {
@@ -629,7 +645,15 @@ const CanvasViews = (() => {
     if (!CanvasLayout.isTreeMode(layout.mode)) return;
     const tree = CanvasLayout.tree(current.nodes, current.edges);
     const foldedOut = CanvasLayout.foldedDescendants(tree, current.settings.folded);
-    const visible = current.nodes.filter(node => !foldedOut.has(node.id)).map(cardRect);
+    const visibleNodes = current.nodes.filter(node => !foldedOut.has(node.id));
+    for (const node of visibleNodes) {
+      const view = cardIndex.get(node.id);
+      if (view?.element?.hidden) {
+        view.element.hidden = false;
+        view.size = null;
+      }
+    }
+    const visible = visibleNodes.map(cardRect);
     const tops = new Set();
     for (let id of anchorIds) {
       if (!tree.children.has(id)) continue;
@@ -666,10 +690,17 @@ const CanvasViews = (() => {
 
   function reparentAndOrder(source, newParent, orderedSiblings) {
     const current = board();
+    const tree = graph();
+    if (!nodeBy(source) || (newParent && !nodeBy(newParent))) return;
+    if (newParent && CanvasLayout.subtree(tree, source).includes(newParent)) return;
+    const oldParent = tree.parent.get(source);
+    if (!newParent && oldParent && !hasRemovableParentEdge(current.edges, oldParent, source)) {
+      toast('带说明的连线需单独编辑或删除');
+      return;
+    }
     const before = capturePositions();
-    const oldParent = graph().parent.get(source);
     applyChange(() => {
-      setParentEdge(source, newParent);
+      if (!setParentEdge(source, newParent)) return;
       orderedSiblings.forEach((id, idx) => { const node = nodeBy(id); if (node) node.order = idx; });
       relayoutAround(current, [source, newParent, oldParent].filter(Boolean));
     });
@@ -774,8 +805,10 @@ const CanvasViews = (() => {
     const target = row.dataset.viewRow;
     const side = row.dataset.dropSide;
     clearDrag();
-    if (blocked?.has(target)) return;
+    if (blocked?.has(target) || !nodeBy(source) || !nodeBy(target)) return;
     const tree = graph();
+    const subtreeSet = new Set(CanvasLayout.subtree(tree, source));
+    if (subtreeSet.has(target)) return;
     if (side === 'inside') {
       const targetChildren = (tree.children.get(target) || []).filter(id => id !== source);
       targetChildren.push(source);
@@ -783,6 +816,7 @@ const CanvasViews = (() => {
       return;
     }
     const newParent = tree.parent.get(target) || null;
+    if (newParent && (!nodeBy(newParent) || subtreeSet.has(newParent))) return;
     const next = (newParent ? tree.children.get(newParent) || [] : tree.roots).filter(id => id !== source);
     const index = next.indexOf(target);
     if (index < 0) return;
@@ -882,6 +916,7 @@ const CanvasViews = (() => {
 
   function resolveFrameResize(frame, nextBox) {
     const current = board();
+    const frameMemberSet = new Set(frame.members);
     const existingHiddenMembers = new Set(frame.members.filter(id => visibility.hidden.has(id)));
     const foldedSet = new Set(current.settings.folded);
     const tree = graph();
@@ -893,9 +928,9 @@ const CanvasViews = (() => {
         if (!foldedHidden.has(node.id)) return true;
         let anc = tree.parent.get(node.id);
         while (anc && visibility.hidden.has(anc)) anc = tree.parent.get(anc);
-        if (!anc || !foldedSet.has(anc)) return true;
-        targetNode = nodeBy(anc);
-        if (!targetNode) return true;
+        if (anc && foldedSet.has(anc) && frameMemberSet.has(anc)) {
+          targetNode = nodeBy(anc) || node;
+        }
       }
       const rect = cardRect(targetNode);
       const cx = rect.x + rect.w / 2;
@@ -1019,6 +1054,9 @@ const CanvasViews = (() => {
         const isInside = insideIds.has(frame.id);
         if (!wasMember && isInside) {
           frame.members.push(node.id);
+          for (const subId of hiddenDescendants) {
+            if (!frame.members.includes(subId)) frame.members.push(subId);
+          }
           if (frame.box) frame.box = unionBox(frame.box, paddedBounds([node]));
           changes.push(`已加入「${frame.name}」`);
         } else if (wasMember && !isInside) {
@@ -1191,19 +1229,22 @@ const CanvasViews = (() => {
   function mount() {
     const panel = $('#views-panel');
     panel.tabIndex = -1;
-    const finishPointer = event => {
-      if (event.pointerId !== activePointer) return;
+    const clearActivePointer = () => {
+      if (activePointer === null) return;
       activePointer = null;
       if (refreshPending) setTimeout(() => { if (refreshPending) refresh(); }, 0);
     };
+    const finishPointer = event => {
+      if (event.pointerId !== activePointer) return;
+      clearActivePointer();
+    };
     window.addEventListener('pointerdown', event => {
-      if (panel.contains(event.target)) activePointer = event.pointerId;
+      if (event.button === 0 && !panel.hidden && panel.contains(event.target)) activePointer = event.pointerId;
     }, true);
     window.addEventListener('pointerup', finishPointer, true);
     window.addEventListener('pointercancel', finishPointer, true);
-    window.addEventListener('blur', () => {
-      if (activePointer !== null) finishPointer({ pointerId: activePointer });
-    });
+    window.addEventListener('contextmenu', clearActivePointer, true);
+    window.addEventListener('blur', clearActivePointer);
     panel.addEventListener('pointerdown', event => {
       if (inlineEdit) finishInline({ keepFocus: true });
       if (!targetEl(event)?.closest('button, input, select, textarea, a, [tabindex], [draggable="true"]')) {
@@ -1273,7 +1314,8 @@ const CanvasViews = (() => {
   }
 
   return {
-    mount, open, close, toggle, refresh, reset, visibility: computeVisibility, expandAll, adoptAsChildren,
+    mount, open, close, toggle, refresh, reset, isDragging: () => !!dragging, cancelDrag: clearDrag,
+    visibility: computeVisibility, expandAll, adoptAsChildren,
     toggleFold, focus, exitFocus, isFocused, ensureVisible, addFrame, selectFrame, renderFrames, revealFromOutline,
     editFrameName, frameMetrics, frameLabelInk, paddedBounds, frameRect, orderedFrames,
     visibleFrameMembers, resolveFrameResize, resetFrameBoxesForMoved,

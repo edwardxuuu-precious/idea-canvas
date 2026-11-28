@@ -10,7 +10,7 @@ function dateStamp() {
 }
 
 function fileSafe(name) {
-  return name.replace(/[\\/:*?"<>|\r\n]+/g, ' ').trim().slice(0, 60) || '想法画布';
+  return name.replace(/[\\/:*?"<>|\r\n]+/g, ' ').replace(/[\u0000-\u001f\u007f]+/g, '').trim().slice(0, 60) || '想法画布';
 }
 
 async function saveFile(kind, filename, contents) {
@@ -192,8 +192,11 @@ const CanvasExport = (() => {
   }
 
   function exportBodyText(root) {
+    if (root.nodeType === Node.ELEMENT_NODE && getComputedStyle(root).display === 'none') return '';
     const blocks = new Set(['DIV', 'P', 'H2', 'H3', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'PRE']);
-    let out = '';
+    let out = root.classList?.contains('checklist-item')
+      ? (root.dataset?.done === 'true' ? '☑ ' : '☐ ')
+      : '';
     function walk(el) {
       for (const child of el.childNodes) {
         if (child.nodeType === Node.TEXT_NODE) {
@@ -208,7 +211,7 @@ const CanvasExport = (() => {
         }
         if (blocks.has(child.tagName) && out && !out.endsWith('\n')) out += '\n';
         if (child.classList?.contains('checklist-item')) {
-          out += child.dataset.done === 'true' ? '☑ ' : '☐ ';
+          out += child.dataset?.done === 'true' ? '☑ ' : '☐ ';
         }
         walk(child);
         if (blocks.has(child.tagName) && out && !out.endsWith('\n')) out += '\n';
@@ -305,12 +308,26 @@ const CanvasExport = (() => {
             if (bImgBox?.w && bImgBox.h && bImgBox.y < maxBottom - 1) {
               const availH = Math.min(bImgBox.h, maxBottom - bImgBox.y);
               if (availH >= 8) {
-                shapes.push({ type: 'image', x: x + bImgBox.x, y: y + bImgBox.y, w: bImgBox.w, h: availH, r: 7, src: item.src });
+                shapes.push({ type: 'image', x: x + bImgBox.x, y: y + bImgBox.y, w: bImgBox.w, h: availH, fullH: bImgBox.h, r: 7, src: item.src });
               }
             }
             return;
           }
           if (item.querySelector('img')) {
+            if (item.classList?.contains('checklist-item')) {
+              const mark = item.dataset?.done === 'true' ? '☑ ' : '☐ ';
+              const checkEl = item.querySelector('.check-box');
+              const markBox = boxIn(checkEl || item, card);
+              const itemBox = checkEl ? boxIn(item, card) : null;
+              if (markBox && markBox.y < maxBottom - 1) {
+                const font = fontOf(item);
+                const yPos = itemBox ? itemBox.y : markBox.y;
+                const room = Math.min(Math.max(markBox.h, font.lineHeight), maxBottom - yPos);
+                if (room >= font.lineHeight * 0.5) {
+                  shapes.push(textShape(x, y, { ...markBox, y: yPos, w: Math.max(markBox.w, font.size * 1.6) }, item, mark, 1, font));
+                }
+              }
+            }
             for (const sub of item.childNodes) emitBodyNode(sub);
             return;
           }
@@ -521,7 +538,14 @@ const CanvasExport = (() => {
     };
   }
 
-  const escapeXml = text => String(text)
+  const wellFormedText = value => {
+    const str = String(value ?? '');
+    if (typeof sanitizeUnicode === 'function') return sanitizeUnicode(str);
+    return typeof str.toWellFormed === 'function'
+      ? str.toWellFormed()
+      : str.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+  };
+  const escapeXml = text => wellFormedText(text)
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const round = value => Math.round(value * 10) / 10;
@@ -566,7 +590,7 @@ const CanvasExport = (() => {
       } else if (shape.type === 'image') {
         const id = 'clip-' + serial++;
         defs.push(`<clipPath id="${id}"><rect x="${round(shape.x)}" y="${round(shape.y)}" width="${round(shape.w)}" height="${round(shape.h)}" rx="${shape.r}"/></clipPath>`);
-        body.push(`<image href="${escapeXml(shape.src)}" x="${round(shape.x)}" y="${round(shape.y)}" width="${round(shape.w)}" height="${round(shape.h)}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${id})"/>`);
+        body.push(`<image href="${escapeXml(shape.src)}" x="${round(shape.x)}" y="${round(shape.y)}" width="${round(shape.w)}" height="${round(shape.fullH || shape.h)}" preserveAspectRatio="xMidYMin slice" clip-path="url(#${id})"/>`);
       } else if (shape.type === 'path') {
         const dash = shape.dash ? ` stroke-dasharray="${shape.dash}"` : '';
         const cap = shape.round ? ' stroke-linecap="round" stroke-linejoin="round"' : '';
@@ -674,7 +698,7 @@ const CanvasExport = (() => {
       } else if (shape.type === 'image' && images.has(shape)) {
         roundedPath(ctx, shape.x, shape.y, shape.w, shape.h, shape.r);
         ctx.clip();
-        ctx.drawImage(images.get(shape), shape.x, shape.y, shape.w, shape.h);
+        ctx.drawImage(images.get(shape), shape.x, shape.y, shape.w, shape.fullH || shape.h);
       } else if (shape.type === 'path') {
         if (shape.opacity != null) ctx.globalAlpha = shape.opacity;
         ctx.strokeStyle = shape.color;

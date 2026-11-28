@@ -918,7 +918,7 @@ document.addEventListener('pointerdown', event => {
   if (!inlineEdit) return;
   const target = event.target instanceof Element ? event.target : event.target?.parentElement;
   if (inlineEdit.element.contains(event.target) || inlineEdit.tonePopover?.contains(event.target)) return;
-  if (target?.closest?.('[data-action="undo"],[data-action="redo"],[data-action="new-card"]')) return;
+  if (target?.closest?.('[data-action="undo"]:not(:disabled),[data-action="redo"]:not(:disabled),[data-action="new-card"]')) return;
   finishInline({ keepFocus: true });
 }, true);
 

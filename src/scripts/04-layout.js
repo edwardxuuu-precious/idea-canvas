@@ -1071,7 +1071,7 @@ function alignSelection(command) {
       Object.assign(node, { x: nextX, y: nextY });
     }
     shiftFoldedDescendants(movedDeltas);
-    CanvasViews.resetFrameBoxesForMoved([...result.keys()]);
+    CanvasViews.resetFrameBoxesForMoved([...movedDeltas.keys()]);
   });
   animatePositions(before);
   focusCanvas();

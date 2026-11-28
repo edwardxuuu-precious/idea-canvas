@@ -148,9 +148,14 @@ function stripLeadingChars(root, count) {
 function splitNodesAtBr(node) {
   const lines = [[]];
   for (const part of [...node.childNodes]) {
-    if (part.nodeType === Node.ELEMENT_NODE && part.tagName === 'BR') {
+    if (part.nodeType === Node.TEXT_NODE && /[\r\n]/.test(part.textContent)) {
+      part.textContent.split(/\r?\n/).forEach((segment, index) => {
+        if (index > 0) lines.push([]);
+        if (segment) lines.at(-1).push(document.createTextNode(segment));
+      });
+    } else if (part.nodeType === Node.ELEMENT_NODE && part.tagName === 'BR') {
       lines.push([]);
-    } else if (part.nodeType === Node.ELEMENT_NODE && part.querySelector('br')) {
+    } else if (part.nodeType === Node.ELEMENT_NODE && (part.querySelector('br') || /[\r\n]/.test(part.textContent))) {
       splitNodesAtBr(part).forEach((subNodes, index) => {
         if (index > 0) lines.push([]);
         if (subNodes.length) {
@@ -203,46 +208,57 @@ function normalizeChecklistBlocks(root) {
         continue;
       }
     }
-    if (child.nodeType === Node.ELEMENT_NODE && (child.tagName === 'DIV' || child.tagName === 'P') && !child.querySelector('img,ul,ol,h3,blockquote,pre')) {
-      if (child.querySelector('br')) {
-        const tag = child.tagName.toLowerCase();
-        const segments = splitNodesAtBr(child.cloneNode(true)).map(nodes => {
-          const seg = document.createElement(tag);
-          seg.append(...nodes);
-          return seg;
-        });
-        while (segments.length > 1 && !segments.at(-1).textContent && !segments.at(-1).querySelector('*')) {
-          segments.pop();
-        }
-        if (segments.some(seg => checklistLineRe.test(seg.textContent.replace(/\r?\n+$/g, '')))) {
-          for (const seg of segments) {
-            const m = seg.textContent.replace(/\r?\n+$/g, '').match(checklistLineRe);
-            if (m) {
-              if (!activeList) {
-                activeList = document.createElement('ul');
-                child.before(activeList);
-              }
-              appendChecklistLi(activeList, seg, m);
-            } else {
-              activeList = null;
-              if (!seg.textContent && !seg.querySelector('*')) seg.append(document.createElement('br'));
-              child.before(seg);
-            }
-          }
-          child.remove();
-          continue;
-        }
-      }
-      const raw = child.textContent;
-      const m = raw.replace(/\r?\n+$/g, '').match(checklistLineRe);
-      if (m) {
-        if (!activeList) {
-          activeList = document.createElement('ul');
-          child.before(activeList);
-        }
-        appendChecklistLi(activeList, child, m);
-        child.remove();
+    if (child.nodeType === Node.ELEMENT_NODE && (child.tagName === 'DIV' || child.tagName === 'P')) {
+      if (child.querySelector('div,p')) {
+        activeList = null;
+        normalizeChecklistBlocks(child);
         continue;
+      }
+      if (!child.querySelector('div,p,ul,ol,h3,blockquote,pre')) {
+        if (child.querySelector('br') || /[\r\n]/.test(child.textContent)) {
+          const tag = child.tagName.toLowerCase();
+          const segments = splitNodesAtBr(child.cloneNode(true)).map(nodes => {
+            const seg = document.createElement(tag);
+            seg.append(...nodes);
+            return seg;
+          });
+          while (segments.length > 1 && !segments.at(-1).textContent && !segments.at(-1).querySelector('*')) {
+            segments.pop();
+          }
+          const hasCheckSeg = segments.some(seg => !seg.querySelector('img') && checklistLineRe.test(seg.textContent.replace(/\r?\n+$/g, '')));
+          if (hasCheckSeg) {
+            for (const seg of segments) {
+              const hasImg = !!seg.querySelector('img');
+              const m = hasImg ? null : seg.textContent.replace(/\r?\n+$/g, '').match(checklistLineRe);
+              if (m) {
+                if (!activeList) {
+                  activeList = document.createElement('ul');
+                  child.before(activeList);
+                }
+                appendChecklistLi(activeList, seg, m);
+              } else {
+                activeList = null;
+                if (!seg.textContent && !seg.querySelector('*')) seg.append(document.createElement('br'));
+                child.before(seg);
+              }
+            }
+            child.remove();
+            continue;
+          }
+        }
+        if (!child.querySelector('img')) {
+          const raw = child.textContent;
+          const m = raw.replace(/\r?\n+$/g, '').match(checklistLineRe);
+          if (m) {
+            if (!activeList) {
+              activeList = document.createElement('ul');
+              child.before(activeList);
+            }
+            appendChecklistLi(activeList, child, m);
+            child.remove();
+            continue;
+          }
+        }
       }
     }
     activeList = null;
@@ -286,10 +302,9 @@ function checklistStats(node) {
     const view = document.createElement('div');
     view.append(richFragment(node.richBody));
     const items = [...view.querySelectorAll('li[data-done]')];
-    if (items.length) {
-      const done = items.filter(item => item.getAttribute('data-done') === 'true').length;
-      return { total: items.length, done };
-    }
+    if (!items.length) return null;
+    const done = items.filter(item => item.getAttribute('data-done') === 'true').length;
+    return { total: items.length, done };
   }
   const lines = (node.body || '').split(/\r?\n/);
   let total = 0;

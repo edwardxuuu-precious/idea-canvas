@@ -670,6 +670,33 @@ const CanvasInspector = (() => {
     changeProperty(item, property, value);
   }
 
+  function relayoutStatusMatrix() {
+    const current = board();
+    const { layout, guides, folded, statuses } = current.settings;
+    if (layout.mode !== 'matrix' || (layout.rows !== 'status' && layout.columns !== 'status') || !guides.length) return;
+    const hidden = folded.length ? CanvasLayout.foldedDescendants(hierarchy, folded) : null;
+    const visible = (hidden ? current.nodes.filter(node => !hidden.has(node.id)) : current.nodes).map(cardRect);
+    if (!visible.length) return;
+    const result = CanvasLayout.compute(visible, current.edges, {
+      ...layout, scope: 'board', hierarchy: null, statuses, obstacles: [],
+    });
+    if ([...result.positions.values(), ...result.guides].some(({ x, y, x2 = x, y2 = y }) =>
+      [x, y, x2, y2].some(value => coordinate(value) !== value))) return;
+    const movedDeltas = new Map();
+    for (const node of visible) {
+      const nextPos = result.positions.get(node.id);
+      const live = nodeBy(node.id);
+      if (!nextPos || !live || (nextPos.x === live.x && nextPos.y === live.y)) continue;
+      movedDeltas.set(live.id, { dx: nextPos.x - live.x, dy: nextPos.y - live.y });
+      Object.assign(live, nextPos);
+    }
+    if (movedDeltas.size) {
+      shiftFoldedDescendants(movedDeltas);
+      CanvasViews.resetFrameBoxesForMoved([...movedDeltas.keys()]);
+    }
+    current.settings.guides = result.guides;
+  }
+
   function definitionEditor(kind, settings, folded = false) {
     const status = kind === '状态';
     const items = status ? settings.statuses : settings.tags;
@@ -692,6 +719,7 @@ const CanvasInspector = (() => {
       commitOnEnter(name, () => name.blur());
       const move = direction => applyChange(() => {
         items.splice(index + direction, 0, items.splice(index, 1)[0]);
+        if (status) relayoutStatusMatrix();
       });
       const up = button('↑', () => move(-1), {
         className: 'inspector-icon', label: '上移' + description, disabled: index === 0,
@@ -709,6 +737,7 @@ const CanvasInspector = (() => {
               if (!card.tags.length) delete card.tags;
             }
           }
+          if (status) relayoutStatusMatrix();
         });
       }, { className: 'inspector-icon inspector-delete', label: '删除' + description });
       definition.append(colorInput, mark, name, up, down, remove);
@@ -723,7 +752,10 @@ const CanvasInspector = (() => {
         toast('已有同名' + kind, 'error');
         return;
       }
-      applyChange(() => { items.push({ id: CanvasData.uid(), name, color: colors[items.length % colors.length], icon: '●' }); });
+      applyChange(() => {
+        items.push({ id: CanvasData.uid(), name, color: colors[items.length % colors.length], icon: '●' });
+        if (status) relayoutStatusMatrix();
+      });
     };
     commitOnEnter(input, add);
     block.append(table, row(input, button('添加' + kind, add)));
@@ -793,6 +825,8 @@ const CanvasInspector = (() => {
 
   function close() {
     if (!panel) return;
+    activePointer = null;
+    refreshPending = false;
     panel.hidden = true;
     setExpanded(false);
     scheduleMap();
@@ -804,26 +838,34 @@ const CanvasInspector = (() => {
     else close();
   }
 
-  function finishPointer(event) {
-    if (event.pointerId !== activePointer) return;
+  function clearActivePointer() {
+    if (activePointer === null) return;
     activePointer = null;
     if (refreshPending) setTimeout(() => { if (refreshPending) refresh(); }, 0);
+  }
+
+  function finishPointer(event) {
+    if (event.pointerId !== activePointer) return;
+    clearActivePointer();
   }
 
   function mount() {
     panel = $('#inspector-panel');
     body = $('#inspector-body');
     if (!panel) return;
-    // A field can save on blur while the pointer is still down on another control.
-    panel.addEventListener('pointerdown', event => {
+    // Register on window before document capture finishes inline editing and refreshes the panel.
+    window.addEventListener('pointerdown', event => {
+      if (event.button === 0 && !panel.hidden && panel.contains(event.target)) {
+        activePointer = event.pointerId;
+      }
+    }, true);
+    panel.addEventListener('pointerdown', () => {
       if (inlineEdit) finishInline({ keepFocus: true });
-      activePointer = event.pointerId;
     }, true);
     window.addEventListener('pointerup', finishPointer, true);
     window.addEventListener('pointercancel', finishPointer, true);
-    window.addEventListener('blur', () => {
-      if (activePointer !== null) finishPointer({ pointerId: activePointer });
-    });
+    window.addEventListener('contextmenu', clearActivePointer, true);
+    window.addEventListener('blur', clearActivePointer);
     panel.addEventListener('click', event => {
       const control = event.target.closest('[data-inspector-tab]');
       if (control) open(control.dataset.inspectorTab);

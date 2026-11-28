@@ -152,7 +152,7 @@ function readNoteSourcesFromForm() {
   const items = [];
   for (const row of noteSourcesRows.children) {
     const [labelInput, urlInput] = row.querySelectorAll('input');
-    const label = utf8Slice(labelInput.value.replace(/^[\s\u0085\uFEFF]+|[\s\u0085\uFEFF]+$/g, ''), 600);
+    const label = utf8Slice(labelInput.value.replace(/^[\s\u0085\u200B\uFEFF]+|[\s\u0085\u200B\uFEFF]+$/g, ''), 600);
     if (!label) continue;
     const url = cleanSourceUrl(urlInput.value);
     items.push(url ? { label, url } : { label });
@@ -915,6 +915,9 @@ function syncInline() {
   if (!inlineEdit.checkpointed) {
     checkpoint();
     inlineEdit.checkpointed = true;
+    const { past, future } = selectedBoardHistory();
+    controls.undo.disabled = !past.length;
+    controls.redo.disabled = !future.length;
   }
   Object.assign(node, { title, body, tone: inlineEdit.tone });
   if (richBody) node.richBody = richBody;
@@ -1184,6 +1187,7 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
     clearSuppress: null,
     toneMenuOpen: () => !inlineTonePopover.hidden,
     closeTonePopover,
+    positionTonePopover: positionInlineTonePopover,
     cleanupTonePopover: () => {
       closeTonePopover();
       inlineTonePopover.remove();

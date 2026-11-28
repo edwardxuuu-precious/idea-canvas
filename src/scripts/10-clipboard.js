@@ -466,7 +466,22 @@ function extractToSubBoard() {
     current.nodes.push(portal);
     current.edges = rewired;
     current.settings.folded = current.settings.folded.filter(id => !movedSet.has(id));
-    for (const frame of current.settings.frames) frame.members = frame.members.filter(id => !movedSet.has(id));
+    for (const frame of current.settings.frames) {
+      if (!frame.members.some(id => movedSet.has(id))) continue;
+      const nextMembers = [];
+      let inserted = false;
+      for (const id of frame.members) {
+        if (movedSet.has(id)) {
+          if (!inserted) {
+            nextMembers.push(portal.id);
+            inserted = true;
+          }
+        } else if (id !== portal.id) {
+          nextMembers.push(id);
+        }
+      }
+      frame.members = nextMembers;
+    }
     if (movedSet.has(current.settings.layout.rootId)) current.settings.layout.rootId = null;
     CanvasViews.ensureVisible([portal.id]);
     selection = { kind: 'cards', ids: new Set([portal.id]) };

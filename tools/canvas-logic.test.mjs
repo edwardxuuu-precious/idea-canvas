@@ -1689,3 +1689,517 @@ test('CanvasViews.adoptAsChildren avoids overlapping unfolded siblings in free m
   expect(tree.nodeBy('c').x).toBeGreaterThanOrEqual(tree.nodeBy('p').x + tree.nodeBy('p').w + 76);
   expect(tree.nodeBy('c').pinned).toBe(true);
 });
+
+test('Round-2: appendLinkedText handles balanced markdown parens, non-spanning label（url）, and Chinese bare URL punctuation', () => {
+  const renderSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/07-render.js', import.meta.url)), 'utf8');
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const linkStart = renderSrc.indexOf('function compactUrlLabel(');
+  const linkEnd = renderSrc.indexOf('function renderPlainCardBody(');
+  const fakeDoc = {
+    createElement: (tag) => ({ tagName: tag.toUpperCase(), href: '', target: '', rel: '', title: '', textContent: '' }),
+  };
+  const { appendLinkedText } = new Function(
+    'document',
+    `${richSrc}\n${renderSrc.slice(linkStart, linkEnd)}\nreturn { appendLinkedText };`,
+  )(fakeDoc);
+
+  const runLinkify = (text) => {
+    const out = [];
+    appendLinkedText({ append: (...items) => out.push(...items) }, text);
+    return out;
+  };
+
+  // 1. Markdown [label](url) with balanced 1-level parens
+  const mdOut = runLinkify('详见 [Wiki](https://en.wikipedia.org/wiki/Foo_(bar)) 说明');
+  expect(mdOut.length).toBe(3);
+  expect(mdOut[0]).toBe('详见 ');
+  expect(mdOut[1].href).toBe('https://en.wikipedia.org/wiki/Foo_(bar)');
+  expect(mdOut[1].textContent).toBe('Wiki ↗');
+  expect(mdOut[2]).toBe(' 说明');
+
+  // 2. Bare URL before label（url） must not be swallowed into the label
+  const nonSpan = runLinkify('查看 https://a.com 文档（https://b.com/path）');
+  expect(nonSpan.length).toBe(4);
+  expect(nonSpan[0]).toBe('查看 ');
+  expect(nonSpan[1].href).toBe('https://a.com/');
+  expect(nonSpan[2]).toBe(' ');
+  expect(nonSpan[3].href).toBe('https://b.com/path');
+  expect(nonSpan[3].textContent).toBe('文档 ↗');
+
+  // 3. Bare URLs stop at CJK punctuation/brackets and trim trailing punctuation + unbalanced parens
+  const bareCjk = runLinkify('见 https://a.com/x，和(https://b.com/y(1))！以及(https://c.com/z.)');
+  expect(bareCjk.map((x) => (typeof x === 'string' ? x : x.href))).toEqual([
+    '见 ',
+    'https://a.com/x',
+    '，和(',
+    'https://b.com/y(1)',
+    ')',
+    '！以及(',
+    'https://c.com/z',
+    '.)',
+  ]);
+});
+
+test('Round-2: U+200B trimming parity and checklistStats strict richBody handling', () => {
+  const parsed = CanvasData.parse(JSON.stringify({
+    version: 3, activeId: 'b1', themes: [],
+    boards: [{
+      id: 'b1', name: 'ZWSP测试', view: null, edges: [], settings: {},
+      nodes: [{
+        id: 'n1', x: 0, y: 0, w: 200, h: 90, tone: 'idea', title: 'T', body: '',
+        sources: [
+          { label: '\u200B\u0085零宽空格\u200B\uFEFF', url: 'https://example.com' },
+          { label: '\u200B\u200B', url: 'https://example.com' },
+        ],
+      }],
+    }],
+  }));
+  expect(parsed.boards[0].nodes[0].sources).toEqual([{ label: '零宽空格', url: 'https://example.com/' }]);
+
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const fakeDoc = {
+    createDocumentFragment: () => ({ append() {} }),
+    createElement: (tag) => (tag === 'template'
+      ? { innerHTML: '', content: { childNodes: [] } }
+      : { append() {}, querySelectorAll: () => [] }),
+  };
+  const { checklistStats } = new Function(
+    'document',
+    `${richSrc}\nreturn { checklistStats };`,
+  )(fakeDoc);
+  // When richBody exists and renders 0 li[data-done], checklistStats must return null instead of falling back to node.body
+  expect(checklistStats({ body: '- [ ] phantom', richBody: '<pre>- [ ] phantom</pre>' })).toBeNull();
+  expect(checklistStats({ body: '- [ ] real\n- [x] done' })).toEqual({ total: 2, done: 1 });
+});
+
+test('Round-2: CanvasViews relayoutAround unhides hidden non-folded cards, preserves labeled cross-links on outdent, and handles drag/frame invariants', () => {
+  const viewsSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/06-views.js', import.meta.url)), 'utf8');
+  const nodes = [
+    { id: 'gp', x: 0, y: 0, w: 200, h: 80, tone: 'topic', title: 'GP', body: '' },
+    { id: 'p', x: 300, y: 0, w: 200, h: 80, tone: 'idea', title: 'P', body: '' },
+    { id: 'c', x: 600, y: 0, w: 200, h: 80, tone: 'idea', title: 'C', body: '' },
+    { id: 'fc', x: 600, y: 200, w: 180, h: 80, tone: 'idea', title: 'FC', body: '' },
+  ];
+  const edges = [
+    { id: 'e-gp-p', from: 'gp', to: 'p', kind: 'branch', label: '' },
+    { id: 'e-p-c', from: 'p', to: 'c', kind: 'link', label: '依赖' },
+    { id: 'e-p-fc', from: 'p', to: 'fc', kind: 'branch', label: '' },
+  ];
+  const currentBoard = {
+    id: 'b1', name: 'T', view: null, nodes, edges,
+    settings: {
+      ...CanvasData.newSettings(),
+      folded: ['p'],
+      frames: [
+        { id: 'f1', name: 'F1', color: '#2b7a52', members: ['fc'] },
+      ],
+    },
+  };
+  let hierarchy = CanvasLayout.tree(nodes, edges);
+  let visibility = { hidden: new Set(['c', 'fc']), dimmed: new Set() };
+  const panelHandlers = {};
+  const outlineHandlers = {};
+  const panelEl = {
+    hidden: false, tabIndex: -1, contains: () => false,
+    querySelectorAll: () => [],
+    querySelector: () => ({ disabled: false, hidden: false, setAttribute() {} }),
+    addEventListener: (ev, fn) => { panelHandlers[ev] = fn; },
+    focus() {},
+  };
+  const outlineEl = { addEventListener: (ev, fn) => { outlineHandlers[ev] = fn; } };
+  const cardIndex = new Map(nodes.map((n) => [n.id, {
+    size: { w: n.w, h: n.h },
+    element: { hidden: n.id === 'c' || n.id === 'fc', dataset: { card: n.id, foldSide: 'right' } },
+  }]));
+  // Suppose 'fc' will actually measure taller (220px) once unhidden
+  const cardRect = (n) => {
+    const view = cardIndex.get(n.id);
+    if (view && !view.element.hidden && !view.size) {
+      view.size = { w: n.w, h: n.id === 'fc' ? 220 : n.h };
+    }
+    return view?.size ? { ...n, ...view.size } : n;
+  };
+  const nodeBy = (id) => nodes.find((n) => n.id === id) || null;
+  const boundsOf = (list) => {
+    const rects = list.map(cardRect);
+    if (!rects.length) return null;
+    const left = Math.min(...rects.map((r) => r.x)), top = Math.min(...rects.map((r) => r.y));
+    const right = Math.max(...rects.map((r) => r.x + r.w)), bottom = Math.max(...rects.map((r) => r.y + r.h));
+    return { left, top, right, bottom, w: right - left, h: bottom - top };
+  };
+  const toasts = [];
+  const selMap = {
+    '#views-panel': panelEl,
+    '#view-outline-list': outlineEl,
+    '#frames': { addEventListener() {} },
+    '#view-focus-strip': { hidden: true, addEventListener() {} },
+    '#view-filter-strip': { hidden: true, addEventListener() {} },
+  };
+  class FakeElement {}
+  const targetBtn = Object.assign(new FakeElement(), {
+    closest: () => ({ dataset: { viewAction: 'outdent', viewId: 'c' } }),
+  });
+  const CanvasViews = new Function('ctx', `with(ctx){\n${viewsSrc}\nreturn CanvasViews;\n}`)({
+    Element: FakeElement,
+    document: { documentElement: { dataset: { chrome: 'light' } }, activeElement: null, querySelector: () => null, querySelectorAll: () => [] },
+    window: { addEventListener() {} },
+    $: (s) => selMap[s] || null,
+    controls: { 'view-options': { setAttribute() {} }, outline: { setAttribute() {} } },
+    board: () => currentBoard,
+    get hierarchy() { return hierarchy; },
+    get visibility() { return visibility; },
+    cardRect, cardIndex, nodeBy, noteIds: () => [], setSelected() {}, boundsOf,
+    coordinate: (v) => Math.round(v * 100) / 100, camera: { x: 0, y: 0, scale: 1 },
+    applyChange: (fn) => { fn(); hierarchy = CanvasLayout.tree(currentBoard.nodes, currentBoard.edges); visibility = CanvasViews.visibility(hierarchy); },
+    render() {}, CanvasLayout, CanvasData, CanvasInspector: { close() {} },
+    icon: () => '', toast: (m) => toasts.push(m), focusCanvas() {}, animateCamera() {}, fitNodes() {},
+    capturePositions: () => new Map(), animatePositions() {}, layoutAnchor: () => null,
+    titleOf: (n) => n.title, viewport: { classList: { remove() {}, contains: () => false, toggle() {} } }, scheduleMap() {},
+    inlineEdit: null,
+  });
+
+  CanvasViews.mount();
+  expect(CanvasViews.isDragging()).toBe(false);
+
+  // 1. resolveFrameResize: 'fc' is in frame 'f1', its folded ancestor 'p' is NOT in 'f1' -> check 'fc' own rect (at 600,200)
+  const kept = CanvasViews.resolveFrameResize(currentBoard.settings.frames[0], { x: 550, y: 150, w: 280, h: 180 });
+  expect(kept.members).toContain('fc');
+
+  // 2. Dragging folded 'p' into a frame adds both 'p' and its folded descendant 'c'
+  const fDrop = { id: 'fDrop', name: 'Drop', color: '#2b7a52', members: [] };
+  currentBoard.settings.frames.push(fDrop);
+  const preDragBoxes = new Map([['fDrop', { x: 250, y: -50, w: 300, h: 200 }]]);
+  CanvasViews.syncMembershipAfterDrag([nodeBy('p')], preDragBoxes);
+  expect(fDrop.members).toContain('p');
+  expect(fDrop.members).toContain('c');
+
+  // 3. Clicking outdent on 'c' (whose parent 'p' is via labeled link '依赖') creates gp->c branch AND preserves 'p->c' labeled link
+  panelHandlers.click({ target: targetBtn });
+  expect(currentBoard.edges.some((e) => e.id === 'e-p-c' && e.label === '依赖')).toBe(true);
+  expect(currentBoard.edges.some((e) => e.from === 'gp' && e.to === 'c' && e.kind === 'branch')).toBe(true);
+
+  // 4. adoptAsChildren unfolds 'p' and relayoutAround must unhide 'fc' and measure its updated height (220)
+  nodeBy('fc').x = 600;
+  nodeBy('fc').y = 0;
+  const dummy = { id: 'd', x: 100, y: 400, w: 180, h: 80, tone: 'idea', title: 'D', body: '' };
+  currentBoard.nodes.push(dummy);
+  cardIndex.set('d', { size: { w: 180, h: 80 }, element: { hidden: false, dataset: { card: 'd' } } });
+  CanvasViews.adoptAsChildren(['d'], 'p', new Map([['d', { x: 600, y: 100 }]]));
+  expect(cardIndex.get('fc').size.h).toBe(220);
+  expect(nodeBy('d').y).toBeGreaterThanOrEqual(nodeBy('fc').y + 220 + 24);
+});
+
+test('Round-2: CanvasExport sanitizes surrogates, emits checklist markers on li/img items, and crops clipped summary images', async () => {
+  const exportSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/09-export.js', import.meta.url)), 'utf8');
+  const { fileSafe } = new Function(`${exportSrc.slice(0, exportSrc.indexOf('async function saveFile('))}\nreturn { fileSafe };`)();
+  expect(fileSafe('标题\u0000\u0007\u001f\u007f测试')).toBe('标题测试');
+  expect(fileSafe('\u0000\u001f\u007f')).toBe('想法画布');
+
+  const pngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const nodes = [
+    { id: 'n1', x: 0, y: 0, w: 220, h: 120, tone: 'idea', title: '孤立代理\uD800标题', body: 'x' },
+  ];
+  const currentBoard = { id: 'b1', name: '导出2', view: null, nodes, edges: [], settings: CanvasData.newSettings() };
+  const cardEl = {
+    hidden: false, dataset: { profile: 'image', tone: 'idea' }, offsetWidth: 220, offsetHeight: 120,
+    hasAttribute: () => false,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 220, height: 120 }),
+    querySelector: () => null,
+  };
+  const checkBtn = { nodeType: 1, tagName: 'BUTTON', classList: { contains: () => false }, childNodes: [], offsetLeft: 16, offsetTop: 44, offsetWidth: 16, offsetHeight: 16, offsetParent: cardEl, querySelector: () => null };
+  const imgNode = { nodeType: 1, tagName: 'IMG', src: pngDataUrl, offsetLeft: 40, offsetTop: 68, offsetWidth: 160, offsetHeight: 120, offsetParent: cardEl, classList: { contains: () => false }, querySelector: () => null };
+  const liImg = {
+    nodeType: 1, tagName: 'LI',
+    classList: { contains: (c) => c === 'checklist-item' },
+    dataset: { done: 'true' },
+    childNodes: [checkBtn, imgNode],
+    offsetLeft: 16, offsetTop: 44, offsetWidth: 184, offsetHeight: 140, offsetParent: cardEl,
+    querySelector: (sel) => (sel === 'img' ? imgNode : sel === '.check-box' ? checkBtn : null),
+  };
+  const liPlain = {
+    nodeType: 1, tagName: 'LI',
+    classList: { contains: (c) => c === 'checklist-item' },
+    dataset: { done: 'false' },
+    childNodes: [{ nodeType: 3, textContent: '待办一项' }],
+    offsetLeft: 16, offsetTop: 22, offsetWidth: 184, offsetHeight: 20, offsetParent: cardEl,
+    querySelector: () => null,
+  };
+  const ulNode = {
+    nodeType: 1, tagName: 'UL',
+    classList: { contains: () => false },
+    childNodes: [liPlain, liImg],
+    querySelector: (sel) => (sel === 'img' ? imgNode : null),
+  };
+  const cardIndex = new Map([['n1', {
+    element: cardEl,
+    status: { hidden: true },
+    title: { hidden: false, textContent: nodes[0].title, offsetLeft: 16, offsetTop: 10, offsetWidth: 188, offsetHeight: 20, offsetParent: cardEl },
+    body: { hidden: false, offsetLeft: 16, offsetTop: 22, offsetWidth: 188, offsetHeight: 86, offsetParent: cardEl, childNodes: [ulNode], querySelectorAll: () => [imgNode] },
+    doneToggle: { hidden: true },
+    meta: { hidden: true, children: [] },
+    cover: { hidden: true, querySelector: () => null },
+  }]]);
+
+  const drawImages = [];
+  const fakeCtx = {
+    font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, lineJoin: '', lineCap: '', globalAlpha: 1,
+    textAlign: 'start', textBaseline: 'alphabetic',
+    measureText: (t) => ({ width: [...String(t)].length * 8 }),
+    save() {}, restore() {}, scale() {}, translate() {}, fillRect() {}, beginPath() {}, moveTo() {}, arcTo() {},
+    closePath() {}, fill() {}, stroke() {}, setLineDash() {}, fillText() {}, clip() {},
+    drawImage(_img, _x, _y, w, h) { drawImages.push({ w, h }); },
+  };
+  const fakeDoc = {
+    documentElement: { dataset: { chrome: 'light' } },
+    createElement: (tag) => ({
+      width: 0, height: 0, getContext: () => fakeCtx,
+      toDataURL: () => (tag === 'canvas' ? 'data:image/png;base64,QQ==' : ''),
+    }),
+  };
+  const origImage = globalThis.Image;
+  const origNode = globalThis.Node;
+  globalThis.Node = { ELEMENT_NODE: 1, TEXT_NODE: 3 };
+  globalThis.Image = class { set src(_v) {} async decode() {} };
+  try {
+    const { CanvasExport } = new Function(
+      'document', 'getComputedStyle', 'viewport', 'board', 'displayedLayout', 'visibility', 'cardRect',
+      'boundsOf', 'CanvasViews', 'CanvasLayout', 'matrixTrackAt', 'hierarchy', 'edgeStyle', 'branchEdgeCurve',
+      'lineDashes', 'cardIndex', 'titleOf', 'clamp', 'Path2D',
+      `${exportSrc.slice(exportSrc.indexOf('const CanvasExport ='))}\nreturn { CanvasExport };`,
+    )(
+      fakeDoc,
+      () => ({
+        fontFamily: 'sans-serif', fontStyle: 'normal', fontWeight: '600', fontSize: '14px', lineHeight: '20px',
+        color: '#0f172a', backgroundColor: '#ffffff', backgroundImage: 'none', borderTopColor: '#e2e8f0',
+        borderTopLeftRadius: '12px', borderTopWidth: '1px', paddingBottom: '12px', paddingLeft: '0px', paddingRight: '0px',
+        display: 'block', opacity: '1', textAlign: 'start', getPropertyValue: () => '',
+      }),
+      { classList: { remove() {}, contains: () => false, toggle() {} } },
+      () => currentBoard, () => ({ options: currentBoard.settings.layout, guides: [] }),
+      { hidden: new Set(), dimmed: new Set() }, (n) => ({ x: n.x, y: n.y, w: n.w, h: n.h }), () => null,
+      { frameMetrics: { padX: 20, padTop: 16, padBottom: 18, minW: 120, minH: 90, radius: 14, labelHeight: 22, labelGap: 5, labelRadius: 5 }, frameLabelInk: () => '#ffffff', paddedBounds: () => null, orderedFrames: (e) => e, frameRect: () => null, isFocused: () => false },
+      CanvasLayout, () => null, CanvasLayout.tree(nodes, []),
+      () => ({ color: '#64748b', width: 1.5, shape: 'curve', dash: 'solid', arrow: 'none' }),
+      branchEdgeCurve, { dashed: '7 5', dotted: '1 5' }, cardIndex, (n) => n.title, (v, l, h) => Math.max(l, Math.min(h, v)),
+      function FakePath2D(d) { this.d = d; },
+    );
+
+    const scene = CanvasExport.scene(null);
+    const svg = CanvasExport.toSVG(scene);
+    expect(svg).toContain('孤立代理\uFFFD标题');
+    expect(svg).toContain('☐ 待办一项');
+    expect(svg).toContain('>☑<');
+    expect(svg).toContain('preserveAspectRatio="xMidYMin slice"');
+    expect(svg).toContain('height="120"');
+    expect(svg).toContain('<clipPath id="clip-0"><rect x="40" y="68" width="160" height="40" rx="7"/></clipPath>');
+
+    await CanvasExport.toPNG(scene);
+    expect(drawImages).toEqual([{ w: 160, h: 120 }]);
+  } finally {
+    globalThis.Image = origImage;
+    globalThis.Node = origNode;
+  }
+});
+
+test('Round-2: extractToSubBoard preserves frames, invalidateCrossBoardUndo drops no-op theme entries, alignSelection resets only moved frames, and matrix status edit relayouts', () => {
+  // 1. invalidateCrossBoardUndo drops zombie theme-only entries
+  const syncSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/03-workspace-sync.js', import.meta.url)), 'utf8');
+  const start = syncSrc.indexOf('function invalidateCrossBoardUndo(');
+  const end = syncSrc.indexOf('function undoRedo(');
+  const history = new Map();
+  const boardA = { id: 'a', name: 'A', nodes: [{ id: 'n1', title: 'T' }], edges: [], settings: { parentId: null } };
+  const workspace = { activeId: 'b', boards: [boardA, { id: 'b', name: 'B', nodes: [], edges: [], settings: { parentId: null } }], themes: [] };
+  history.set('a', {
+    past: [
+      { name: 'A', nodes: [{ id: 'n1', title: 'Old' }], edges: [], settings: { parentId: null } },
+      { name: 'A', nodes: [{ id: 'n1', title: 'T' }], edges: [], settings: { parentId: null }, themes: [{ id: 't1' }] },
+    ],
+    future: [
+      { name: 'A', nodes: [{ id: 'n1', title: 'T' }], edges: [], settings: { parentId: null }, themes: [{ id: 't2' }] },
+    ],
+  });
+  const { invalidateCrossBoardUndo } = new Function(
+    'history', 'workspace', 'selectedBoardHistory', 'snapshot',
+    `${syncSrc.slice(start, end)}\nreturn { invalidateCrossBoardUndo };`,
+  )(history, workspace, () => history.get('b'), () => ({}));
+  invalidateCrossBoardUndo('b', true);
+  expect(history.get('a').past.length).toBe(1);
+  expect(history.get('a').past[0].nodes[0].title).toBe('Old');
+  expect(history.get('a').future.length).toBe(0);
+
+  // 2. alignSelection passes only movedDeltas.keys() to resetFrameBoxesForMoved
+  const layoutSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/04-layout.js', import.meta.url)), 'utf8');
+  const alignStart = layoutSrc.indexOf('function alignSelection(');
+  const alignEnd = layoutSrc.indexOf('function mountLayout(');
+  const n1 = { id: 'n1', x: 100, y: 100, w: 120, h: 60 };
+  const n2 = { id: 'n2', x: 240, y: 200, w: 120, h: 60 };
+  const resetCalls = [];
+  const { alignSelection } = new Function('ctx', `with(ctx){\n${layoutSrc.slice(alignStart, alignEnd)}\nreturn { alignSelection };\n}`)({
+    noteIds: () => ['n1', 'n2'],
+    nodeBy: (id) => (id === 'n1' ? n1 : n2),
+    cardRect: (n) => n,
+    CanvasLayout,
+    capturePositions: () => new Map(),
+    applyChange: (fn) => fn(),
+    coordinate: (v) => v,
+    shiftFoldedDescendants() {},
+    CanvasViews: { resetFrameBoxesForMoved: (ids) => resetCalls.push(ids) },
+    animatePositions() {},
+    focusCanvas() {},
+  });
+  alignSelection('left');
+  expect(n1.x).toBe(100);
+  expect(n2.x).toBe(100);
+  expect(resetCalls).toEqual([['n2']]);
+
+  // 3. extractToSubBoard multi-select replaces extracted frame members with portal.id
+  const clipSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/10-clipboard.js', import.meta.url)), 'utf8');
+  const extStart = clipSrc.indexOf('function extractToSubBoard(');
+  const extEnd = clipSrc.indexOf('function openLightbox(');
+  const extBoard = {
+    id: 'main', name: 'Main',
+    nodes: [
+      { id: 'c1', x: 0, y: 0, w: 120, h: 60, tone: 'idea', title: 'C1', body: '' },
+      { id: 'c2', x: 200, y: 0, w: 120, h: 60, tone: 'idea', title: 'C2', body: '' },
+      { id: 'stay', x: 400, y: 0, w: 120, h: 60, tone: 'idea', title: 'Stay', body: '' },
+    ],
+    edges: [],
+    settings: {
+      ...CanvasData.newSettings(),
+      frames: [{ id: 'f1', name: 'Group', color: '#2b7a52', members: ['c1', 'c2'] }],
+    },
+  };
+  const extWs = { activeId: 'main', boards: [extBoard], themes: [] };
+  const { extractToSubBoard } = new Function('ctx', `with(ctx){\n${clipSrc.slice(extStart, extEnd)}\nreturn { extractToSubBoard };\n}`)({
+    board: () => extBoard,
+    workspace: extWs,
+    noteIds: () => ['c1', 'c2'],
+    nodeBy: (id) => extBoard.nodes.find((n) => n.id === id) || null,
+    hierarchy: CanvasLayout.tree(extBoard.nodes, []),
+    CanvasLayout, CanvasData,
+    titleOf: (n) => n.title,
+    checkpoint() {}, boundsOf: () => ({ left: 0, right: 320, top: 0, bottom: 60 }),
+    coordinate: (v) => v, camera: { x: 0, y: 0 },
+    CanvasViews: { ensureVisible() {} },
+    selection: { kind: 'cards', ids: new Set(['c1', 'c2']) },
+    render() {}, save() {}, toast() {}, modKey: '⌘',
+  });
+  extractToSubBoard();
+  const portal = extBoard.nodes.find((n) => n.subBoardId);
+  expect(portal).toBeDefined();
+  expect(extBoard.settings.frames.length).toBe(1);
+  expect(extBoard.settings.frames[0].members).toEqual([portal.id]);
+
+  // 4. CanvasInspector matrix status mutation relayouts positions & guides without leaving ghost rows
+  const inspSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/05-inspector.js', import.meta.url)), 'utf8');
+  const mNodes = [
+    { id: 'm1', x: 0, y: 0, w: 180, h: 80, tone: 'idea', status: 's1', title: 'M1', body: '' },
+    { id: 'm2', x: 0, y: 200, w: 180, h: 80, tone: 'idea', status: 's2', title: 'M2', body: '' },
+  ];
+  const mStatuses = [
+    { id: 's1', name: '待办', color: '#ad7429', icon: '○' },
+    { id: 's2', name: '完成', color: '#3d7c61', icon: '✓' },
+  ];
+  const initialMatrix = CanvasLayout.compute(mNodes, [], { mode: 'matrix', rows: 'status', columns: 'tone', statuses: mStatuses, nodeGap: 24, levelGap: 76 });
+  for (const n of mNodes) Object.assign(n, initialMatrix.positions.get(n.id));
+  const initialY2 = mNodes[1].y;
+  const mBoard = {
+    id: 'mb', name: 'M', view: null, nodes: mNodes, edges: [],
+    settings: {
+      ...CanvasData.newSettings(),
+      statuses: mStatuses,
+      layout: { mode: 'matrix', rows: 'status', columns: 'tone', nodeGap: 24, levelGap: 76, rootId: null },
+      guides: initialMatrix.guides,
+    },
+  };
+  const makeNode = (tag = 'div') => {
+    const node = {
+      tagName: tag.toUpperCase(), hidden: false, children: [], childNodes: [], dataset: {},
+      style: {}, listeners: {}, attrs: {}, className: '', textContent: '', value: '',
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      setAttribute(k, v) { node.attrs[k] = v; },
+      append(...items) {
+        for (const it of items) {
+          if (typeof it === 'object' && it) { it.parentNode = node; node.children.push(it); node.childNodes.push(it); }
+        }
+      },
+      replaceChildren(...items) { node.children.length = 0; node.childNodes.length = 0; node.append(...items); },
+      addEventListener(ev, fn) { (node.listeners[ev] ||= []).push(fn); },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (cur) => {
+          for (const ch of cur.children || []) {
+            if (sel === 'details[open]' && ch.tagName === 'DETAILS' && ch.open) out.push(ch);
+            else if (sel === '[data-inspector-tab]' && ch.dataset?.inspectorTab) out.push(ch);
+            else if (sel === 'details[data-inspector-section]' && ch.tagName === 'DETAILS' && ch.dataset?.inspectorSection) out.push(ch);
+            else if (sel === 'button' && ch.tagName === 'BUTTON') out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(node);
+        return out;
+      },
+      contains(target) {
+        if (target === node) return true;
+        return node.children.some((ch) => ch.contains?.(target));
+      },
+      focus() {},
+    };
+    return node;
+  };
+  const inspPanel = makeNode('aside');
+  const inspBody = makeNode('div');
+  const inspScope = makeNode('p');
+  inspPanel.append(inspBody, inspScope);
+  const winListeners = {};
+  const inspSel = { '#inspector-panel': inspPanel, '#inspector-body': inspBody, '#inspector-scope': inspScope };
+  const CanvasInspector = new Function('ctx', `with(ctx){\n${inspSrc}\nreturn CanvasInspector;\n}`)({
+    document: {
+      createElement: makeNode,
+      querySelector: (s) => inspSel[s] || null,
+      querySelectorAll: () => [],
+    },
+    window: { addEventListener: (ev, fn) => { winListeners[ev] = fn; } },
+    $: (s) => inspSel[s] || null,
+    board: () => mBoard,
+    workspace: { themes: [] },
+    hierarchy: CanvasLayout.tree(mNodes, []),
+    noteIds: () => [],
+    chosenEdge: () => null,
+    nodeBy: (id) => mNodes.find((n) => n.id === id) || null,
+    edgeBy: () => null,
+    cardRect: (n) => n,
+    coordinate: (v) => v,
+    shiftFoldedDescendants() {},
+    CanvasViews: { resetFrameBoxesForMoved() {} },
+    CanvasData, CanvasLayout,
+    applyChange: (fn) => { fn(); CanvasInspector.refresh(); },
+    scheduleMap() {}, toast() {},
+    isDarkHex: () => false, mixHex: (a) => a, nodeDepths: new Map(),
+    inlineEdit: null, finishInline() {},
+  });
+  CanvasInspector.mount();
+  CanvasInspector.open('state');
+  const buttons = inspBody.querySelectorAll('button');
+  const delStatusBtn = buttons.find((b) => b.attrs['aria-label'] === '删除状态「待办」');
+  expect(delStatusBtn).toBeDefined();
+
+  // Verify pointerdown capture on window ignores right-click and defers refresh on left-click
+  winListeners.pointerdown({ button: 2, pointerId: 9, target: delStatusBtn });
+  const beforeRight = inspBody.children[0];
+  CanvasInspector.refresh();
+  expect(inspBody.children[0]).not.toBe(beforeRight); // right-click did NOT stick activePointer
+
+  const freshDelBtn = inspBody.querySelectorAll('button').find((b) => b.attrs['aria-label'] === '删除状态「待办」');
+  winListeners.pointerdown({ button: 0, pointerId: 10, target: freshDelBtn });
+  const frozenRoot = inspBody.children[0];
+  CanvasInspector.refresh();
+  expect(inspBody.children[0]).toBe(frozenRoot); // left-click deferred DOM replacement!
+  winListeners.pointerup({ pointerId: 10 });
+  freshDelBtn.listeners.click[0]({ stopPropagation() {} });
+
+  expect(mBoard.settings.statuses.map((s) => s.id)).toEqual(['s2']);
+  const hLines = mBoard.settings.guides.filter((g) => g.kind === 'line' && g.y === g.y2);
+  expect(hLines.length).toBe(3); // 1 status + 1 empty row => 3 horizontal grid lines (was 4)
+  expect(mNodes[1].y).toBeLessThan(initialY2);
+});

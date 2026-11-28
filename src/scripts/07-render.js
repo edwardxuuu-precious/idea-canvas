@@ -36,6 +36,7 @@ function applyWorldTransform(left, top, settle = false) {
     applyWorldTransform(width / 2 - camera.x * camera.scale, height / 2 - camera.y * camera.scale, true);
     positionSelectionBar();
     positionSourcePopover();
+    inlineEdit?.positionTonePopover?.();
   }, 140);
 }
 
@@ -68,6 +69,7 @@ function paintView(settle = false) {
   $('#zoom-value').textContent = Math.round(camera.scale * 100) + '%';
   positionSelectionBar();
   positionSourcePopover();
+  inlineEdit?.positionTonePopover?.();
   if (camera.scale >= .6 || gesture) hideGlancePreview();
   else positionGlancePreview();
   scheduleMap();
@@ -531,14 +533,39 @@ function compactUrlLabel(rawUrl) {
   }
 }
 
+function trimBareUrlSuffix(url) {
+  let end = url.length;
+  while (end > 0) {
+    if (/[.,;:!?]/.test(url[end - 1])) {
+      end--;
+      continue;
+    }
+    if (url[end - 1] === ')') {
+      let depth = 0;
+      for (let i = 0; i < end - 1; i++) {
+        if (url[i] === '(') depth++;
+        else if (url[i] === ')' && depth > 0) depth--;
+      }
+      if (depth === 0) {
+        end--;
+        continue;
+      }
+    }
+    break;
+  }
+  return [url.slice(0, end), url.slice(end)];
+}
+
 function appendLinkedText(container, text) {
-  const tokenRe = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）|(https?:\/\/[^\s<>"')）]+)/gi;
+  const tokenRe = /\[([^\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|((?:(?!https?:\/\/)[^（()\s\n；·，。：])(?:(?!https?:\/\/)[^（()\n；·，。：])*)（(https?:\/\/[^\s）<>"']+)）|(https?:\/\/[^\s<>"'，。；：！？、【】《》「」『』（）\[\]]+)/gi;
   let lastIndex = 0;
   for (const match of text.matchAll(tokenRe)) {
     const start = match.index;
     if (start > lastIndex) container.append(text.slice(lastIndex, start));
     const label = match[1] || match[3]?.trim() || '';
-    const rawUrl = match[2] || match[4] || match[5];
+    let rawUrl = match[2] || match[4] || match[5];
+    let suffix = '';
+    if (match[5]) [rawUrl, suffix] = trimBareUrlSuffix(rawUrl);
     const href = safeExternalUrl(rawUrl);
     if (href) {
       const link = document.createElement('a');
@@ -548,6 +575,7 @@ function appendLinkedText(container, text) {
       link.title = href;
       link.textContent = label ? `${label} ↗` : compactUrlLabel(href);
       container.append(link);
+      if (suffix) container.append(suffix);
     } else {
       container.append(match[0]);
     }

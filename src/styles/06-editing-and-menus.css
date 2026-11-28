@@ -220,6 +220,7 @@
 .inline-tone-wrap { position: relative; display: inline-flex; align-items: center; }
 .inline-tone-popover {
   position: fixed; z-index: 28; width: 236px; padding: 6px;
+  max-height: calc(100dvh - var(--chrome-top) - 62px); overflow-y: auto; overscroll-behavior: contain;
   border-radius: 13px; background: var(--glass); backdrop-filter: blur(20px) saturate(180%);
   -webkit-backdrop-filter: blur(20px) saturate(180%); border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-island);

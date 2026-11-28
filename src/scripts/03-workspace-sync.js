@@ -513,6 +513,7 @@ function adoptShared(snapshot) {
   workspace = received;
   revision = snapshot.revision;
   lastSyncedContent = contentOf(received);
+  CanvasViews.cancelDrag();
   if (!sameBoard) {
     cancelPositionAnimation();
     CanvasViews.reset();
@@ -530,8 +531,14 @@ function adoptShared(snapshot) {
   flashRemoteCards(board().nodes.filter(node => signatures.get(node.id) !== nodeSignature(node)).map(node => node.id));
 }
 
+function editingBusy() {
+  if (gesture || layoutDraft || inlineEdit || CanvasViews.isDragging() || document.querySelector('.canvas-frame-input')) return true;
+  const active = document.activeElement;
+  return !!active?.matches?.('input, textarea, select') && !!active.closest?.('#inspector-panel, #views-panel');
+}
+
 async function pullShared() {
-  if (polling || loadFailure || unresolved || gesture || layoutDraft || inlineEdit || document.querySelector('.canvas-frame-input') || Date.now() < retryAt) return;
+  if (polling || loadFailure || unresolved || editingBusy() || Date.now() < retryAt) return;
   if (writingToDisk) return;
   if (dirty()) {
     if (!saveTimer) await saveToDisk();
@@ -542,7 +549,7 @@ async function pullShared() {
   try {
     const since = revision;
     const current = await readShared(since);
-    if (writingToDisk || dirty() || modalOpen() || gesture || layoutDraft || inlineEdit || document.querySelector('.canvas-frame-input') || unresolved || revision !== since) return;
+    if (writingToDisk || dirty() || modalOpen() || editingBusy() || unresolved || revision !== since) return;
     if (current && current.revision !== since) adoptShared(current);
     statusSaved();
   } catch (error) {
@@ -666,13 +673,34 @@ function snapshot(withView = false, withThemes = false, withWorkspace = false) {
 }
 
 function invalidateCrossBoardUndo(exceptBoardId = null, clearThemes = false) {
+  const boardKey = (entry, withView) => JSON.stringify({
+    name: entry.name, nodes: entry.nodes, edges: entry.edges, settings: entry.settings,
+    ...(withView ? { view: entry.view } : {}),
+  });
+  const scrubStack = (list, target) => {
+    const kept = [];
+    let next = target;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const entry = list[i];
+      if (entry.workspaceBoards) continue;
+      if (clearThemes && 'themes' in entry) {
+        delete entry.themes;
+        if (next && boardKey(entry, 'view' in entry) === boardKey(next, 'view' in entry)) continue;
+      }
+      kept.push(entry);
+      next = entry;
+    }
+    return kept.reverse();
+  };
   for (const [id, stack] of history) {
     if (id === exceptBoardId) continue;
-    stack.past = stack.past.filter(entry => !entry.workspaceBoards);
-    stack.future = stack.future.filter(entry => !entry.workspaceBoards);
+    const target = workspace.boards.find(item => item.id === id);
     if (clearThemes) {
-      for (const entry of stack.past) delete entry.themes;
-      for (const entry of stack.future) delete entry.themes;
+      stack.past = scrubStack(stack.past, target);
+      stack.future = scrubStack(stack.future, target);
+    } else {
+      stack.past = stack.past.filter(entry => !entry.workspaceBoards);
+      stack.future = stack.future.filter(entry => !entry.workspaceBoards);
     }
   }
 }

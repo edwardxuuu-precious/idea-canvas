@@ -4481,20 +4481,33 @@ test('Round-10 (R10-F1..F4): stale async dialog close guard, multi-image getClie
   fakeDialog._resetImeGuard();
   expect(emit('submit').defaultPrevented).toBe(false);
 
-  // R10-F3: strict xn-- Punycode + UTS46 round-trip rejects invalid ACE labels
+  // R10-F3 & R11-F1: strict xn-- Punycode + UTS46 round-trip & Blink %20 hostname guard
   const { safeExternalUrl, cleanSourceUrl } = new Function(`${richSrc}\nreturn { safeExternalUrl, cleanSourceUrl };`)();
   for (const bad of [
     'https://xn--a-.example/',
     'https://xn--abc-.example/',
     'https://xn---.example/',
+    'https://xn---tda.example/',
     'https://xn--a.example/',
     'https://xn--e-cfa.example/',
     'https://xn--1ug.example/',
     'https://xn--2ug.example/',
+    'https://foo%20bar.example/',
   ]) {
     expect(safeExternalUrl(bad)).toBeNull();
     expect(cleanSourceUrl(bad)).toBe('');
   }
+  // Simulate Blink's URL quirk that leaves %20 in parsed.hostname without throwing
+  const blinkLikeUrl = function (raw) {
+    return { protocol: 'https:', hostname: raw.replace(/^https?:\/\//i, '').split('/')[0], href: raw };
+  };
+  const { safeExternalUrl: blinkSafeUrl, cleanSourceUrl: blinkCleanUrl } = new Function(
+    'URL',
+    `${richSrc}\nreturn { safeExternalUrl, cleanSourceUrl };`,
+  )(blinkLikeUrl);
+  expect(blinkSafeUrl('https://foo%20bar.example/')).toBeNull();
+  expect(blinkCleanUrl('https://foo%20bar.example/')).toBe('');
+  expect(blinkSafeUrl('https://foo%20bar.xn--mgbh0fb.example/')).toBeNull();
   for (const good of [
     'https://xn--mgbh0fb.example/',
     'https://xn--4dbrk0ce.com/',

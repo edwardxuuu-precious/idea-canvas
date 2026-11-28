@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { domainToUnicode, fileURLToPath, pathToFileURL } from 'node:url';
+import { domainToASCII, domainToUnicode, fileURLToPath, pathToFileURL } from 'node:url';
 
 const SUPPORTED_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-11-05']);
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -123,13 +123,21 @@ function rfc5893BidiClass(cp) {
 }
 
 function hasValidIdnaHost(asciiHost) {
+  if (asciiHost.includes('%')) return false;
   if (!/xn--/i.test(asciiHost)) return true;
-  const unicode = domainToUnicode(asciiHost);
-  if (!unicode) return false;
   const classified = [];
   let isBidi = false;
-  for (const label of unicode.split('.')) {
-    if (!label) continue;
+  for (const rawLabel of asciiHost.split('.')) {
+    if (!rawLabel) continue;
+    let label = rawLabel;
+    if (/^xn--/i.test(rawLabel)) {
+      const encoded = rawLabel.slice(4);
+      if (!encoded || encoded.startsWith('-') || encoded.endsWith('-')) return false;
+      label = domainToUnicode(rawLabel);
+      if (!label || !/[^\x00-\x7f]/.test(label)) return false;
+      if (label.normalize('NFC') !== label) return false;
+      if (domainToASCII(label) !== rawLabel.toLowerCase()) return false;
+    }
     if (/^\p{M}/u.test(label) || /\u0674\u200c/.test(label)) return false;
     const classes = [];
     for (const ch of label) {
@@ -172,7 +180,7 @@ function safeLinkHref(url) {
   if (!/^https?:\/\/[^/?#]/i.test(trimmed) || FORBIDDEN_HTTP_URL_CHAR_RE.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
-    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return null;
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || parsed.hostname.includes('%')) return null;
     if (!hasValidIdnaHost(parsed.hostname)) return null;
     return parsed.toString();
   } catch {

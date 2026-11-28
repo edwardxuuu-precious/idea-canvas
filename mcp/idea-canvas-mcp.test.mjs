@@ -2524,6 +2524,11 @@ test('R8-M1: MCP enforces RFC 5893 Bidi rules under real Node.js runtime (matchi
       'https://\\u0897a.com/',
       'https://\\u08cba.com/',
       'https://\\u0678\\u200c\\u0628.com/',
+      'https://xn---tda.example/',
+      'https://xn---foo.example/',
+      'https://XN---TDA.example/',
+      'https://%78%6e%2d%2d%2d%74%64%61.example/',
+      'https://xn--a-.example/',
     ];
     const validUrls = [
       'https://\\u0645\\u062b\\u0627\\u0644.example/',

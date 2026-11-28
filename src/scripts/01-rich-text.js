@@ -155,7 +155,7 @@ function hasValidIdnaHost(asciiHost) {
     let label = rawLabel;
     if (/^xn--/i.test(rawLabel)) {
       const encoded = rawLabel.slice(4);
-      if (!encoded || encoded.endsWith('-')) return false;
+      if (!encoded || encoded.startsWith('-') || encoded.endsWith('-')) return false;
       label = decodePunycodeLabel(encoded);
       if (!label || !/[^\x00-\x7f]/.test(label)) return false;
       if (label.normalize('NFC') !== label) return false;
@@ -208,7 +208,7 @@ function safeExternalUrl(value) {
   if (!/^https?:\/\/(?![/?#])/i.test(trimmed) || unsafeExternalUrlCharRe.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
-    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return null;
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || parsed.hostname.includes('%')) return null;
     if (!hasValidIdnaHost(parsed.hostname)) return null;
     return parsed.href;
   } catch {

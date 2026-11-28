@@ -184,7 +184,11 @@ const CanvasExport = (() => {
 
   function textShape(x, y, box, element, text, maxLines, font = fontOf(element)) {
     const lines = wrap(text, font, box.w + 2, maxLines);
-    return { type: 'text', x: x + box.x, y: y + box.y, lines, font, lineHeight: font.lineHeight };
+    const centered = getComputedStyle(element).textAlign === 'center';
+    return {
+      type: 'text', x: x + box.x, y: y + box.y, lines, font, lineHeight: font.lineHeight,
+      ...(centered ? { align: 'center', w: box.w } : {}),
+    };
   }
 
   function exportBodyText(root) {
@@ -529,11 +533,14 @@ const CanvasExport = (() => {
         const shadow = shape.shadow ? ' filter="url(#card-shadow)"' : '';
         body.push(`<rect x="${round(shape.x)}" y="${round(shape.y)}" width="${round(shape.w)}" height="${round(shape.h)}" rx="${round(shape.r || 0)}" fill="${fill}"${fillOpacity}${opacity}${stroke}${shadow}/>`);
       } else if (shape.type === 'text') {
+        const centered = shape.align === 'center';
+        const tx = round(centered ? shape.x + (shape.w || 0) / 2 : shape.x);
+        const anchor = centered ? ' text-anchor="middle"' : '';
         const spans = shape.lines.map((text, index) =>
-          `<tspan x="${round(shape.x)}" y="${round(shape.y + shape.lineHeight * (index + .5))}">${escapeXml(text)}</tspan>`).join('');
+          `<tspan x="${tx}" y="${round(shape.y + shape.lineHeight * (index + .5))}">${escapeXml(text)}</tspan>`).join('');
         const halo = shape.halo ? ` stroke="${escapeXml(shape.halo)}" stroke-width="3" stroke-linejoin="round" paint-order="stroke"` : '';
         const opacity = shape.opacity != null ? ` opacity="${shape.opacity}"` : '';
-        body.push(`<text font-family="${escapeXml(shape.font.family)}" font-size="${shape.font.size}" font-weight="${shape.font.weight}" fill="${escapeXml(shape.font.color)}"${halo}${opacity} dominant-baseline="central">${spans}</text>`);
+        body.push(`<text font-family="${escapeXml(shape.font.family)}" font-size="${shape.font.size}" font-weight="${shape.font.weight}" fill="${escapeXml(shape.font.color)}"${anchor}${halo}${opacity} dominant-baseline="central">${spans}</text>`);
       } else if (shape.type === 'image') {
         const id = 'clip-' + serial++;
         defs.push(`<clipPath id="${id}"><rect x="${round(shape.x)}" y="${round(shape.y)}" width="${round(shape.w)}" height="${round(shape.h)}" rx="${shape.r}"/></clipPath>`);
@@ -629,6 +636,9 @@ const CanvasExport = (() => {
         ctx.font = shape.font.css;
         ctx.fillStyle = shape.font.color;
         ctx.textBaseline = 'middle';
+        const centered = shape.align === 'center';
+        ctx.textAlign = centered ? 'center' : 'left';
+        const tx = centered ? shape.x + (shape.w || 0) / 2 : shape.x;
         if (shape.halo) {
           ctx.strokeStyle = shape.halo;
           ctx.lineWidth = 3;
@@ -636,8 +646,8 @@ const CanvasExport = (() => {
         }
         shape.lines.forEach((text, index) => {
           const ty = shape.y + shape.lineHeight * (index + .5);
-          if (shape.halo) ctx.strokeText(text, shape.x, ty);
-          ctx.fillText(text, shape.x, ty);
+          if (shape.halo) ctx.strokeText(text, tx, ty);
+          ctx.fillText(text, tx, ty);
         });
       } else if (shape.type === 'image' && images.has(shape)) {
         roundedPath(ctx, shape.x, shape.y, shape.w, shape.h, shape.r);

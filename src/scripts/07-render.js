@@ -468,10 +468,10 @@ function renderEdges(positions = activeLayoutPositions || gesture?.positions || 
 function placeCard(element, node) {
   element.style.transform = 'translate(' + node.x + 'px,' + node.y + 'px)';
   const profile = element.dataset.profile;
-  const compact = (profile === 'title' || profile === 'empty') && !element.hasAttribute('data-intrinsic') ? compactCardSize(node, profile) : null;
-  element.style.width = compact ? compact.w + 'px' : '';
-  element.style.height = compact ? compact.h + 'px' : '';
-  element.style.maxWidth = compact ? '' : node.w + 'px';
+  const compactPill = (profile === 'title' || profile === 'empty') && !element.hasAttribute('data-intrinsic');
+  element.style.width = '';
+  element.style.height = '';
+  element.style.maxWidth = compactPill ? '254px' : node.w + 'px';
 }
 
 const priorityLabels = {
@@ -693,7 +693,7 @@ function decorateCard(view, node, settings, statusBy, tagBy) {
   }
   element.toggleAttribute('data-has-status', !!status);
   element.toggleAttribute('data-intrinsic',
-    (element.dataset.profile === 'title' || element.dataset.profile === 'empty') && (!view.meta.hidden || !!status || !!style.size));
+    (element.dataset.profile === 'title' || element.dataset.profile === 'empty') && !view.meta.hidden);
 }
 
 function foldSide(node, children, byId, lanes, mode) {
@@ -767,6 +767,9 @@ function renderCards(nodes = board().nodes) {
     const prevDepth = view.element.dataset.depth;
     const prevTitle = view.title.textContent;
     const prevWidth = view.element.style.maxWidth;
+    const prevIntrinsic = view.element.hasAttribute('data-intrinsic');
+    const prevHasStatus = view.element.hasAttribute('data-has-status');
+    const prevFontSize = view.element.style.getPropertyValue('--card-font-size');
     const nextDepth = String(Math.min(nodeDepths.get(node.id) ?? 0, 3));
     view.element.dataset.tone = node.tone;
     view.element.dataset.depth = nextDepth;
@@ -817,7 +820,10 @@ function renderCards(nodes = board().nodes) {
     if (inlineEdit?.node.id !== node.id) placeCard(view.element, node);
     if (contentChanged || prevProfile !== profile || prevDetail !== settings.detail ||
         prevTone !== node.tone || prevDepth !== nextDepth ||
-        prevTitle !== view.title.textContent || prevMetaKey !== view.metaKey || prevWidth !== view.element.style.maxWidth) {
+        prevTitle !== view.title.textContent || prevMetaKey !== view.metaKey || prevWidth !== view.element.style.maxWidth ||
+        prevIntrinsic !== view.element.hasAttribute('data-intrinsic') ||
+        prevHasStatus !== view.element.hasAttribute('data-has-status') ||
+        prevFontSize !== view.element.style.getPropertyValue('--card-font-size')) {
       view.size = null;
     }
   }

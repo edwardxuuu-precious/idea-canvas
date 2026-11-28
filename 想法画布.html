@@ -321,17 +321,23 @@ svg { display: block; }
 .card[data-tone="topic"] .card-title { font-size: 19px; line-height: 1.3; font-weight: 720; letter-spacing: -.018em; }
 .card-body { color: var(--card-sub); font-size: 13.5px; line-height: 1.66; overflow-wrap: anywhere; }
 .card-body.is-plain { white-space: pre-wrap; }
-.card-cover { align-self: flex-start; max-width: 100%; margin-top: 4px; overflow: hidden; border-radius: 8px; }
+.card-cover { align-self: center; max-width: 100%; margin-top: 4px; overflow: hidden; border-radius: 8px; }
 .card-cover:not([hidden]) + .card-body { margin-top: 8px; }
 .card-cover img { display: block; max-width: 100%; max-height: 240px; cursor: zoom-in; }
 .card-body img { cursor: zoom-in; border-radius: 7px; }
-.card[data-profile="title"], .card[data-profile="empty"] { border-radius: 999px; }
-.card[data-profile="title"] .card-copy, .card[data-profile="empty"] .card-copy {
-  display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 0 14px;
+.card:is([data-profile="title"],[data-profile="empty"]) { border-radius: 999px; width: max-content; min-width: 84px; max-width: 254px; min-height: 42px; }
+.card[data-tone="topic"][data-profile="title"]:where(:not([data-intrinsic]):not(.is-editing)) { min-width: 96px; min-height: 52px; }
+.card[data-tone="topic"][data-depth="3"][data-profile="title"]:where(:not([data-intrinsic]):not(.is-editing)) { min-width: 88px; min-height: 44px; }
+.card[data-profile="empty"]:where(:not([data-intrinsic]):not(.is-editing)) { min-width: 92px; min-height: 38px; }
+.card:is([data-profile="title"],[data-profile="empty"]) .card-copy {
+  display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 8px; padding: 8px 20px;
 }
+.card[data-tone="topic"][data-profile="title"]:where(:not([data-intrinsic]):not(.is-editing)) .card-copy { padding: 10px 24px; }
+.card[data-tone="topic"][data-depth="3"][data-profile="title"]:where(:not([data-intrinsic]):not(.is-editing)) .card-copy { padding: 8px 20px; }
+.card[data-profile="empty"]:where(:not([data-intrinsic]):not(.is-editing)) .card-copy { padding: 7px 18px; }
 .card:is([data-profile="title"],[data-profile="empty"]) .card-title {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-  flex: 1; margin: 0; font-size: 14.5px; font-weight: 620;
+  flex: 0 1 auto; min-width: 0; max-width: 100%; margin: 0; font-size: 14.5px; font-weight: 620; text-align: center;
 }
 .card[data-tone="topic"][data-profile="title"] .card-title { font-size: 17px; font-weight: 700; }
 .card[data-profile="empty"] { background: var(--glass); border: 1.5px dashed var(--line); color: var(--muted); box-shadow: none; }
@@ -418,9 +424,9 @@ svg { display: block; }
   background: var(--paper); color: var(--ink); box-shadow: 0 1px 4px rgba(15, 23, 42, 0.14);
 }
 :is(.card:hover, .card.selected) .card-status span, .card-status:focus-visible span { display: inline; }
-.card[data-has-status]:not([data-profile="title"]):not([data-profile="empty"]) .card-title { padding-right: 16px; }
-.card:is([data-profile="title"],[data-profile="empty"]) .card-status { top: 0; bottom: 0; right: 10px; margin: auto 0; }
-.card[data-has-status]:is([data-profile="title"],[data-profile="empty"]) .card-copy { padding-right: 28px; }
+.card[data-has-status]:is(:not([data-profile="title"]):not([data-profile="empty"]), [data-intrinsic]) .card-title { padding-right: 16px; }
+.card:is([data-profile="title"],[data-profile="empty"]):not([data-intrinsic]) .card-status { top: 0; bottom: 0; right: 10px; margin: auto 0; }
+.card[data-has-status]:is([data-profile="title"],[data-profile="empty"]):not([data-intrinsic]):where(:not(.is-editing)) .card-copy { padding-inline: 32px; }
 
 .card-glance {
   display: none; position: absolute; inset: 0; align-items: center; padding: 8px 12px 8px 14px;
@@ -435,13 +441,13 @@ svg { display: block; }
   font-size: clamp(18px, calc(10px / var(--glance-scale, 1)), 26px);
   line-height: 1.22; font-weight: 720;
 }
-.card:is([data-profile="title"],[data-profile="empty"]) .card-glance { padding: 4px 12px; }
-.card:is([data-profile="title"],[data-profile="empty"]) .card-glance span {
-  -webkit-line-clamp: 1;
+.card:is([data-profile="title"],[data-profile="empty"]):not([data-intrinsic]) .card-glance { justify-content: center; text-align: center; padding: 4px 14px; }
+.card:is([data-profile="title"],[data-profile="empty"]):not([data-intrinsic]) .card-glance span {
+  width: 100%; text-align: center; -webkit-line-clamp: 1;
   font-size: clamp(14px, calc(9px / var(--glance-scale, 1)), 21px);
   line-height: 1.18;
 }
-.card[data-tone="topic"][data-profile="title"] .card-glance span {
+.card[data-tone="topic"][data-profile="title"]:not([data-intrinsic]) .card-glance span {
   font-size: clamp(16px, calc(10px / var(--glance-scale, 1)), 24px);
 }
 #viewport.is-overview .card:not(.is-editing) .card-glance { display: flex; }
@@ -1018,9 +1024,10 @@ dialog::backdrop { background: rgba(15, 23, 42, 0.42); backdrop-filter: blur(4px
 :root[data-chrome="dark"] .card[data-shape="plain"][data-tone="topic"]:not([data-depth="3"]) .flow-text code { background: rgba(255, 255, 255, 0.09); }
 .card[data-sized] .card-title { font-size: var(--card-font-size) !important; }
 .card[data-sized] .card-body { font-size: var(--card-font-size); }
-.card[data-intrinsic] { width: max-content; }
-.card[data-intrinsic] .card-copy { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 13px; }
-.card[data-intrinsic] .card-title { flex: none; }
+.card[data-intrinsic] { width: max-content; min-width: 0; min-height: 0; }
+.card[data-intrinsic]:not([data-shape]) { border-radius: 14px; }
+.card[data-intrinsic] .card-copy { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 6px; padding: 10px 14px; }
+.card[data-intrinsic] .card-title { flex: none; text-align: left; }
 .card[data-detail="title"] :is(.card-body,.card-cover,.done-toggle) { display: none; }
 .card[data-detail="summary"]:not([data-show-done]) .card-body { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; max-height: 4.8em; overflow: hidden; }
 .card[data-detail="summary"] .card-cover img { max-height: 90px; }
@@ -1036,7 +1043,7 @@ dialog::backdrop { background: rgba(15, 23, 42, 0.42); backdrop-filter: blur(4px
 .card-chip, .card-fold {
   display: inline-flex; align-items: center; gap: 4px; color: var(--ink-soft); background: var(--surface-sub);
   border: 1px solid var(--line); border-radius: 999px; padding: 2px 7px; font: inherit; line-height: 1.3;
-  max-width: 100%; overflow-wrap: anywhere;
+  max-width: 100%; overflow-wrap: anywhere; text-align: left;
 }
 .card[data-tone="topic"]:not([data-depth="3"]) .card-chip { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.22); color: #f8fafc; }
 button.card-chip, .card-fold { cursor: pointer; }
@@ -1171,9 +1178,9 @@ button.card-chip:hover, .card-chip.is-sources[aria-expanded="true"], .card-fold:
 }
 .card.is-editing .card-copy { overflow: visible; }
 .card.is-editing:is([data-profile="title"],[data-profile="empty"]) .card-copy {
-  flex-direction: column; align-items: stretch; gap: 4px; padding: 11px 14px;
+  flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 4px; padding: 11px 14px;
 }
-.card.is-editing:is([data-profile="title"],[data-profile="empty"]) { border-radius: 14px; height: auto !important; }
+.card.is-editing:is([data-profile="title"],[data-profile="empty"]) { border-radius: 14px; height: auto !important; min-height: 0; }
 .card.is-editing :is(.card-port, .card-size, .card-fold, .card-status, .card-title, .card-cover, .card-body, .done-toggle) { display: none !important; }
 .inline-toolbar {
   position: absolute; left: 0; bottom: calc(100% + 8px);
@@ -1368,7 +1375,7 @@ a.source-popover-link:hover .source-popover-label { color: var(--board-accent, v
 
 .done-toggle {
   display: inline-flex; align-items: center; align-self: flex-start; gap: 5px; margin-top: 4px; padding: 1px 0;
-  font: inherit; font-size: 12px; color: var(--card-sub); opacity: .82; cursor: pointer;
+  font: inherit; font-size: 12px; color: var(--card-sub); opacity: .82; cursor: pointer; text-align: left;
 }
 .done-toggle::before { content: "▸"; font-size: 12px; line-height: 1; }
 .card[data-show-done] .done-toggle::before { content: "▾"; }
@@ -3319,16 +3326,6 @@ function cardRect(node) {
     view.size = { w: view.element.offsetWidth, h: view.element.offsetHeight };
   }
   return view.size ? { ...node, ...view.size } : node;
-}
-
-function compactCardSize(node, profile) {
-  if (profile === 'empty') return { w: 124, h: 38 };
-  const topic = node.tone === 'topic';
-  const wide = topic ? 24 : 20;
-  const narrow = topic ? 13 : 11;
-  const textWidth = [...node.title.trim()].reduce((width, char) => width + (char.codePointAt(0) > 255 ? wide : narrow), 0);
-  const width = textWidth + 56;
-  return { w: clamp(width, topic ? 136 : 106, 254), h: (topic ? 52 : 42) + (width > 254 ? 18 : 0) };
 }
 
 function boundsOf(nodes) {
@@ -7254,10 +7251,10 @@ function renderEdges(positions = activeLayoutPositions || gesture?.positions || 
 function placeCard(element, node) {
   element.style.transform = 'translate(' + node.x + 'px,' + node.y + 'px)';
   const profile = element.dataset.profile;
-  const compact = (profile === 'title' || profile === 'empty') && !element.hasAttribute('data-intrinsic') ? compactCardSize(node, profile) : null;
-  element.style.width = compact ? compact.w + 'px' : '';
-  element.style.height = compact ? compact.h + 'px' : '';
-  element.style.maxWidth = compact ? '' : node.w + 'px';
+  const compactPill = (profile === 'title' || profile === 'empty') && !element.hasAttribute('data-intrinsic');
+  element.style.width = '';
+  element.style.height = '';
+  element.style.maxWidth = compactPill ? '254px' : node.w + 'px';
 }
 
 const priorityLabels = {
@@ -7479,7 +7476,7 @@ function decorateCard(view, node, settings, statusBy, tagBy) {
   }
   element.toggleAttribute('data-has-status', !!status);
   element.toggleAttribute('data-intrinsic',
-    (element.dataset.profile === 'title' || element.dataset.profile === 'empty') && (!view.meta.hidden || !!status || !!style.size));
+    (element.dataset.profile === 'title' || element.dataset.profile === 'empty') && !view.meta.hidden);
 }
 
 function foldSide(node, children, byId, lanes, mode) {
@@ -7553,6 +7550,9 @@ function renderCards(nodes = board().nodes) {
     const prevDepth = view.element.dataset.depth;
     const prevTitle = view.title.textContent;
     const prevWidth = view.element.style.maxWidth;
+    const prevIntrinsic = view.element.hasAttribute('data-intrinsic');
+    const prevHasStatus = view.element.hasAttribute('data-has-status');
+    const prevFontSize = view.element.style.getPropertyValue('--card-font-size');
     const nextDepth = String(Math.min(nodeDepths.get(node.id) ?? 0, 3));
     view.element.dataset.tone = node.tone;
     view.element.dataset.depth = nextDepth;
@@ -7603,7 +7603,10 @@ function renderCards(nodes = board().nodes) {
     if (inlineEdit?.node.id !== node.id) placeCard(view.element, node);
     if (contentChanged || prevProfile !== profile || prevDetail !== settings.detail ||
         prevTone !== node.tone || prevDepth !== nextDepth ||
-        prevTitle !== view.title.textContent || prevMetaKey !== view.metaKey || prevWidth !== view.element.style.maxWidth) {
+        prevTitle !== view.title.textContent || prevMetaKey !== view.metaKey || prevWidth !== view.element.style.maxWidth ||
+        prevIntrinsic !== view.element.hasAttribute('data-intrinsic') ||
+        prevHasStatus !== view.element.hasAttribute('data-has-status') ||
+        prevFontSize !== view.element.style.getPropertyValue('--card-font-size')) {
       view.size = null;
     }
   }
@@ -10161,7 +10164,11 @@ const CanvasExport = (() => {
 
   function textShape(x, y, box, element, text, maxLines, font = fontOf(element)) {
     const lines = wrap(text, font, box.w + 2, maxLines);
-    return { type: 'text', x: x + box.x, y: y + box.y, lines, font, lineHeight: font.lineHeight };
+    const centered = getComputedStyle(element).textAlign === 'center';
+    return {
+      type: 'text', x: x + box.x, y: y + box.y, lines, font, lineHeight: font.lineHeight,
+      ...(centered ? { align: 'center', w: box.w } : {}),
+    };
   }
 
   function exportBodyText(root) {
@@ -10506,11 +10513,14 @@ const CanvasExport = (() => {
         const shadow = shape.shadow ? ' filter="url(#card-shadow)"' : '';
         body.push(`<rect x="${round(shape.x)}" y="${round(shape.y)}" width="${round(shape.w)}" height="${round(shape.h)}" rx="${round(shape.r || 0)}" fill="${fill}"${fillOpacity}${opacity}${stroke}${shadow}/>`);
       } else if (shape.type === 'text') {
+        const centered = shape.align === 'center';
+        const tx = round(centered ? shape.x + (shape.w || 0) / 2 : shape.x);
+        const anchor = centered ? ' text-anchor="middle"' : '';
         const spans = shape.lines.map((text, index) =>
-          `<tspan x="${round(shape.x)}" y="${round(shape.y + shape.lineHeight * (index + .5))}">${escapeXml(text)}</tspan>`).join('');
+          `<tspan x="${tx}" y="${round(shape.y + shape.lineHeight * (index + .5))}">${escapeXml(text)}</tspan>`).join('');
         const halo = shape.halo ? ` stroke="${escapeXml(shape.halo)}" stroke-width="3" stroke-linejoin="round" paint-order="stroke"` : '';
         const opacity = shape.opacity != null ? ` opacity="${shape.opacity}"` : '';
-        body.push(`<text font-family="${escapeXml(shape.font.family)}" font-size="${shape.font.size}" font-weight="${shape.font.weight}" fill="${escapeXml(shape.font.color)}"${halo}${opacity} dominant-baseline="central">${spans}</text>`);
+        body.push(`<text font-family="${escapeXml(shape.font.family)}" font-size="${shape.font.size}" font-weight="${shape.font.weight}" fill="${escapeXml(shape.font.color)}"${anchor}${halo}${opacity} dominant-baseline="central">${spans}</text>`);
       } else if (shape.type === 'image') {
         const id = 'clip-' + serial++;
         defs.push(`<clipPath id="${id}"><rect x="${round(shape.x)}" y="${round(shape.y)}" width="${round(shape.w)}" height="${round(shape.h)}" rx="${shape.r}"/></clipPath>`);
@@ -10606,6 +10616,9 @@ const CanvasExport = (() => {
         ctx.font = shape.font.css;
         ctx.fillStyle = shape.font.color;
         ctx.textBaseline = 'middle';
+        const centered = shape.align === 'center';
+        ctx.textAlign = centered ? 'center' : 'left';
+        const tx = centered ? shape.x + (shape.w || 0) / 2 : shape.x;
         if (shape.halo) {
           ctx.strokeStyle = shape.halo;
           ctx.lineWidth = 3;
@@ -10613,8 +10626,8 @@ const CanvasExport = (() => {
         }
         shape.lines.forEach((text, index) => {
           const ty = shape.y + shape.lineHeight * (index + .5);
-          if (shape.halo) ctx.strokeText(text, shape.x, ty);
-          ctx.fillText(text, shape.x, ty);
+          if (shape.halo) ctx.strokeText(text, tx, ty);
+          ctx.fillText(text, tx, ty);
         });
       } else if (shape.type === 'image' && images.has(shape)) {
         roundedPath(ctx, shape.x, shape.y, shape.w, shape.h, shape.r);

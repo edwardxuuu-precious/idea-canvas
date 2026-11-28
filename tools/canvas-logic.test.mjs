@@ -1245,3 +1245,130 @@ test('toggle-dark preserves user layout/grid/accent/line customizations and SVG 
   const loneSurrogates = emojiSvg.match(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g);
   expect(loneSurrogates).toBeNull();
 });
+
+test('CanvasExport centers pill titles in SVG/PNG while keeping note text left-aligned, and placeCard uses CSS intrinsic pill sizing', async () => {
+  const syncSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/03-workspace-sync.js', import.meta.url)), 'utf8');
+  const renderSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/07-render.js', import.meta.url)), 'utf8');
+  const exportSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/09-export.js', import.meta.url)), 'utf8');
+
+  expect(syncSrc).not.toContain('compactCardSize');
+
+  const placeStart = renderSrc.indexOf('function placeCard(');
+  const placeEnd = renderSrc.indexOf('const priorityLabels =');
+  const { placeCard } = new Function(`${renderSrc.slice(placeStart, placeEnd)}\nreturn { placeCard };`)();
+
+  const makeEl = (profile, intrinsic = false) => ({
+    dataset: { profile },
+    style: { width: '150px', height: '42px', maxWidth: '', transform: '' },
+    hasAttribute: (attr) => attr === 'data-intrinsic' && intrinsic,
+  });
+
+  const pureTitle = makeEl('title', false);
+  placeCard(pureTitle, { x: 10, y: 20, w: 320, h: 120 });
+  expect(pureTitle.style).toEqual({ transform: 'translate(10px,20px)', width: '', height: '', maxWidth: '254px' });
+
+  const pureEmpty = makeEl('empty', false);
+  placeCard(pureEmpty, { x: 15, y: 25, w: 320, h: 120 });
+  expect(pureEmpty.style).toEqual({ transform: 'translate(15px,25px)', width: '', height: '', maxWidth: '254px' });
+
+  const intrinsicTitle = makeEl('title', true);
+  placeCard(intrinsicTitle, { x: 30, y: 40, w: 320, h: 120 });
+  expect(intrinsicTitle.style).toEqual({ transform: 'translate(30px,40px)', width: '', height: '', maxWidth: '320px' });
+
+  const noteCard = makeEl('note', false);
+  placeCard(noteCard, { x: 50, y: 60, w: 280, h: 140 });
+  expect(noteCard.style).toEqual({ transform: 'translate(50px,60px)', width: '', height: '', maxWidth: '280px' });
+
+  const nodes = [
+    { id: 'pill', x: 100, y: 40, w: 120, h: 42, tone: 'idea', title: '居中胶囊', body: '' },
+    { id: 'note', x: 300, y: 40, w: 220, h: 120, tone: 'idea', title: '左对齐标题', body: '左对齐正文' },
+  ];
+  const currentBoard = { id: 'b1', name: '对齐测试', view: null, nodes, edges: [], settings: CanvasData.newSettings() };
+  const pillEl = {
+    hidden: false, dataset: { profile: 'title', tone: 'idea' }, offsetWidth: 120, offsetHeight: 42,
+    hasAttribute: () => false, getBoundingClientRect: () => ({ left: 0, top: 0, width: 120, height: 42 }),
+    querySelector: () => null,
+  };
+  const pillTitle = { hidden: false, textContent: '居中胶囊', offsetLeft: 20, offsetTop: 10, offsetWidth: 80, offsetHeight: 22, offsetParent: pillEl, _align: 'center' };
+  const noteEl = {
+    hidden: false, dataset: { profile: 'note', tone: 'idea' }, offsetWidth: 220, offsetHeight: 120,
+    hasAttribute: () => false, getBoundingClientRect: () => ({ left: 0, top: 0, width: 220, height: 120 }),
+    querySelector: () => ({}),
+  };
+  const noteTitle = { hidden: false, textContent: '左对齐标题', offsetLeft: 16, offsetTop: 14, offsetWidth: 188, offsetHeight: 22, offsetParent: noteEl, _align: 'start' };
+  const noteBody = {
+    hidden: false, offsetLeft: 16, offsetTop: 42, offsetWidth: 188, offsetHeight: 40, offsetParent: noteEl, _align: 'start',
+    childNodes: [{ nodeType: 3, textContent: '左对齐正文' }],
+    querySelector: () => null, querySelectorAll: () => [],
+  };
+  const cardIndex = new Map([
+    ['pill', {
+      element: pillEl, status: { hidden: true }, title: pillTitle,
+      body: { hidden: true, childNodes: [], querySelector: () => null, querySelectorAll: () => [] },
+      doneToggle: { hidden: true }, meta: { hidden: true, children: [] }, cover: { hidden: true, querySelector: () => null },
+    }],
+    ['note', {
+      element: noteEl, status: { hidden: true }, title: noteTitle, body: noteBody,
+      doneToggle: { hidden: true }, meta: { hidden: true, children: [] }, cover: { hidden: true, querySelector: () => null },
+    }],
+  ]);
+
+  const drawCalls = [];
+  const fakeCtx = {
+    font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1, textAlign: 'start', textBaseline: 'alphabetic',
+    measureText: (t) => ({ width: [...String(t)].length * 8 }),
+    save() {}, restore() {}, scale() {}, translate() {}, fillRect() {}, beginPath() {}, moveTo() {}, arcTo() {},
+    closePath() {}, fill() {}, stroke() {}, setLineDash() {},
+    fillText(text, x, y) { drawCalls.push({ text, x, y, textAlign: this.textAlign }); },
+  };
+  const fakeDoc = {
+    documentElement: { dataset: { chrome: 'light' } },
+    createElement: (tag) => ({
+      width: 0, height: 0, getContext: () => fakeCtx,
+      toDataURL: () => (tag === 'canvas' ? 'data:image/png;base64,QQ==' : ''),
+    }),
+  };
+  const cardRect = (n) => ({ x: n.x, y: n.y, w: n.w, h: n.h, id: n.id });
+  const { CanvasExport } = new Function(
+    'document', 'getComputedStyle', 'viewport', 'board', 'displayedLayout', 'visibility', 'cardRect',
+    'boundsOf', 'CanvasViews', 'CanvasLayout', 'matrixTrackAt', 'hierarchy', 'edgeStyle', 'branchEdgeCurve',
+    'lineDashes', 'cardIndex', 'titleOf', 'clamp', 'Node',
+    `${exportSrc.slice(exportSrc.indexOf('const CanvasExport ='))}\nreturn { CanvasExport };`,
+  )(
+    fakeDoc,
+    (el) => ({
+      fontFamily: 'sans-serif', fontStyle: 'normal', fontWeight: '600', fontSize: '14px', lineHeight: '22px',
+      color: '#0f172a', backgroundColor: '#ffffff', backgroundImage: 'none', borderTopColor: '#e2e8f0',
+      borderTopLeftRadius: '14px', borderTopWidth: '1px', paddingBottom: '12px', paddingLeft: '7px',
+      display: 'block', opacity: '1', textAlign: el?._align || 'start',
+      getPropertyValue: () => '',
+    }),
+    { classList: { remove() {}, contains: () => false, toggle() {} } },
+    () => currentBoard,
+    () => ({ options: currentBoard.settings.layout, guides: [] }),
+    { hidden: new Set(), dimmed: new Set() },
+    cardRect,
+    () => null,
+    { frameMetrics: { padX: 20, padTop: 16, padBottom: 18, minW: 120, minH: 90, radius: 14, labelHeight: 22, labelGap: 5, labelRadius: 5 }, frameLabelInk: () => '#ffffff', paddedBounds: () => null, orderedFrames: (e) => e, frameRect: () => null, isFocused: () => false },
+    CanvasLayout, () => null, CanvasLayout.tree(nodes, []),
+    () => ({ color: '#64748b', width: 1.5, shape: 'curve', dash: 'solid', arrow: 'none' }),
+    branchEdgeCurve, { dashed: '7 5', dotted: '1 5' }, cardIndex, (n) => n.title,
+    (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
+    { TEXT_NODE: 3, ELEMENT_NODE: 1 },
+  );
+
+  const scene = CanvasExport.scene(null);
+  const svg = CanvasExport.toSVG(scene);
+  expect(svg).toMatch(/<text[^>]*text-anchor="middle"[^>]*><tspan x="160"[^>]*>居中胶囊<\/tspan><\/text>/);
+  const noteTitleMatch = svg.match(/<text[^>]*><tspan x="316"[^>]*>左对齐标题<\/tspan><\/text>/);
+  const noteBodyMatch = svg.match(/<text[^>]*><tspan x="316"[^>]*>左对齐正文<\/tspan><\/text>/);
+  expect(noteTitleMatch).not.toBeNull();
+  expect(noteTitleMatch[0]).not.toContain('text-anchor="middle"');
+  expect(noteBodyMatch).not.toBeNull();
+  expect(noteBodyMatch[0]).not.toContain('text-anchor="middle"');
+
+  await CanvasExport.toPNG(scene);
+  expect(drawCalls.find((c) => c.text === '居中胶囊')).toMatchObject({ textAlign: 'center', x: 160 });
+  expect(drawCalls.find((c) => c.text === '左对齐标题')).toMatchObject({ textAlign: 'left', x: 316 });
+  expect(drawCalls.find((c) => c.text === '左对齐正文')).toMatchObject({ textAlign: 'left', x: 316 });
+});

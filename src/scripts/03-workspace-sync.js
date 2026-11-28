@@ -843,16 +843,6 @@ function cardRect(node) {
   return view.size ? { ...node, ...view.size } : node;
 }
 
-function compactCardSize(node, profile) {
-  if (profile === 'empty') return { w: 124, h: 38 };
-  const topic = node.tone === 'topic';
-  const wide = topic ? 24 : 20;
-  const narrow = topic ? 13 : 11;
-  const textWidth = [...node.title.trim()].reduce((width, char) => width + (char.codePointAt(0) > 255 ? wide : narrow), 0);
-  const width = textWidth + 56;
-  return { w: clamp(width, topic ? 136 : 106, 254), h: (topic ? 52 : 42) + (width > 254 ? 18 : 0) };
-}
-
 function boundsOf(nodes) {
   if (!nodes.length) return null;
   let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;

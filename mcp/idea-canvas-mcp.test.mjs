@@ -1525,8 +1525,8 @@ test('R2-1 & R2-2: U+200B trimming parity and sources[].url validation across va
     ]);
 
     // safeLinkHref also blocks ASCII control chars inside Markdown links
-    expect(makeRichBody('[坏链](https://example.com/a\x00b)')).toBe('<p>[坏链](https://example.com/a\x00b)</p>');
-    expect(makeRichBody('[坏链](https://example.com/a\x7fb)')).toBe('<p>[坏链](https://example.com/a\x7fb)</p>');
+    expect(makeRichBody('[坏链](https://example.com/a\x00b)')).toBeUndefined();
+    expect(makeRichBody('[坏链](https://example.com/a\x7fb)')).toBeUndefined();
   } finally {
     fs.rmSync(cfg.dataDir, { recursive: true, force: true });
   }
@@ -1619,8 +1619,20 @@ test('R3-1: canonical 3-way sources[].url contract parity across validateWorkspa
     const dataPath = path.join(cfg.dataDir, '画布数据.json');
     const baseWs = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
 
-    const encodedOverflowUrl = `https://example.com/${'中'.repeat(1358)}`;
-    expect(Buffer.byteLength(encodedOverflowUrl, 'utf8')).toBeLessThanOrEqual(4096);
+    const validMaxCjkUrl = `https://example.com/${'中'.repeat(1358)}`;
+    expect(Buffer.byteLength(validMaxCjkUrl, 'utf8')).toBe(4094);
+    const overMaxCjkUrl = `https://example.com/${'中'.repeat(1359)}`;
+    expect(Buffer.byteLength(overMaxCjkUrl, 'utf8')).toBe(4097);
+    const validMaxQueryUrl = `https://example.com?${'a'.repeat(4076)}`;
+    expect(Buffer.byteLength(validMaxQueryUrl, 'utf8')).toBe(4096);
+    const overMaxQueryUrl = `https://example.com?${'a'.repeat(4077)}`;
+    expect(Buffer.byteLength(overMaxQueryUrl, 'utf8')).toBe(4097);
+    const validMaxRelative = `docs/${'a'.repeat(4088)}.md`;
+    expect(Buffer.byteLength(validMaxRelative, 'utf8')).toBe(4096);
+    const overMaxRelative = `docs/${'a'.repeat(4089)}.md`;
+    expect(Buffer.byteLength(overMaxRelative, 'utf8')).toBe(4097);
+    const rawOverflowHttp = `${' '.repeat(4080)}https://example.com`;
+    expect(Buffer.byteLength(rawOverflowHttp, 'utf8')).toBeGreaterThan(4096);
     const rawOverflowRelative = `${' '.repeat(4090)}docs/a.md`;
     expect(Buffer.byteLength(rawOverflowRelative, 'utf8')).toBeGreaterThan(4096);
 
@@ -1634,8 +1646,17 @@ test('R3-1: canonical 3-way sources[].url contract parity across validateWorkspa
       'https://example.com/a\u0085b',
       'https://example.com/a\uFEFFb',
       'https://example.com\n',
-      encodedOverflowUrl,
+      overMaxCjkUrl,
+      overMaxQueryUrl,
+      overMaxRelative,
+      rawOverflowHttp,
       rawOverflowRelative,
+      'https://[fe80::1%25en0]/a',
+      'https://[not-ipv6]/a',
+      'https://[invalid]/a',
+      'https://1.2.3.4.5/a',
+      'https://999.999.999.999/a',
+      'https://bad%20host.com/a',
     ];
 
     for (const badUrl of rejectedUrls) {
@@ -1662,20 +1683,34 @@ test('R3-1: canonical 3-way sources[].url contract parity across validateWorkspa
       await expect(runTool('canvas_sync_mirror', { mirrorPath, direction: 'push' }, cfg)).rejects.toThrow(/来源项无效/);
     }
 
-    const validBoundaryCjkUrl = `https://example.com/${'中'.repeat(452)}`;
+    const singleQuoteQueryUrl = "https://example.com/search?q='hello'";
+    const pipePathUrl = 'https://example.com/a|b';
+    const defaultPortUnicodeUrl = 'https://example.com:443/中文';
     const validSources = [
       { label: '中文相对路径', url: 'docs/调研/访谈.md' },
       { label: '含冒号相对路径', url: 'docs/foo:bar.md' },
+      { label: '边界相对4096', url: validMaxRelative },
+      { label: '裸源站原样', url: 'https://example.com' },
       { label: '可修剪HTTP', url: '   https://example.com/ok   ' },
-      { label: '边界CJK', url: validBoundaryCjkUrl },
+      { label: '边界CJK4094', url: validMaxCjkUrl },
+      { label: '边界Query4096', url: validMaxQueryUrl },
+      { label: '单引号查询', url: singleQuoteQueryUrl },
+      { label: '管道路径', url: pipePathUrl },
+      { label: '默认端口Unicode', url: defaultPortUnicodeUrl },
     ];
     await runTool('canvas_upsert_cards', { boardId: 'r3-url', cards: [{ id: 'home', sources: validSources }] }, cfg);
     const savedCards = await runTool('canvas_get_cards', { boardId: 'r3-url', cardIds: ['home'] }, cfg);
     expect(savedCards.cards[0].sources).toEqual([
       { label: '中文相对路径', url: 'docs/调研/访谈.md' },
       { label: '含冒号相对路径', url: 'docs/foo:bar.md' },
+      { label: '边界相对4096', url: validMaxRelative },
+      { label: '裸源站原样', url: 'https://example.com' },
       { label: '可修剪HTTP', url: 'https://example.com/ok' },
-      { label: '边界CJK', url: new URL(validBoundaryCjkUrl).toString() },
+      { label: '边界CJK4094', url: validMaxCjkUrl },
+      { label: '边界Query4096', url: validMaxQueryUrl },
+      { label: '单引号查询', url: singleQuoteQueryUrl },
+      { label: '管道路径', url: pipePathUrl },
+      { label: '默认端口Unicode', url: defaultPortUnicodeUrl },
     ]);
 
     const unsafeHrefs = [
@@ -1688,11 +1723,7 @@ test('R3-1: canonical 3-way sources[].url contract parity across validateWorkspa
       'https://example.com/a\uFEFFb',
     ];
     for (const unsafeHref of unsafeHrefs) {
-      const standalone = makeRichBody(`[坏链](${unsafeHref})`);
-      if (standalone !== undefined) {
-        expect(standalone).not.toContain('<a ');
-        expect(standalone).toBe(`<p>[坏链](${unsafeHref})</p>`);
-      }
+      expect(makeRichBody(`[坏链](${unsafeHref})`)).toBeUndefined();
       const mixed = makeRichBody(`[好链](https://example.com/ok) [坏链](${unsafeHref})`);
       expect(mixed).toBe(
         `<p><a href="https://example.com/ok" target="_blank" rel="noopener noreferrer">好链</a> [坏链](${unsafeHref})</p>`,
@@ -1889,6 +1920,231 @@ test('R3-3: Markdown links support nested parentheses in URLs and balanced brack
     const secondRead = await runTool('canvas_get_cards', { boardId: 'r3-links', cardIds: ['nested-url', 'bracket-label'] }, cfg);
     expect(secondRead.cards[0].body).toBe(`参见 [词条](${nestedUrl})\n补充一行`);
     expect(secondRead.cards[1].body).toBe(`参见 [数组 [1]](${arrUrl})\n补充两行`);
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('R4-M1: canvas_sync_mirror rejects existing, dangling, legacy, and worktree .git baseline symlinks and symlinked .git dirs', async () => {
+  const cfg = makeTempEnv();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'idea-canvas-r4-m1-'));
+  try {
+    await runTool('canvas_create_board', { name: 'Git基线安全', boardId: 'r4-git', rootTitle: '根' }, cfg);
+    const disk = JSON.parse(fs.readFileSync(path.join(cfg.dataDir, '画布数据.json'), 'utf8'));
+    const mirrorPayload = JSON.stringify({ version: 3, activeId: 'r4-git', boards: [disk.boards[0]], themes: [] }, null, 2);
+
+    const repo = path.join(root, 'repo');
+    const docsDir = path.join(repo, 'docs');
+    fs.mkdirSync(docsDir, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
+    const mirrorPath = path.join(docsDir, 'mirror.canvas.json');
+    fs.writeFileSync(mirrorPath, mirrorPayload, 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', 'init'], { cwd: repo });
+
+    const victimFile = path.join(root, 'victim.txt');
+    fs.writeFileSync(victimFile, 'DO_NOT_OVERWRITE', 'utf8');
+    const danglingTarget = path.join(root, 'new-target.txt');
+    const gitBaseline = path.join(repo, '.git', 'idea-canvas-sync-r4-git.sha256');
+    const legacyBaseline = path.join(repo, '.git', 'benebox-canvas-sync-r4-git.sha256');
+
+    // 1. Existing-target symlink at .git/idea-canvas-sync-<id>.sha256 must be rejected without touching victim.txt
+    fs.symlinkSync(victimFile, gitBaseline);
+    for (const direction of ['check', 'pull', 'push']) {
+      await expect(runTool('canvas_sync_mirror', { mirrorPath, direction }, cfg)).rejects.toThrow(/普通文件/);
+    }
+    expect(fs.readFileSync(victimFile, 'utf8')).toBe('DO_NOT_OVERWRITE');
+    fs.unlinkSync(gitBaseline);
+
+    // 2. Dangling symlink at .git/idea-canvas-sync-<id>.sha256 must be rejected without creating new-target.txt
+    fs.symlinkSync(danglingTarget, gitBaseline);
+    for (const direction of ['check', 'pull', 'push']) {
+      await expect(runTool('canvas_sync_mirror', { mirrorPath, direction }, cfg)).rejects.toThrow(/普通文件/);
+    }
+    expect(fs.existsSync(danglingTarget)).toBe(false);
+    fs.unlinkSync(gitBaseline);
+
+    // 3. Dangling symlink at legacy .git/benebox-canvas-sync-<id>.sha256 must also be rejected
+    fs.symlinkSync(danglingTarget, legacyBaseline);
+    await expect(runTool('canvas_sync_mirror', { mirrorPath, direction: 'pull' }, cfg)).rejects.toThrow(/普通文件/);
+    expect(fs.existsSync(danglingTarget)).toBe(false);
+    fs.unlinkSync(legacyBaseline);
+
+    // 4. Clean git repo writes baseline inside .git normally
+    const cleanPull = await runTool('canvas_sync_mirror', { mirrorPath, direction: 'pull' }, cfg);
+    expect(cleanPull.alignment).toBe('same');
+    expect(fs.lstatSync(gitBaseline).isFile()).toBe(true);
+
+    // 5. Git worktree rejects existing and dangling baseline symlinks inside worktree gitdir, and works when clean
+    const wt = path.join(root, 'wt');
+    execFileSync('git', ['worktree', 'add', '-q', '-b', 'wt-test', wt], { cwd: repo });
+    const wtMirror = path.join(wt, 'docs', 'mirror.canvas.json');
+    const wtGitDir = path.resolve(wt, execFileSync('git', ['rev-parse', '--git-dir'], { cwd: wt, encoding: 'utf8' }).trim());
+    const wtBaseline = path.join(wtGitDir, 'idea-canvas-sync-r4-git.sha256');
+
+    fs.symlinkSync(victimFile, wtBaseline);
+    await expect(runTool('canvas_sync_mirror', { mirrorPath: wtMirror, direction: 'pull' }, cfg)).rejects.toThrow(/普通文件/);
+    expect(fs.readFileSync(victimFile, 'utf8')).toBe('DO_NOT_OVERWRITE');
+    fs.unlinkSync(wtBaseline);
+
+    fs.symlinkSync(danglingTarget, wtBaseline);
+    await expect(runTool('canvas_sync_mirror', { mirrorPath: wtMirror, direction: 'pull' }, cfg)).rejects.toThrow(/普通文件/);
+    expect(fs.existsSync(danglingTarget)).toBe(false);
+    fs.unlinkSync(wtBaseline);
+
+    const wtPull = await runTool('canvas_sync_mirror', { mirrorPath: wtMirror, direction: 'pull' }, cfg);
+    expect(wtPull.alignment).toBe('same');
+    expect(fs.lstatSync(wtBaseline).isFile()).toBe(true);
+
+    // 6. Symlinked .git directory itself must be rejected even from a subdirectory
+    const symRepo = path.join(root, 'sym-repo');
+    const externalGitDir = path.join(root, 'external-git');
+    fs.mkdirSync(path.join(symRepo, 'docs'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: symRepo });
+    fs.renameSync(path.join(symRepo, '.git'), externalGitDir);
+    fs.symlinkSync(externalGitDir, path.join(symRepo, '.git'));
+    const symMirror = path.join(symRepo, 'docs', 'mirror.canvas.json');
+    fs.writeFileSync(symMirror, mirrorPayload, 'utf8');
+    await expect(runTool('canvas_sync_mirror', { mirrorPath: symMirror, direction: 'pull' }, cfg)).rejects.toThrow(/符号链接/);
+    expect(fs.existsSync(path.join(externalGitDir, 'idea-canvas-sync-r4-git.sha256'))).toBe(false);
+
+    // 7. Symlinked .git gitfile pointer must be rejected before reading/writing victim gitdir
+    const victimRepo = path.join(root, 'victim-repo');
+    fs.mkdirSync(victimRepo, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: victimRepo });
+    const fakeWt = path.join(root, 'fake-wt');
+    fs.mkdirSync(path.join(fakeWt, 'docs'), { recursive: true });
+    const evilGitfile = path.join(root, 'evil-gitfile');
+    fs.writeFileSync(evilGitfile, `gitdir: ${path.join(victimRepo, '.git')}\n`, 'utf8');
+    fs.symlinkSync(evilGitfile, path.join(fakeWt, '.git'));
+    const fakeWtMirror = path.join(fakeWt, 'docs', 'mirror.canvas.json');
+    fs.writeFileSync(fakeWtMirror, mirrorPayload, 'utf8');
+    await expect(runTool('canvas_sync_mirror', { mirrorPath: fakeWtMirror, direction: 'pull' }, cfg)).rejects.toThrow(/符号链接/);
+    expect(fs.existsSync(path.join(victimRepo, '.git', 'idea-canvas-sync-r4-git.sha256'))).toBe(false);
+
+    // 8. Regular .git gitfile pointing to a symlinked gitdir must also be rejected
+    const symGitDir = path.join(root, 'sym-gitdir');
+    fs.symlinkSync(path.join(victimRepo, '.git'), symGitDir);
+    const indirectWt = path.join(root, 'indirect-wt');
+    fs.mkdirSync(path.join(indirectWt, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(indirectWt, '.git'), `gitdir: ${symGitDir}\n`, 'utf8');
+    const indirectMirror = path.join(indirectWt, 'docs', 'mirror.canvas.json');
+    fs.writeFileSync(indirectMirror, mirrorPayload, 'utf8');
+    await expect(runTool('canvas_sync_mirror', { mirrorPath: indirectMirror, direction: 'pull' }, cfg)).rejects.toThrow(/符号链接/);
+    expect(fs.existsSync(path.join(victimRepo, '.git', 'idea-canvas-sync-r4-git.sha256'))).toBe(false);
+
+    // 9. Worktree traversing a symlinked .git/worktrees intermediate directory must be rejected
+    const wt2 = path.join(root, 'wt2');
+    execFileSync('git', ['worktree', 'add', '-q', '-b', 'wt2-test', wt2], { cwd: repo });
+    const extWorktrees = path.join(root, 'ext-worktrees');
+    fs.renameSync(path.join(repo, '.git', 'worktrees'), extWorktrees);
+    fs.symlinkSync(extWorktrees, path.join(repo, '.git', 'worktrees'));
+    fs.writeFileSync(path.join(extWorktrees, 'wt2', 'commondir'), `${path.join(repo, '.git')}\n`, 'utf8');
+    const wt2Mirror = path.join(wt2, 'docs', 'mirror.canvas.json');
+    await expect(runTool('canvas_sync_mirror', { mirrorPath: wt2Mirror, direction: 'pull' }, cfg)).rejects.toThrow(/符号链接/);
+    expect(fs.existsSync(path.join(extWorktrees, 'wt2', 'idea-canvas-sync-r4-git.sha256'))).toBe(false);
+
+    // 10. Submodule layout traversing symlinked .git/modules must be rejected
+    const subParent = path.join(root, 'sub-parent');
+    fs.mkdirSync(path.join(subParent, 'sub', 'docs'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: subParent });
+    const victimModules = path.join(root, 'victim-modules');
+    const victimSubGit = path.join(victimModules, 'sub');
+    fs.mkdirSync(victimSubGit, { recursive: true });
+    execFileSync('git', ['init', '--bare', '-q'], { cwd: victimSubGit });
+    fs.symlinkSync(victimModules, path.join(subParent, '.git', 'modules'));
+    fs.writeFileSync(path.join(subParent, 'sub', '.git'), 'gitdir: ../.git/modules/sub\n', 'utf8');
+    const subMirror = path.join(subParent, 'sub', 'docs', 'mirror.canvas.json');
+    fs.writeFileSync(subMirror, mirrorPayload, 'utf8');
+    await expect(runTool('canvas_sync_mirror', { mirrorPath: subMirror, direction: 'pull' }, cfg)).rejects.toThrow(/符号链接/);
+    expect(fs.existsSync(path.join(victimSubGit, 'idea-canvas-sync-r4-git.sha256'))).toBe(false);
+
+    // 11. Regular gitfile with symlinked parent directory (/evil-parent-link/wt) must be rejected
+    const evilParentLink = path.join(root, 'evil-parent-link');
+    fs.symlinkSync(victimModules, evilParentLink);
+    const parentSymWt = path.join(root, 'parent-sym-wt');
+    fs.mkdirSync(path.join(parentSymWt, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(parentSymWt, '.git'), `gitdir: ${path.join(evilParentLink, 'sub')}\n`, 'utf8');
+    const parentSymMirror = path.join(parentSymWt, 'docs', 'mirror.canvas.json');
+    fs.writeFileSync(parentSymMirror, mirrorPayload, 'utf8');
+    await expect(runTool('canvas_sync_mirror', { mirrorPath: parentSymMirror, direction: 'pull' }, cfg)).rejects.toThrow(/符号链接/);
+    expect(fs.existsSync(path.join(victimSubGit, 'idea-canvas-sync-r4-git.sha256'))).toBe(false);
+
+    // 12. Symlinked .git gitfile pointing to a bare repo (where --show-toplevel exits 128) must still be rejected
+    const bareWt = path.join(root, 'bare-wt');
+    fs.mkdirSync(path.join(bareWt, 'docs'), { recursive: true });
+    const bareGitfile = path.join(root, 'bare-gitfile');
+    fs.writeFileSync(bareGitfile, `gitdir: ${victimSubGit}\n`, 'utf8');
+    fs.symlinkSync(bareGitfile, path.join(bareWt, '.git'));
+    const bareWtMirror = path.join(bareWt, 'docs', 'mirror.canvas.json');
+    fs.writeFileSync(bareWtMirror, mirrorPayload, 'utf8');
+    await expect(runTool('canvas_sync_mirror', { mirrorPath: bareWtMirror, direction: 'pull' }, cfg)).rejects.toThrow(/符号链接/);
+    expect(fs.existsSync(path.join(victimSubGit, 'idea-canvas-sync-r4-git.sha256'))).toBe(false);
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}, 20000);
+
+test('R4-M3: findMarkdownLinks validates safeLinkHref before committing, preserves outer bracketStack, and caps depth at 32', async () => {
+  expect(makeRichBody('[bad](https://a.com/x\\y)')).toBeUndefined();
+  expect(makeRichBody('[bad](https:///path)')).toBeUndefined();
+  expect(makeRichBody('[   ](https://a.com)')).toBeUndefined();
+  expect(makeRichBody('坏链（https://a.com/x\\y）')).toBeUndefined();
+
+  expect(makeRichBody('[outer [inner](https://a.com/x\\y) tail](https://ok.com)')).toBe(
+    '<p><a href="https://ok.com/" target="_blank" rel="noopener noreferrer">outer [inner](https://a.com/x\\y) tail</a></p>',
+  );
+  expect(makeRichBody('[outer [inner](https:///path) tail](https://ok.com)')).toBe(
+    '<p><a href="https://ok.com/" target="_blank" rel="noopener noreferrer">outer [inner](https:///path) tail</a></p>',
+  );
+  expect(makeRichBody('[outer [   ](https://a.com) tail](https://ok.com)')).toBe(
+    '<p><a href="https://ok.com/" target="_blank" rel="noopener noreferrer">outer [   ](https://a.com) tail</a></p>',
+  );
+
+  // Depth 32 boundary for brackets and URL parentheses
+  const brackets32 = `${'['.repeat(32)}x${']'.repeat(32)}(https://ok.com)`;
+  const brackets33 = `${'['.repeat(33)}x${']'.repeat(33)}(https://ok.com)`;
+  expect(makeRichBody(brackets32)).toBe(
+    `<p><a href="https://ok.com/" target="_blank" rel="noopener noreferrer">${'['.repeat(31)}x${']'.repeat(31)}</a></p>`,
+  );
+  expect(makeRichBody(brackets33)).toBeUndefined();
+
+  const parens32Url = `https://ok.com/${'('.repeat(31)}a${')'.repeat(31)}`;
+  const parens33Url = `https://ok.com/${'('.repeat(32)}a${')'.repeat(32)}`;
+  expect(makeRichBody(`[x](${parens32Url})`)).toBe(
+    `<p><a href="${parens32Url}" target="_blank" rel="noopener noreferrer">x</a></p>`,
+  );
+  expect(makeRichBody(`[x](${parens33Url})`)).toBeUndefined();
+
+  // Leading unclosed brackets do not block a valid trailing link
+  expect(makeRichBody(`${'['.repeat(40)} [ok](https://ok.com)`)).toBe(
+    `<p>${'['.repeat(40)} <a href="https://ok.com/" target="_blank" rel="noopener noreferrer">ok</a></p>`,
+  );
+
+  const cfg = makeTempEnv();
+  try {
+    await runTool('canvas_create_board', { name: '坏链回归', boardId: 'r4-links', rootTitle: '根' }, cfg);
+    await runTool(
+      'canvas_upsert_cards',
+      {
+        boardId: 'r4-links',
+        cards: [
+          { id: 'bad-link', parentId: 'home', title: '坏链卡片', body: '[bad](https://a.com/x\\y)' },
+          { id: 'outer-ok', parentId: 'home', title: '外层有效', body: '[outer [inner](https://a.com/x\\y) tail](https://ok.com)' },
+        ],
+      },
+      cfg,
+    );
+    const disk = JSON.parse(fs.readFileSync(path.join(cfg.dataDir, '画布数据.json'), 'utf8'));
+    const badNode = disk.boards[0].nodes.find((n) => n.id === 'bad-link');
+    const outerNode = disk.boards[0].nodes.find((n) => n.id === 'outer-ok');
+    expect(badNode.richBody).toBeUndefined();
+    expect(outerNode.richBody).toBe(
+      '<p><a href="https://ok.com/" target="_blank" rel="noopener noreferrer">outer [inner](https://a.com/x\\y) tail</a></p>',
+    );
   } finally {
     fs.rmSync(cfg.dataDir, { recursive: true, force: true });
   }

@@ -89,8 +89,7 @@ function cleanSourceUrl(rawUrl) {
   const trimmed = trimUnicode(rawUrl);
   if (!trimmed) return null;
   if (ASCII_URI_SCHEME_RE.test(trimmed)) {
-    const safe = safeLinkHref(trimmed);
-    return safe && Buffer.byteLength(safe, 'utf8') <= 4096 ? safe : null;
+    return safeLinkHref(trimmed) ? trimmed : null;
   }
   return trimmed;
 }
@@ -155,6 +154,7 @@ function extractBodyWithLinks(node) {
 }
 
 const CN_INLINE_LINK_RE = /([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）/g;
+const MAX_LINK_NESTING = 32;
 
 function findMarkdownLinks(text) {
   if (!text || !text.includes('](')) return [];
@@ -167,14 +167,19 @@ function findMarkdownLinks(text) {
       continue;
     }
     if (ch === '[') {
-      bracketStack.push(i);
+      bracketStack.push({ idx: i, maxDepth: 1 });
       continue;
     }
     if (ch === ']') {
       if (bracketStack.length === 0) continue;
-      const openIdx = bracketStack.pop();
+      const top = bracketStack.pop();
+      if (bracketStack.length > 0) {
+        const parent = bracketStack[bracketStack.length - 1];
+        if (top.maxDepth + 1 > parent.maxDepth) parent.maxDepth = top.maxDepth + 1;
+      }
+      if (top.maxDepth > MAX_LINK_NESTING) continue;
       if (text[i + 1] !== '(') continue;
-      const label = text.slice(openIdx + 1, i);
+      const label = text.slice(top.idx + 1, i);
       if (!label.trim()) continue;
       const urlStart = i + 2;
       if (!/^https?:\/\//i.test(text.slice(urlStart, urlStart + 8))) continue;
@@ -183,9 +188,10 @@ function findMarkdownLinks(text) {
       let closeIdx = -1;
       while (pos < text.length) {
         const uCh = text[pos];
-        if (/\s/.test(uCh)) break;
+        if (/[\s\u0000-\u001f\u007f]/.test(uCh)) break;
         if (uCh === '(') {
           depth += 1;
+          if (depth > MAX_LINK_NESTING) break;
         } else if (uCh === ')') {
           depth -= 1;
           if (depth === 0) {
@@ -196,11 +202,15 @@ function findMarkdownLinks(text) {
         pos += 1;
       }
       if (closeIdx === -1) continue;
+      const rawUrl = text.slice(urlStart, closeIdx);
+      const href = safeLinkHref(rawUrl);
+      if (!href) continue;
       matches.push({
-        start: openIdx,
+        start: top.idx,
         end: closeIdx + 1,
         label,
-        url: text.slice(urlStart, closeIdx),
+        url: rawUrl,
+        href,
       });
       bracketStack.length = 0;
       i = closeIdx;
@@ -220,11 +230,15 @@ function findInlineLinks(text) {
     const slice = text.slice(from, to);
     if (!slice.includes('（')) return;
     for (const m of slice.matchAll(CN_INLINE_LINK_RE)) {
+      const label = m[1];
+      const href = safeLinkHref(m[2]);
+      if (!href || !label.trim()) continue;
       all.push({
         start: from + m.index,
         end: from + m.index + m[0].length,
-        label: m[1],
+        label,
         url: m[2],
+        href,
       });
     }
   };
@@ -244,13 +258,7 @@ function renderInlineLinksHtml(text) {
   let last = 0;
   for (const link of links) {
     out += escapeHtml(text.slice(last, link.start));
-    const label = link.label.trim();
-    const href = safeLinkHref(link.url);
-    if (href && label) {
-      out += `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
-    } else {
-      out += escapeHtml(text.slice(link.start, link.end));
-    }
+    out += `<a href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(link.label.trim())}</a>`;
     last = link.end;
   }
   return out + escapeHtml(text.slice(last));
@@ -299,7 +307,7 @@ function stripInlineLinks(text) {
   let last = 0;
   for (const link of links) {
     out += raw.slice(last, link.start);
-    out += safeLinkHref(link.url) && link.label.trim() ? link.label : raw.slice(link.start, link.end);
+    out += link.label;
     last = link.end;
   }
   return out + raw.slice(last);
@@ -2034,21 +2042,92 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         throw new CanvasToolError('项目镜像文件必须只包含 1 张画布。', 'invalid_mirror');
       }
       const mirrorBoard = mirrorSpace.boards[0];
+      const mirrorDir = path.dirname(mirrorAbs);
+      const runGit = (gitArgs) => {
+        try {
+          return execFileSync('git', gitArgs, {
+            cwd: mirrorDir,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+          }).replace(/[\r\n]+$/, '');
+        } catch {
+          return null;
+        }
+      };
+      const resolveGitBaselinePath = (name) => {
+        const raw = runGit(['rev-parse', '--git-path', name]);
+        return raw ? path.resolve(mirrorDir, raw) : null;
+      };
+      const findNearestDotGit = (startDir) => {
+        let cur = startDir;
+        while (true) {
+          const candidate = path.join(cur, '.git');
+          if (lstatOrNull(candidate)) return candidate;
+          const parent = path.dirname(cur);
+          if (parent === cur) return null;
+          cur = parent;
+        }
+      };
       let baselinePath = null;
-      try {
-        const legacyPath = execFileSync(
-          'git',
-          ['rev-parse', '--path-format=absolute', '--git-path', `benebox-canvas-sync-${mirrorBoard.id}.sha256`],
-          { cwd: path.dirname(mirrorAbs), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
-        ).trim();
-        baselinePath = lstatOrNull(legacyPath)
-          ? legacyPath
-          : execFileSync(
-              'git',
-              ['rev-parse', '--path-format=absolute', '--git-path', `idea-canvas-sync-${mirrorBoard.id}.sha256`],
-              { cwd: path.dirname(mirrorAbs), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
-            ).trim();
-      } catch {
+      const legacyGitPath = resolveGitBaselinePath(`benebox-canvas-sync-${mirrorBoard.id}.sha256`);
+      if (legacyGitPath) {
+        const dotGitPath = findNearestDotGit(mirrorDir);
+        const allowedSymlinks = new Set();
+        let anc = dotGitPath ? path.dirname(dotGitPath) : mirrorDir;
+        while (true) {
+          allowedSymlinks.add(anc);
+          const parent = path.dirname(anc);
+          if (parent === anc) break;
+          anc = parent;
+        }
+        const assertSafeGitDirPath = (dirPath) => {
+          const resolved = path.resolve(dirPath);
+          const parts = resolved.split(path.sep).filter(Boolean);
+          let cur = path.parse(resolved).root;
+          for (const part of parts) {
+            cur = path.join(cur, part);
+            const st = lstatOrNull(cur);
+            if (!st) {
+              throw new CanvasToolError(`找不到 Git 基线目录：${resolved}`, 'invalid_mirror');
+            }
+            if (st.isSymbolicLink()) {
+              if (!allowedSymlinks.has(cur)) {
+                throw new CanvasToolError(`Git 基线路径不能包含符号链接：${cur}`, 'invalid_mirror');
+              }
+              continue;
+            }
+            if (!st.isDirectory()) {
+              throw new CanvasToolError(`Git 基线目录必须是当前用户拥有的普通目录，且不能是符号链接：${cur}`, 'invalid_mirror');
+            }
+          }
+          const leaf = lstatOrNull(resolved);
+          if (!leaf || !leaf.isDirectory() || leaf.uid !== process.getuid()) {
+            throw new CanvasToolError(`Git 基线目录必须是当前用户拥有的普通目录，且不能是符号链接：${resolved}`, 'invalid_mirror');
+          }
+        };
+        if (dotGitPath) {
+          const dotGitStat = lstatOrNull(dotGitPath);
+          if (dotGitStat?.isDirectory()) {
+            assertSafeGitDirPath(dotGitPath);
+          } else if (dotGitStat?.isFile()) {
+            const dotGitFile = safeReadRegularFile(dotGitPath, 'Git 指针文件');
+            const match = dotGitFile.text.match(/^gitdir:\s*(.+)$/m);
+            if (match) {
+              assertSafeGitDirPath(path.resolve(path.dirname(dotGitPath), match[1].trim()));
+            }
+          } else {
+            throw new CanvasToolError(`Git 基线入口不能是符号链接：${dotGitPath}`, 'invalid_mirror');
+          }
+        }
+        const rawCommonDir = runGit(['rev-parse', '--git-common-dir']);
+        if (rawCommonDir) assertSafeGitDirPath(path.resolve(mirrorDir, rawCommonDir));
+        assertSafeGitDirPath(path.dirname(legacyGitPath));
+        baselinePath = lstatOrNull(legacyGitPath)
+          ? legacyGitPath
+          : resolveGitBaselinePath(`idea-canvas-sync-${mirrorBoard.id}.sha256`);
+        if (baselinePath) assertSafeGitDirPath(path.dirname(baselinePath));
+      }
+      if (!baselinePath) {
         const legacyLocal = `${mirrorAbs}.${mirrorBoard.id}.sha256`;
         baselinePath = lstatOrNull(legacyLocal) ? legacyLocal : `${mirrorAbs}.${mirrorBoard.id}.idea.sha256`;
       }

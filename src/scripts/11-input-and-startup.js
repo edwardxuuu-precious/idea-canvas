@@ -1138,7 +1138,7 @@ const hasSelectedText = () => !!window.getSelection()?.toString();
 const toneByKey = new Map(toneSpecs.map(spec => [spec.key, spec.id]));
 
 document.addEventListener('keydown', event => {
-  if (event.isComposing || event.keyCode === 229) return;
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
   const key = event.key.toLowerCase();
   const mod = event.metaKey || event.ctrlKey;
   if (modalOpen()) {
@@ -1534,17 +1534,19 @@ function guardDialogIme(dialog, extraGuard) {
     clearTimeout(submitTimer);
     submitTimer = setTimeout(() => { imeSubmit = false; }, 0);
   };
-  dialog.addEventListener('pointerdown', event => {
+  dialog.addEventListener('click', event => {
     if (event.target?.closest?.('button[type="submit"], input[type="submit"]')) {
       clickedSubmit = true;
       clearTimeout(clickTimer);
-      clickTimer = setTimeout(() => { clickedSubmit = false; }, 300);
+      clickTimer = setTimeout(() => { clickedSubmit = false; }, 0);
     }
   }, true);
   dialog.addEventListener('compositionstart', () => {
     composing = true;
+    clickedSubmit = false;
     clearTimeout(escapeTimer);
     clearTimeout(submitTimer);
+    clearTimeout(clickTimer);
     imeEscape = false;
     imeSubmit = false;
   }, true);
@@ -1554,13 +1556,16 @@ function guardDialogIme(dialog, extraGuard) {
     markImeSubmit();
   }, true);
   dialog.addEventListener('keydown', event => {
+    clickedSubmit = false;
+    clearTimeout(clickTimer);
     const inIme = event.isComposing || event.keyCode === 229 || composing;
     const isEscape = event.key === 'Escape' || event.code === 'Escape' || event.keyCode === 27;
-    const isEnter = event.key === 'Enter' || event.code === 'Enter' || event.keyCode === 13;
+    const isEnter = event.key === 'Enter' || event.code === 'Enter' || event.code === 'NumpadEnter' || event.keyCode === 13;
     if (inIme && (isEscape || event.keyCode === 229)) markImeEscape();
     if ((inIme || imeSubmit) && isEnter) {
       markImeSubmit();
       event.preventDefault();
+      event.stopPropagation();
     } else if (inIme && event.keyCode === 229) {
       markImeSubmit();
     }

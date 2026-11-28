@@ -122,7 +122,7 @@ function rfc5893BidiClass(cp) {
   return BIDI_L;
 }
 
-function hasValidRfc5893BidiHost(asciiHost) {
+function hasValidIdnaHost(asciiHost) {
   if (!/xn--/i.test(asciiHost)) return true;
   const unicode = domainToUnicode(asciiHost);
   if (!unicode) return false;
@@ -130,6 +130,7 @@ function hasValidRfc5893BidiHost(asciiHost) {
   let isBidi = false;
   for (const label of unicode.split('.')) {
     if (!label) continue;
+    if (/^\p{M}/u.test(label) || /\u0674\u200c/.test(label)) return false;
     const classes = [];
     for (const ch of label) {
       const cls = rfc5893BidiClass(ch.codePointAt(0));
@@ -172,7 +173,7 @@ function safeLinkHref(url) {
   try {
     const parsed = new URL(trimmed);
     if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return null;
-    if (!hasValidRfc5893BidiHost(parsed.hostname)) return null;
+    if (!hasValidIdnaHost(parsed.hostname)) return null;
     return parsed.toString();
   } catch {
     return null;
@@ -2645,12 +2646,12 @@ function startStdioServer() {
           framing = 'line';
         } else if (
           /^Content-(?:Length|Type):/i.test(probe) ||
-          (buffer.includes('\r\n\r\n') && /Content-Length:/i.test(buffer.subarray(0, buffer.indexOf('\r\n\r\n')).toString('utf8')))
+          (buffer.includes('\r\n\r\n') && /^Content-Length:/im.test(buffer.subarray(0, buffer.indexOf('\r\n\r\n')).toString('utf8')))
         ) {
           framing = 'lsp';
         } else if (/^[A-Za-z0-9-]+:\s/.test(probe)) {
           if (!buffer.includes('\r\n\r\n')) break;
-          framing = /Content-Length:/i.test(buffer.subarray(0, buffer.indexOf('\r\n\r\n')).toString('utf8')) ? 'lsp' : 'line';
+          framing = /^Content-Length:/im.test(buffer.subarray(0, buffer.indexOf('\r\n\r\n')).toString('utf8')) ? 'lsp' : 'line';
         } else if (probe.includes('\n')) {
           framing = 'line';
         } else {
@@ -2661,7 +2662,7 @@ function startStdioServer() {
         const sepIdx = buffer.indexOf('\r\n\r\n');
         if (sepIdx === -1) break;
         const header = buffer.subarray(0, sepIdx).toString('utf8');
-        const m = /Content-Length:\s*(\d+)/i.exec(header);
+        const m = /^Content-Length:\s*(\d+)\s*$/im.exec(header);
         if (!m) {
           buffer = buffer.subarray(sepIdx + 4);
           continue;

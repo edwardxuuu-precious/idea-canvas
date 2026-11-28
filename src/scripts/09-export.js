@@ -301,69 +301,108 @@ const CanvasExport = (() => {
         const maxBottom = Math.min(bodyBox.y + bodyBox.h, h - bottomPad);
         const cardRectBox = card.getBoundingClientRect();
         const domScale = cardRectBox.width && card.offsetWidth ? cardRectBox.width / card.offsetWidth : 1;
-        const emitBodyNode = item => {
-          if (item.nodeType === Node.ELEMENT_NODE && getComputedStyle(item).display === 'none') return;
-          if (item.nodeType === Node.TEXT_NODE) {
-            const text = item.textContent.trim();
+        const bodyBlockTags = new Set(['DIV', 'P', 'H3', 'LI', 'UL', 'OL', 'BLOCKQUOTE', 'PRE']);
+        const inlineRunText = nodes => {
+          const parts = [];
+          const walk = item => {
+            if (item.nodeType === Node.TEXT_NODE) parts.push(item.textContent);
+            else if (item.nodeType === Node.ELEMENT_NODE) {
+              if (getComputedStyle(item).display === 'none' || item.tagName === 'IMG' || item.classList?.contains('check-box')) return;
+              if (item.tagName === 'BR') parts.push('\n');
+              else for (const sub of item.childNodes) walk(sub);
+            }
+          };
+          for (const node of nodes) walk(node);
+          return parts.join('').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').trim();
+        };
+        const emitChildren = container => {
+          const containerBox = container === view.body ? bodyBox : (boxIn(container, card) || bodyBox);
+          const maxRight = Math.min(bodyBox.x + bodyBox.w, containerBox.x + containerBox.w);
+          let inlineRun = [];
+          const flushInlineRun = () => {
+            if (!inlineRun.length) return;
+            const run = inlineRun;
+            inlineRun = [];
+            const text = inlineRunText(run);
             if (!text) return;
             const range = document.createRange();
-            range.selectNodeContents(item);
+            range.setStartBefore(run[0]);
+            range.setEndAfter(run.at(-1));
             const r = range.getBoundingClientRect();
+            if (!r.width && !r.height) return;
+            const rawX = (r.left - cardRectBox.left) / domScale;
+            const rawY = (r.top - cardRectBox.top) / domScale;
+            const rawR = (r.right - cardRectBox.left) / domScale;
+            const relX = Math.max(containerBox.x, Math.min(rawX, maxRight - 1));
+            const availW = Math.max(1, maxRight - relX);
             const relBox = {
-              x: (r.left - cardRectBox.left) / domScale,
-              y: (r.top - cardRectBox.top) / domScale,
-              w: Math.max(20, r.width / domScale),
+              x: relX,
+              y: rawY,
+              w: Math.min(availW, Math.max(Math.min(20, availW), Math.max(r.width / domScale, rawR - relX))),
               h: Math.max(14, r.height / domScale),
             };
-            const font = fontOf(item.parentElement || view.body);
+            const styleSource = run.length === 1 && run[0].nodeType === Node.ELEMENT_NODE ? run[0] : container;
+            const font = fontOf(styleSource);
             const room = Math.min(relBox.h, maxBottom - relBox.y);
             if (relBox.y < maxBottom - 2 && room >= font.lineHeight * 0.5) {
               const maxLines = Math.max(1, Math.floor(room / font.lineHeight + 0.25));
-              shapes.push(textShape(x, y, relBox, view.body, text, maxLines, font));
+              shapes.push(textShape(x, y, relBox, styleSource, text, maxLines, font));
             }
-            return;
-          }
-          if (item.nodeType !== Node.ELEMENT_NODE) return;
-          if (item.tagName === 'IMG') {
-            const bImgBox = boxIn(item, card);
-            if (bImgBox?.w && bImgBox.h && bImgBox.y < maxBottom - 1) {
-              const availH = Math.min(bImgBox.h, maxBottom - bImgBox.y);
-              if (availH >= 8) {
-                shapes.push({ type: 'image', x: x + bImgBox.x, y: y + bImgBox.y, w: bImgBox.w, h: availH, fullH: bImgBox.h, r: 7, src: item.src });
-              }
-            }
-            return;
-          }
-          if (item.querySelector('img')) {
-            if (item.classList?.contains('checklist-item')) {
-              const mark = item.dataset?.done === 'true' ? '☑ ' : '☐ ';
-              const checkEl = item.querySelector('.check-box');
-              const markBox = boxIn(checkEl || item, card);
-              const itemBox = checkEl ? boxIn(item, card) : null;
-              if (markBox && markBox.y < maxBottom - 1) {
-                const font = fontOf(item);
-                const yPos = itemBox ? itemBox.y : markBox.y;
-                const room = Math.min(Math.max(markBox.h, font.lineHeight), maxBottom - yPos);
-                if (room >= font.lineHeight * 0.5) {
-                  shapes.push(textShape(x, y, { ...markBox, y: yPos, w: Math.max(markBox.w, font.size * 1.6) }, item, mark, 1, font));
+          };
+          for (const item of container.childNodes) {
+            if (item.nodeType === Node.ELEMENT_NODE && (getComputedStyle(item).display === 'none' || item.classList?.contains('check-box'))) continue;
+            if (item.nodeType === Node.ELEMENT_NODE && item.tagName === 'IMG') {
+              flushInlineRun();
+              const bImgBox = boxIn(item, card);
+              if (bImgBox?.w && bImgBox.h && bImgBox.y < maxBottom - 1) {
+                const availH = Math.min(bImgBox.h, maxBottom - bImgBox.y);
+                if (availH >= 8) {
+                  shapes.push({ type: 'image', x: x + bImgBox.x, y: y + bImgBox.y, w: bImgBox.w, h: availH, fullH: bImgBox.h, r: 7, src: item.src });
                 }
               }
+              continue;
             }
-            for (const sub of item.childNodes) emitBodyNode(sub);
-            return;
-          }
-          const subBox = boxIn(item, card);
-          const subText = exportBodyText(item);
-          if (subBox && subText && subBox.y < maxBottom - 2) {
-            const font = fontOf(item);
-            const room = Math.min(subBox.h, maxBottom - subBox.y);
-            if (room >= font.lineHeight * 0.5) {
-              const maxLines = Math.max(1, Math.floor(room / font.lineHeight + 0.25));
-              shapes.push(textShape(x, y, subBox, item, subText, maxLines, font));
+            if (item.nodeType === Node.ELEMENT_NODE && item.querySelector('img')) {
+              flushInlineRun();
+              if (item.classList?.contains('checklist-item')) {
+                const mark = item.dataset?.done === 'true' ? '☑ ' : '☐ ';
+                const checkEl = item.querySelector('.check-box');
+                const markBox = boxIn(checkEl || item, card);
+                const itemBox = checkEl ? boxIn(item, card) : null;
+                if (markBox && markBox.y < maxBottom - 1) {
+                  const font = fontOf(item);
+                  const yPos = itemBox ? itemBox.y : markBox.y;
+                  const room = Math.min(Math.max(markBox.h, font.lineHeight), maxBottom - yPos);
+                  if (room >= font.lineHeight * 0.5) {
+                    shapes.push(textShape(x, y, { ...markBox, y: yPos, w: Math.max(markBox.w, font.size * 1.6) }, item, mark, 1, font));
+                  }
+                }
+              }
+              emitChildren(item);
+              continue;
+            }
+            if (item.nodeType === Node.ELEMENT_NODE && bodyBlockTags.has(item.tagName)) {
+              flushInlineRun();
+              const subBox = boxIn(item, card);
+              const subText = exportBodyText(item);
+              if (subBox && subText && subBox.y < maxBottom - 2) {
+                const clampedBox = { ...subBox, w: Math.max(1, Math.min(subBox.w, maxRight - subBox.x)) };
+                const font = fontOf(item);
+                const room = Math.min(clampedBox.h, maxBottom - clampedBox.y);
+                if (room >= font.lineHeight * 0.5) {
+                  const maxLines = Math.max(1, Math.floor(room / font.lineHeight + 0.25));
+                  shapes.push(textShape(x, y, clampedBox, item, subText, maxLines, font));
+                }
+              }
+              continue;
+            }
+            if (item.nodeType === Node.TEXT_NODE || item.nodeType === Node.ELEMENT_NODE) {
+              inlineRun.push(item);
             }
           }
+          flushInlineRun();
         };
-        for (const child of view.body.childNodes) emitBodyNode(child);
+        emitChildren(view.body);
       }
     }
     const doneBox = !view.doneToggle.hidden && getComputedStyle(view.doneToggle).display !== 'none' && boxIn(view.doneToggle, card);

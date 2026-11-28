@@ -2521,6 +2521,9 @@ test('R8-M1: MCP enforces RFC 5893 Bidi rules under real Node.js runtime (matchi
       'https://1a.\\u0627.com/',
       'https://a-.\\u0627.com/',
       'https://\\u0661.com/',
+      'https://\\u0897a.com/',
+      'https://\\u08cba.com/',
+      'https://\\u0678\\u200c\\u0628.com/',
     ];
     const validUrls = [
       'https://\\u0645\\u062b\\u0627\\u0644.example/',
@@ -2571,3 +2574,28 @@ test('R8-M1: MCP enforces RFC 5893 Bidi rules under real Node.js runtime (matchi
   const parsed = JSON.parse(out.trim());
   expect(parsed).toEqual({ ok: true, failures: [] });
 }, 15000);
+
+test('R9-M1: stdio LSP framing ignores X-Content-Length prefix headers and parses real Content-Length', async () => {
+  const child = spawn('node', [mcpEntry], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const msg = JSON.stringify({ jsonrpc: '2.0', id: 91, method: 'ping' });
+  const framed = `X-Content-Length: 9999\r\nContent-Length: ${Buffer.byteLength(msg, 'utf8')}\r\n\r\n${msg}`;
+  let out = '';
+  const got = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout waiting for LSP response')), 5000);
+    child.stdout.on('data', (chunk) => {
+      out += chunk.toString('utf8');
+      if (out.includes('"id":91')) {
+        clearTimeout(timer);
+        resolve(out);
+      }
+    });
+    child.on('error', (err) => { clearTimeout(timer); reject(err); });
+  });
+  child.stdin.write(framed);
+  child.stdin.end();
+  const resp = await got;
+  expect(resp).toContain('Content-Length:');
+  expect(resp).toContain('"id":91');
+  child.kill('SIGTERM');
+  await new Promise((resolve) => child.once('exit', resolve));
+}, 10000);

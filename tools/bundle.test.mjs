@@ -78,3 +78,59 @@ test('tools/bundle.sh --check succeeds on a read-only workspace copy in /tmp', (
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('tools/bundle.sh fails non-zero when 想法画布.html is a directory', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-bundle-dir-'));
+  try {
+    copyBundleWorkspace(tmpDir);
+    const tmpScript = path.join(tmpDir, 'tools', 'bundle.sh');
+    const tmpHtml = path.join(tmpDir, '想法画布.html');
+    fs.rmSync(tmpHtml);
+    fs.mkdirSync(tmpHtml);
+
+    const result = spawnSync('/bin/bash', [tmpScript], { encoding: 'utf8' });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr.trim().length).toBeGreaterThan(0);
+    expect(fs.statSync(tmpHtml).isDirectory()).toBe(true);
+    expect(fs.readdirSync(tmpHtml)).toEqual([]);
+    const stagedFiles = fs.readdirSync(tmpDir).filter((name) => name.startsWith('.bundle.'));
+    expect(stagedFiles).toEqual([]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('tools/bundle.sh rejects @include path traversal and absolute paths', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-bundle-trav-'));
+  try {
+    copyBundleWorkspace(tmpDir);
+    const tmpScript = path.join(tmpDir, 'tools', 'bundle.sh');
+    const tmpHtml = path.join(tmpDir, '想法画布.html');
+    const sentinel = 'untouched-output\n';
+    fs.writeFileSync(tmpHtml, sentinel, 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'secret.txt'), 'TOP_SECRET\n', 'utf8');
+    const indexPath = path.join(tmpDir, 'src', 'index.html');
+    const originalIndex = fs.readFileSync(indexPath, 'utf8');
+
+    for (const badInclude of ['../secret.txt', 'scripts/../../secret.txt', 'scripts/..', '..', '/etc/passwd']) {
+      fs.writeFileSync(indexPath, `${originalIndex}\n<!-- @include ${badInclude} -->\n`, 'utf8');
+      for (const args of [[], ['--check']]) {
+        const result = spawnSync('/bin/bash', [tmpScript, ...args], { encoding: 'utf8' });
+        expect(result.status).not.toBe(0);
+        expect(result.stderr.trim().length).toBeGreaterThan(0);
+        expect(fs.readFileSync(tmpHtml, 'utf8')).toBe(sentinel);
+        const stagedFiles = fs.readdirSync(tmpDir).filter((name) => name.startsWith('.bundle.'));
+        expect(stagedFiles).toEqual([]);
+      }
+    }
+
+    // Legitimate filename containing '..' inside a path segment remains allowed
+    fs.writeFileSync(path.join(tmpDir, 'src', 'styles', '01..double.css'), '/* ok */\n', 'utf8');
+    fs.writeFileSync(indexPath, `${originalIndex}\n<!-- @include styles/01..double.css -->\n`, 'utf8');
+    const okResult = spawnSync('/bin/bash', [tmpScript], { encoding: 'utf8' });
+    expect(okResult.status).toBe(0);
+    expect(fs.readFileSync(tmpHtml, 'utf8')).toContain('/* ok */');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

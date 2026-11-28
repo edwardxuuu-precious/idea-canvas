@@ -31,17 +31,25 @@ const { sanitizeUnicode, sliceChars, CanvasData, CanvasLayout } = loadFrontendHe
 beforeAll(() => {
   harnessDir = fs.mkdtempSync(path.join(os.tmpdir(), 'idea-canvas-swift-contract-'));
   const driverSwift = path.join(harnessDir, 'ContractDriver.swift');
+  const canvasAppSwift = path.join(harnessDir, 'CanvasApp.swift');
+  const rawCanvasApp = fs.readFileSync(path.join(projectDir, 'macos/CanvasApp.swift'), 'utf8');
+  const patchedCanvasApp = rawCanvasApp.replace(/@main\s+@MainActor/, '@MainActor');
+  if (patchedCanvasApp === rawCanvasApp) {
+    throw new Error('Failed to strip @main from CanvasApp.swift for test harness');
+  }
+  fs.writeFileSync(canvasAppSwift, patchedCanvasApp);
   swiftBin = path.join(harnessDir, 'contract-driver');
   fs.writeFileSync(
     driverSwift,
-    `import Foundation
+    `import AppKit
+import Foundation
 
 @main
 struct ContractDriver {
     static func main() {
         let args = CommandLine.arguments
         guard args.count >= 2 else {
-            fputs("usage: contract-driver <validate|save|loopback> ...\\n", stderr)
+            fputs("usage: contract-driver <validate|initial|loopback|export-guard|sanitize-filename|local-api-menu> ...\\n", stderr)
             exit(2)
         }
         switch args[1] {
@@ -98,6 +106,41 @@ struct ContractDriver {
                 fputs("LOOPBACK_ERROR:\\(error.localizedDescription)\\n", stderr)
                 exit(1)
             }
+        case "export-guard":
+            let root = URL(fileURLWithPath: args[2], isDirectory: true)
+            let destination = URL(fileURLWithPath: args[3])
+            print(CanvasApplication.isExportDestination(destination, insideRoot: root) ? "BLOCKED" : "ALLOWED")
+        case "sanitize-filename":
+            let kind = args[2]
+            let rawData = Data(base64Encoded: args[3]) ?? Data()
+            let rawName = String(decoding: rawData, as: UTF8.self)
+            print(CanvasApplication.sanitizeExportFilename(rawName, kind: kind))
+        case "local-api-menu":
+            let root = URL(fileURLWithPath: args[2], isDirectory: true)
+            Task { @MainActor in
+                let app = CanvasApplication(dataRoot: root)
+                let item = NSMenuItem(
+                    title: "允许本机 AI / MCP 接入",
+                    action: #selector(CanvasApplication.toggleLocalAPI(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = app
+                item.state = .on // Deliberately stale before validateMenuItem
+                let validBefore = app.validateMenuItem(item)
+                let stateBefore = item.state == .on ? "on" : "off"
+                app.toggleLocalAPI(item)
+                let enabledAfterFirst = CanvasLoopback.isLocalAPIEnabled(in: root)
+                let stateAfterFirst = item.state == .on ? "on" : "off"
+                app.toggleLocalAPI(item)
+                let enabledAfterSecond = CanvasLoopback.isLocalAPIEnabled(in: root)
+                let stateAfterSecond = item.state == .on ? "on" : "off"
+                try? FileManager.default.removeItem(at: root.appendingPathComponent("local-api.disabled"))
+                _ = app.validateMenuItem(item)
+                let stateAfterExternal = item.state == .on ? "on" : "off"
+                print("\\(validBefore)|\\(stateBefore)|\\(enabledAfterFirst)|\\(stateAfterFirst)|\\(enabledAfterSecond)|\\(stateAfterSecond)|\\(stateAfterExternal)")
+                exit(0)
+            }
+            dispatchMain()
         default:
             exit(2)
         }
@@ -111,6 +154,7 @@ struct ContractDriver {
     [
       '--sdk', 'macosx', 'swiftc',
       '-target', `${arch}-apple-macosx12.0`,
+      canvasAppSwift,
       path.join(projectDir, 'macos/DiskWorkspace.swift'),
       path.join(projectDir, 'macos/CanvasLoopback.swift'),
       driverSwift,
@@ -296,6 +340,38 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
   expect(swiftControlUrl.code).toBe(10);
   expect(CanvasData.parse(JSON.stringify(wsControlUrl)).boards[0].nodes[0].sources[0].url).toBeUndefined();
 
+  // 4d. source.url validation parity: reject unsafe schemes, empty/whitespace URLs, and whitespace inside HTTP(S) URLs
+  for (const badUrl of [
+    'javascript:alert(1)',
+    'JAVASCRIPT:alert(1)',
+    'file:///etc/passwd',
+    'data:text/html,hi',
+    '',
+    '   ',
+    '\u200b',
+    'https://example.com/a b',
+    'http://',
+    'https:///path',
+    'https:example.com',
+  ]) {
+    const wsBadUrl = makeBaseWorkspace();
+    wsBadUrl.boards[0].nodes[0].sources = [{ label: '来源', url: badUrl }];
+    const swiftBadUrl = runSwiftValidate(JSON.stringify(wsBadUrl));
+    expect(swiftBadUrl.ok).toBe(false);
+    expect(swiftBadUrl.code).toBe(10);
+  }
+  for (const goodUrl of [
+    'https://example.com/path?q=1#frag',
+    'http://127.0.0.1:47471/api/agent/health',
+    'https://example.com/中文',
+    'docs/调研/访谈.md',
+    'docs/foo:bar.md',
+  ]) {
+    const wsGoodUrl = makeBaseWorkspace();
+    wsGoodUrl.boards[0].nodes[0].sources = [{ label: '来源', url: goodUrl }];
+    expect(runSwiftValidate(JSON.stringify(wsGoodUrl)).ok).toBe(true);
+  }
+
   // 5. Missing main file while backup JSON exists is rejected by BOTH Swift DiskWorkspace and MCP
   const bakDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-missing-main-'));
   try {
@@ -384,9 +460,171 @@ test('Real Swift CanvasLoopback handles UTF-8 cookies, returns 400 on validation
     );
     expect(symlinkDisabledRes.status).toBe(401);
     expect(JSON.parse(symlinkDisabledRes.body).error).toBe('unauthorized');
+
+    // 6. Large 13MB PUT -> 413 delivers full JSON response 10/10 times without ECONNRESET/EPIPE
+    fs.unlinkSync(disabledPath);
+    const largeBody = Buffer.alloc(13 * 1024 * 1024, 0x61);
+    const largeHeader = Buffer.from(
+      `PUT /api/state HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${largeBody.length}\r\nConnection: close\r\n\r\n`,
+      'utf8',
+    );
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const res = await fetch(`http://127.0.0.1:${port}/api/state`, {
+        method: 'PUT',
+        proxy: '',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: largeBody,
+        signal: AbortSignal.timeout(5000),
+      });
+      expect(res.status).toBe(413);
+      expect((await res.json()).error).toBe('too_large');
+    }
+
+    // Raw TCP client sending 13MB body and unauthorized 1MB PUT also receive complete 413 / 401 responses
+    const rawLargeRes = await new Promise((resolve, reject) => {
+      const sock = net.createConnection({ host: '127.0.0.1', port });
+      const chunks = [];
+      let settled = false;
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        sock.destroy();
+        reject(err);
+      };
+      sock.setTimeout(5000, () => fail(new Error('raw 13MB ETIMEDOUT')));
+      sock.on('error', fail);
+      sock.on('connect', () => {
+        sock.write(largeHeader);
+        sock.write(largeBody);
+      });
+      sock.on('data', (c) => chunks.push(c));
+      sock.on('end', () => {
+        if (settled) return;
+        settled = true;
+        const text = Buffer.concat(chunks).toString('utf8');
+        const sep = text.indexOf('\r\n\r\n');
+        const status = Number(text.slice(0, sep).match(/^HTTP\/1\.[01]\s+(\d{3})/)?.[1] || 0);
+        sock.destroy();
+        resolve({ status, body: text.slice(sep + 4) });
+      });
+    });
+    expect(rawLargeRes.status).toBe(413);
+    expect(JSON.parse(rawLargeRes.body).error).toBe('too_large');
+
+    const unauthBody = Buffer.alloc(1024 * 1024, 0x62);
+    const unauthRes = await fetch(`http://127.0.0.1:${port}/api/state`, {
+      method: 'PUT',
+      proxy: '',
+      headers: {
+        Authorization: 'Bearer invalid-token',
+        'Content-Type': 'application/json',
+      },
+      body: unauthBody,
+      signal: AbortSignal.timeout(5000),
+    });
+    expect(unauthRes.status).toBe(401);
+    expect((await unauthRes.json()).error).toBe('unauthorized');
+
+    // 7. Short requests close immediately on EOF without hitting the 1.5s linger timer
+    const shortStart = Date.now();
+    for (let i = 0; i < 10; i++) {
+      const res = await sendRawHttp(
+        port,
+        `GET /api/agent/health HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nConnection: close\r\n\r\n`,
+      );
+      expect(res.status).toBe(200);
+    }
+    expect(Date.now() - shortStart).toBeLessThan(1000);
   } finally {
     child.kill('SIGTERM');
     fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('Real Swift CanvasApplication guards symlinked export paths, sanitizes filenames, and handles broken-symlink local-api toggle', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-app-guards-'));
+  try {
+    const rootDir = path.join(dir, '想法画布');
+    const siblingDir = path.join(dir, '想法画布-导出');
+    const outsideDir = path.join(dir, 'outside');
+    const symlinkToRoot = path.join(dir, 'alias-to-data');
+    fs.mkdirSync(rootDir, { mode: 0o700 });
+    fs.mkdirSync(siblingDir, { mode: 0o700 });
+    fs.mkdirSync(outsideDir, { mode: 0o700 });
+    fs.writeFileSync(path.join(rootDir, '画布数据.json'), '{}');
+    fs.symlinkSync(rootDir, symlinkToRoot);
+
+    const checkGuard = (dest) => execFileSync(swiftBin, ['export-guard', rootDir, dest], { encoding: 'utf8' }).trim();
+    expect(checkGuard(path.join(symlinkToRoot, 'newsub', 'nonexistent.html'))).toBe('BLOCKED');
+    expect(checkGuard(path.join(symlinkToRoot, '画布数据.json'))).toBe('BLOCKED');
+    expect(checkGuard(path.join(rootDir, 'nonexistent-sub', 'out.png'))).toBe('BLOCKED');
+    expect(checkGuard(path.join(siblingDir, 'out.html'))).toBe('ALLOWED');
+    expect(checkGuard(path.join(outsideDir, 'nested', 'out.md'))).toBe('ALLOWED');
+
+    const sanitize = (kind, raw) => execFileSync(
+      swiftBin,
+      ['sanitize-filename', kind, Buffer.from(raw, 'utf8').toString('base64')],
+      { encoding: 'utf8' },
+    ).trimEnd();
+    expect(sanitize('html', '')).toBe('想法画布.html');
+    expect(sanitize('png', '.')).toBe('想法画布.png');
+    expect(sanitize('md', '..')).toBe('想法画布.md');
+    expect(sanitize('svg', '/')).toBe('想法画布.svg');
+    expect(sanitize('json', '   ')).toBe('想法画布.json');
+    expect(sanitize('html', '../secret/.')).toBe('想法画布.html');
+    expect(sanitize('html', 'foo/\0')).toBe('想法画布.html');
+    expect(sanitize('html', 'a\0b.html')).toBe('ab.html');
+    expect(sanitize('png', 'dir/sub\\my:chart\n.png')).toBe('mychart.png');
+    expect(sanitize('md', '合法画布.md')).toBe('合法画布.md');
+
+    const apiRoot = path.join(dir, 'api-root');
+    fs.mkdirSync(apiRoot, { mode: 0o700 });
+    fs.symlinkSync(path.join(dir, 'nonexistent-target'), path.join(apiRoot, 'local-api.disabled'));
+    const menuOut = execFileSync(swiftBin, ['local-api-menu', apiRoot], { encoding: 'utf8' }).trim();
+    expect(menuOut).toBe('true|off|true|on|false|off|on');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Real Swift CanvasLoopback rejects hard-linked, symlinked, or world-readable local-api.key', async () => {
+  for (const kind of ['hardlink', 'symlink', 'badmode']) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `ic-key-${kind}-`));
+    const rootDir = path.join(dir, 'root');
+    fs.mkdirSync(rootDir, { mode: 0o700 });
+    const keyPath = path.join(rootDir, 'local-api.key');
+    const probeSrv = net.createServer();
+    await new Promise((resolve) => probeSrv.listen(0, '127.0.0.1', resolve));
+    const port = probeSrv.address().port;
+    await new Promise((resolve) => probeSrv.close(resolve));
+    try {
+      if (kind === 'hardlink') {
+        fs.writeFileSync(keyPath, Buffer.alloc(32, 0x42), { mode: 0o600 });
+        fs.linkSync(keyPath, path.join(dir, 'extra-key-link'));
+      } else if (kind === 'symlink') {
+        const target = path.join(dir, 'real-key');
+        fs.writeFileSync(target, Buffer.alloc(32, 0x42), { mode: 0o600 });
+        fs.symlinkSync(target, keyPath);
+      } else {
+        fs.writeFileSync(keyPath, Buffer.alloc(32, 0x42), { mode: 0o644 });
+      }
+      const res = await new Promise((resolve) => {
+        const child = spawn(swiftBin, ['loopback', rootDir, String(port)], { stdio: ['ignore', 'pipe', 'pipe'] });
+        let stdout = '';
+        let stderr = '';
+        const timer = setTimeout(() => { child.kill('SIGTERM'); resolve({ code: -1, stdout, stderr }); }, 3000);
+        child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+        child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+        child.on('exit', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+      });
+      expect(res.code).not.toBe(0);
+      expect(res.stderr).toContain('LOOPBACK_ERROR:');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 

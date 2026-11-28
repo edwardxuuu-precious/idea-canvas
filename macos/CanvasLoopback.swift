@@ -144,12 +144,13 @@ final class CanvasLoopback: @unchecked Sendable {
     private func receive(_ peer: Peer) {
         peer.connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) {
             [weak self, weak peer] data, _, ended, error in
-            guard let self, let peer, self.peers[ObjectIdentifier(peer)] != nil else { return }
+            guard let self, let peer, self.peers[ObjectIdentifier(peer)] != nil, !peer.closing else { return }
             if error != nil {
                 self.close(peer)
                 return
             }
             if let data { peer.buffer.append(data) }
+            if ended { peer.clientEnded = true }
             do {
                 if peer.request == nil {
                     guard let end = peer.buffer.range(of: Self.headerEnd) else {
@@ -183,10 +184,17 @@ final class CanvasLoopback: @unchecked Sendable {
     private func close(_ peer: Peer) {
         guard peers.removeValue(forKey: ObjectIdentifier(peer)) != nil else { return }
         peer.deadline.cancel()
+        peer.linger?.cancel()
+        peer.linger = nil
         peer.connection.cancel()
     }
 
     private func send(_ response: Response, to peer: Peer) {
+        guard !peer.closing, peers[ObjectIdentifier(peer)] != nil else { return }
+        let earlyReject = peer.request == nil || peer.buffer.count < (peer.request?.length ?? 0)
+        peer.closing = true
+        peer.buffer.removeAll(keepingCapacity: false)
+
         let contentSecurityPolicy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
         var headers = [
             "HTTP/1.1 \(response.status) \(response.reason)",
@@ -204,9 +212,37 @@ final class CanvasLoopback: @unchecked Sendable {
         if let cookie = response.cookie { headers.append("Set-Cookie: \(cookie)") }
         var bytes = Data((headers.joined(separator: "\r\n") + "\r\n\r\n").utf8)
         if !response.headOnly { bytes.append(response.body) }
-        peer.connection.send(content: bytes, completion: .contentProcessed { [weak self, weak peer] _ in
-            if let self, let peer { self.close(peer) }
-        })
+        peer.connection.send(
+            content: bytes,
+            contentContext: .finalMessage,
+            isComplete: true,
+            completion: .contentProcessed { [weak self, weak peer] error in
+                guard let self, let peer, self.peers[ObjectIdentifier(peer)] != nil else { return }
+                if error != nil || !earlyReject || peer.clientEnded {
+                    self.close(peer)
+                    return
+                }
+                let linger = DispatchWorkItem { [weak self, weak peer] in
+                    if let self, let peer { self.close(peer) }
+                }
+                peer.linger = linger
+                self.queue.asyncAfter(deadline: .now() + .milliseconds(1500), execute: linger)
+                self.drain(peer)
+            }
+        )
+    }
+
+    private func drain(_ peer: Peer) {
+        peer.connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) {
+            [weak self, weak peer] _, _, ended, error in
+            guard let self, let peer, self.peers[ObjectIdentifier(peer)] != nil else { return }
+            if ended || error != nil {
+                peer.clientEnded = true
+                self.close(peer)
+            } else {
+                self.drain(peer)
+            }
+        }
     }
 
     private func authorize(_ head: Head) throws -> Request {
@@ -366,39 +402,55 @@ final class CanvasLoopback: @unchecked Sendable {
             attributes: [.posixPermissions: 0o700]
         )
 
-        func load() throws -> Data {
-            let attributes = try manager.attributesOfItem(atPath: secretFile.path)
-            guard attributes[.type] as? FileAttributeType == .typeRegular,
-                  let mode = attributes[.posixPermissions] as? Int, mode & 0o077 == 0,
-                  attributes[.size] as? Int == 32 else {
+        func load() throws -> Data? {
+            let fd = open(secretFile.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            if fd < 0 {
+                if errno == ENOENT { return nil }
                 throw ServiceError.sessionKey
             }
-            let key = try Data(contentsOf: secretFile)
-            guard key.count == 32 else { throw ServiceError.sessionKey }
-            return key
+            defer { Darwin.close(fd) }
+            var st = stat()
+            guard fstat(fd, &st) == 0,
+                  (st.st_mode & S_IFMT) == S_IFREG,
+                  st.st_uid == geteuid(),
+                  st.st_nlink == 1,
+                  (st.st_mode & 0o077) == 0,
+                  st.st_size == 32 else {
+                throw ServiceError.sessionKey
+            }
+            var buffer = [UInt8](repeating: 0, count: 33)
+            var total = 0
+            while total < 33 {
+                let count = buffer.withUnsafeMutableBytes { raw in
+                    Darwin.read(fd, raw.baseAddress!.advanced(by: total), raw.count - total)
+                }
+                if count < 0 && errno == EINTR { continue }
+                if count < 0 { throw ServiceError.sessionKey }
+                if count == 0 { break }
+                total += count
+            }
+            guard total == 32 else { throw ServiceError.sessionKey }
+            return Data(buffer[..<32])
         }
 
+        if let existing = try load() { return existing }
+        // Publish a complete, private key without replacing a concurrent creator's key.
+        let staging = root.appendingPathComponent(".\(name)-\(UUID().uuidString)", isDirectory: true)
+        try manager.createDirectory(
+            at: staging, withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700]
+        )
+        defer { try? manager.removeItem(at: staging) }
+        let candidate = staging.appendingPathComponent("key")
+        let key = try randomBytes(count: 32)
+        try key.write(to: candidate, options: .withoutOverwriting)
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: candidate.path)
         do {
-            return try load()
-        } catch let error as NSError where error.domain == NSCocoaErrorDomain
-            && [NSFileReadNoSuchFileError, NSFileNoSuchFileError].contains(error.code) {
-            // Publish a complete, private key without replacing a concurrent creator's key.
-            let staging = root.appendingPathComponent(".\(name)-\(UUID().uuidString)", isDirectory: true)
-            try manager.createDirectory(
-                at: staging, withIntermediateDirectories: false,
-                attributes: [.posixPermissions: 0o700]
-            )
-            defer { try? manager.removeItem(at: staging) }
-            let candidate = staging.appendingPathComponent("key")
-            let key = try randomBytes(count: 32)
-            try key.write(to: candidate, options: .withoutOverwriting)
-            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: candidate.path)
-            do {
-                try manager.linkItem(at: candidate, to: secretFile)
-                return key
-            } catch {
-                return try load()
-            }
+            try manager.linkItem(at: candidate, to: secretFile)
+            return key
+        } catch {
+            guard let created = try load() else { throw ServiceError.sessionKey }
+            return created
         }
     }
 
@@ -432,6 +484,9 @@ final class CanvasLoopback: @unchecked Sendable {
         let deadline: DispatchSourceTimer
         var buffer = Data()
         var request: Request?
+        var closing = false
+        var clientEnded = false
+        var linger: DispatchWorkItem?
 
         init(_ connection: NWConnection, queue: DispatchQueue) {
             self.connection = connection

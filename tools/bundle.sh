@@ -15,18 +15,29 @@ project_dir="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)"
 src_dir="$project_dir/src"
 output="$project_dir/想法画布.html"
 include='^<!-- @include ([A-Za-z0-9._/-]+) -->$'
+traversal='(^|/)\.\.(/|$)'
 
 bundle() {
-    local line
+    local line rel
     while IFS= read -r line || [[ -n "$line" ]]; do
         if [[ "$line" =~ $include ]]; then
-            cat "$src_dir/${BASH_REMATCH[1]}"
+            rel="${BASH_REMATCH[1]}"
+            if [[ "$rel" == /* || "$rel" =~ $traversal ]]; then
+                printf '非法的 @include 路径: %s\n' "$rel" >&2
+                return 1
+            fi
+            cat "$src_dir/$rel"
             printf '\n'
         else
             printf '%s\n' "$line"
         fi
     done < "$src_dir/index.html"
 }
+
+if [[ "$check_only" -eq 0 && -d "$output" ]]; then
+    printf '输出路径被文件夹占用: %s\n' "$output" >&2
+    exit 1
+fi
 
 if [[ "$check_only" -eq 1 ]]; then
     staged="$(mktemp "${TMPDIR:-/tmp}/idea-canvas-bundle.XXXXXXXX")"

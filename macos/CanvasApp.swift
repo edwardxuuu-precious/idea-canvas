@@ -1,10 +1,11 @@
 import AppKit
+import Darwin
 import UniformTypeIdentifiers
 import WebKit
 
 @MainActor
 final class CanvasApplication: NSObject, NSApplicationDelegate, NSWindowDelegate,
-    WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate {
+    NSMenuItemValidation, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate {
     private let dataRoot: URL
     private let fileQueue = DispatchQueue(label: "idea-canvas.file")
     private var store: DiskWorkspace?
@@ -333,6 +334,42 @@ final class CanvasApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
         "png": ("导出 PNG 图片", .png),
     ]
 
+    nonisolated static func sanitizeExportFilename(_ filename: String, kind: String) -> String {
+        let tail = filename.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+        let stripped = String(tail.unicodeScalars.filter { scalar in
+            scalar.value > 0x1F && scalar.value != 0x7F && scalar != ":"
+        })
+        let trimmed = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "." || trimmed == ".." {
+            return "想法画布.\(kind)"
+        }
+        return trimmed
+    }
+
+    nonisolated static func canonicalPath(_ url: URL) -> String {
+        var probe = url.standardizedFileURL
+        var trailing: [String] = []
+        let manager = FileManager.default
+        while !manager.fileExists(atPath: probe.path) {
+            let parent = probe.deletingLastPathComponent()
+            if parent.path == probe.path { break }
+            trailing.append(probe.lastPathComponent)
+            probe = parent
+        }
+        var resolved = probe.resolvingSymlinksInPath().standardizedFileURL
+        for component in trailing.reversed() {
+            resolved.appendPathComponent(component)
+        }
+        return resolved.standardizedFileURL.path.lowercased()
+    }
+
+    nonisolated static func isExportDestination(_ destination: URL, insideRoot root: URL) -> Bool {
+        let outputPath = canonicalPath(destination)
+        let rootPath = root.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        return outputPath == rootPath || outputPath.hasPrefix(prefix)
+    }
+
     private func export(_ body: [String: Any], replyHandler: @escaping (Any?, String?) -> Void) {
         guard let window, let kind = body["kind"] as? String, let format = Self.exportFormats[kind],
             let filename = body["filename"] as? String, let contents = body["contents"] as? String else {
@@ -347,20 +384,16 @@ final class CanvasApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
         let panel = NSSavePanel()
         panel.title = format.title
         panel.allowedContentTypes = [format.type]
-        panel.nameFieldStringValue = URL(fileURLWithPath: filename).lastPathComponent
+        panel.nameFieldStringValue = Self.sanitizeExportFilename(filename, kind: kind)
         panel.canCreateDirectories = true
         panel.beginSheetModal(for: window) { [fileQueue, store] response in
             guard response == .OK, let destination = panel.url else {
                 replyHandler(false, nil)
                 return
             }
-            let outputPath = destination.resolvingSymlinksInPath().path.lowercased()
-            if let store {
-                let rootPath = store.root.resolvingSymlinksInPath().path.lowercased()
-                if outputPath == rootPath || outputPath.hasPrefix(rootPath + "/") {
-                    replyHandler(nil, "请选择画布数据文件夹之外的位置。")
-                    return
-                }
+            if let store, Self.isExportDestination(destination, insideRoot: store.root) {
+                replyHandler(nil, "请选择画布数据文件夹之外的位置。")
+                return
             }
             fileQueue.async {
                 do {
@@ -461,12 +494,24 @@ final class CanvasApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
         if let backups = store?.backups { NSWorkspace.shared.open(backups) }
     }
 
-    @objc private func toggleLocalAPI(_ sender: NSMenuItem) {
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleLocalAPI(_:)) {
+            menuItem.state = CanvasLoopback.isLocalAPIEnabled(in: dataRoot) ? .on : .off
+        }
+        return true
+    }
+
+    @objc func toggleLocalAPI(_ sender: NSMenuItem) {
         let marker = dataRoot.appendingPathComponent("local-api.disabled")
         let manager = FileManager.default
         do {
-            if manager.fileExists(atPath: marker.path) {
-                try manager.removeItem(at: marker)
+            if !CanvasLoopback.isLocalAPIEnabled(in: dataRoot) {
+                if unlink(marker.path) != 0 && errno != ENOENT {
+                    try manager.removeItem(at: marker)
+                }
+                guard CanvasLoopback.isLocalAPIEnabled(in: dataRoot) else {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
                 sender.state = .on
             } else {
                 try Data("disabled\n".utf8).write(to: marker, options: .atomic)
@@ -474,6 +519,7 @@ final class CanvasApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
                 sender.state = .off
             }
         } catch {
+            sender.state = CanvasLoopback.isLocalAPIEnabled(in: dataRoot) ? .on : .off
             if let window, window.attachedSheet == nil {
                 let alert = NSAlert()
                 alert.messageText = "无法切换本机 AI / MCP 接入状态"

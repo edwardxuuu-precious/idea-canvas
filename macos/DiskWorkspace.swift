@@ -72,7 +72,7 @@ private struct DiskSnapshot {
     enum Priority: String, Decodable { case none, low, medium, high, star }
 
     private static let sourceLabelTrimCharacters = CharacterSet.whitespacesAndNewlines
-        .union(CharacterSet(charactersIn: "\u{feff}"))
+        .union(CharacterSet(charactersIn: "\u{feff}\u{200b}"))
 
     struct CardSource: Decodable, Equatable {
         let label: String
@@ -196,8 +196,7 @@ private struct DiskSnapshot {
                             throw CanvasValidationError("卡片来源名称无效。")
                         }
                         if let url = source.url {
-                            guard url.utf8.count <= 4096,
-                                  !url.unicodeScalars.contains(where: { $0.value <= 0x1F || $0.value == 0x7F }) else {
+                            guard Self.validSourceURL(url) else {
                                 throw CanvasValidationError("卡片来源链接无效或超出限制。")
                             }
                         }
@@ -233,6 +232,41 @@ private struct DiskSnapshot {
 
     private static func validCoordinate(_ value: Double) -> Bool {
         (-1_000_000_000...1_000_000_000).contains(value)
+    }
+
+    private static func validSourceURL(_ url: String) -> Bool {
+        guard url.utf8.count <= 4096,
+              !url.unicodeScalars.contains(where: { $0.value <= 0x1F || $0.value == 0x7F }) else {
+            return false
+        }
+        let trimmed = url.trimmingCharacters(in: sourceLabelTrimCharacters)
+        guard !trimmed.isEmpty else { return false }
+        if let scheme = asciiScheme(of: trimmed) {
+            let lowerScheme = scheme.lowercased()
+            guard (lowerScheme == "http" || lowerScheme == "https"),
+                  trimmed.lowercased().hasPrefix("\(lowerScheme)://"),
+                  trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+                  let parsed = URL(string: trimmed),
+                  let host = parsed.host,
+                  !host.isEmpty else {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func asciiScheme(of value: String) -> String? {
+        guard let colon = value.firstIndex(of: ":") else { return nil }
+        let prefix = value[..<colon]
+        guard let first = prefix.utf8.first,
+              (65...90).contains(first) || (97...122).contains(first) else {
+            return nil
+        }
+        let valid = prefix.utf8.dropFirst().allSatisfy { byte in
+            (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte)
+                || byte == 43 || byte == 45 || byte == 46
+        }
+        return valid ? String(prefix) : nil
     }
 
     func sameContent(as other: DiskSnapshot) -> Bool {

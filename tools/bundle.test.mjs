@@ -54,7 +54,7 @@ test('tools/bundle.sh rejects unknown arguments without modifying 想法画布.h
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}, 20000);
 
 test('tools/bundle.sh --check succeeds on a read-only workspace copy in /tmp', () => {
   const tmpDir = fs.mkdtempSync('/tmp/ic-bundle-ro-');

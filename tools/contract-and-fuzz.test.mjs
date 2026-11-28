@@ -525,19 +525,28 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
     'http://\u034F.com',
     'https://user@\u034Fexample.com',
     'https://user*pass@example.com/a*b?q=*#s*',
+    'https://[:1]@example.com/',
+    'https://[1:]@example.com/',
+    'https://[01.2]@example.com/',
+    'https://x@[::1:]@example.com/',
+    'https://[::ffff:192.0.2.01]@example.com/',
+    'https://[:1]@[::1]/',
     'docs/调研/访谈.md',
     'docs/foo:bar.md',
   ]) {
     const wsGoodUrl = makeBaseWorkspace();
     wsGoodUrl.boards[0].nodes[0].sources = [{ label: '来源', url: goodUrl }];
-    expect(runSwiftValidate(JSON.stringify(wsGoodUrl)).ok).toBe(true);
+    const rawGood = JSON.stringify(wsGoodUrl);
+    expect(() => validateWorkspace(wsGoodUrl)).not.toThrow();
+    expect(CanvasData.parse(rawGood).boards[0].nodes[0].sources[0].url).toBe(goodUrl);
+    expect(runSwiftValidate(rawGood).ok).toBe(true);
     if (/^https?:\/\//i.test(goodUrl)) {
       expect(Buffer.byteLength(goodUrl, 'utf8')).toBeLessThanOrEqual(4096);
       expect(() => new URL(goodUrl)).not.toThrow();
     }
   }
 
-  // 4d. R14 3-way host '*' / '%2A' / U+FF0A parity: rejected consistently across JS, MCP, and Swift
+  // 4d. R14/R15 3-way host '*' / '%2A' / U+FF0A & bracketed-userinfo IPv6 parity across JS, MCP, and Swift
   for (const badHostStarUrl of [
     'https://a*b.example/',
     'https://a%2Ab.example/',
@@ -549,6 +558,8 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
     'https://xn--*bcher-4ya.example/',
     'https://مثال*مثال.example/',
     'https://xn--*-ymcbnc2mdbe.example/',
+    'https://[:1]@[::1:]/',
+    'https://[:1]@[::ffff:192.0.2.01]/',
   ]) {
     const wsStar = makeBaseWorkspace();
     wsStar.boards[0].nodes[0].sources = [{ label: '来源', url: badHostStarUrl }];

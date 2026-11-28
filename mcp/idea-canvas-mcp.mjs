@@ -178,6 +178,13 @@ function safeLinkHref(url) {
   if (typeof url !== 'string') return null;
   const trimmed = trimUnicode(url);
   if (!/^https?:\/\/[^/?#]/i.test(trimmed) || FORBIDDEN_HTTP_URL_CHAR_RE.test(trimmed)) return null;
+  const ipv6Match = trimmed.match(/^https?:\/\/(?:[^/?#]*@)?\[([^\]]+)\]/i);
+  if (ipv6Match) {
+    const ipv6 = ipv6Match[1];
+    if (/^:(?!:)/.test(ipv6) || /(?:^|[^:]):$/.test(ipv6)) return null;
+    const tail = ipv6.slice(ipv6.lastIndexOf(':') + 1);
+    if (tail.includes('.') && tail.split('.').some((octet) => /^0\d+/.test(octet))) return null;
+  }
   try {
     const parsed = new URL(trimmed);
     if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || parsed.hostname.includes('%')) return null;

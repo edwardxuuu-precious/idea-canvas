@@ -4727,9 +4727,23 @@ test('Round-12 (R12-F1..F5, R12-M1): leading-hyphen IDNs, Blink * (%2A) & IPv4-i
     'https://[::ffff:192.0.2.01]/',
     'https://[::ffff:0177.0.0.1]/',
     'https://[::192.0.2.01]/',
+    'https://a@b@[::ffff:192.0.2.01]/',
+    'https://[::1:]/',
+    'https://[1::2:]/',
+    'https://foo*.xn--mgbh0fb.example/',
+    'https://foo%2A.xn--mgbh0fb.example/',
   ]) {
     expect(safeExternalUrl(bad)).toBeNull();
     expect(cleanSourceUrl(bad)).toBe('');
+  }
+  for (const goodStar of [
+    'https://bücher*foo.example/',
+    'https://bücher%2Afoo.example/',
+    'https://xn---bcher%2a-4ya.example/',
+    'https://xn--bcher*foo-q9a.example/',
+  ]) {
+    expect(safeExternalUrl(goodStar)).not.toBeNull();
+    expect(cleanSourceUrl(goodStar)).toBe(goodStar);
   }
   // Simulate Blink encoding '*' to '%2A' and accepting '%20' in hostname
   const blinkUrl = function (raw) {

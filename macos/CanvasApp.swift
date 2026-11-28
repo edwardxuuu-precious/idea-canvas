@@ -347,25 +347,46 @@ final class CanvasApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     nonisolated static func canonicalPath(_ url: URL) -> String {
-        var probe = url.standardizedFileURL
-        var trailing: [String] = []
         let manager = FileManager.default
-        while !manager.fileExists(atPath: probe.path) {
-            let parent = probe.deletingLastPathComponent()
-            if parent.path == probe.path { break }
-            trailing.append(probe.lastPathComponent)
-            probe = parent
+        var resolved: [String] = []
+        var pending: [String] = url.path.split(separator: "/", omittingEmptySubsequences: true)
+            .map(String.init)
+            .reversed()
+        var symlinkHops = 0
+        let maxSymlinkHops = 40
+
+        while let part = pending.popLast() {
+            if part.isEmpty || part == "." { continue }
+            if part == ".." {
+                if !resolved.isEmpty { resolved.removeLast() }
+                continue
+            }
+            resolved.append(part)
+            let candidate = "/" + resolved.joined(separator: "/")
+            var st = stat()
+            if lstat(candidate, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK {
+                guard symlinkHops < maxSymlinkHops,
+                      let target = try? manager.destinationOfSymbolicLink(atPath: candidate) else {
+                    continue
+                }
+                symlinkHops += 1
+                resolved.removeLast()
+                if target.hasPrefix("/") {
+                    resolved.removeAll(keepingCapacity: true)
+                }
+                let targetParts = target.split(separator: "/", omittingEmptySubsequences: true)
+                    .map(String.init)
+                for component in targetParts.reversed() {
+                    pending.append(component)
+                }
+            }
         }
-        var resolved = probe.resolvingSymlinksInPath().standardizedFileURL
-        for component in trailing.reversed() {
-            resolved.appendPathComponent(component)
-        }
-        return resolved.standardizedFileURL.path.lowercased()
+        return ("/" + resolved.joined(separator: "/")).precomposedStringWithCanonicalMapping.lowercased()
     }
 
     nonisolated static func isExportDestination(_ destination: URL, insideRoot root: URL) -> Bool {
         let outputPath = canonicalPath(destination)
-        let rootPath = root.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+        let rootPath = canonicalPath(root)
         let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         return outputPath == rootPath || outputPath.hasPrefix(prefix)
     }

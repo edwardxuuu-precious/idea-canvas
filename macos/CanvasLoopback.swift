@@ -191,7 +191,7 @@ final class CanvasLoopback: @unchecked Sendable {
 
     private func send(_ response: Response, to peer: Peer) {
         guard !peer.closing, peers[ObjectIdentifier(peer)] != nil else { return }
-        let earlyReject = peer.request == nil || peer.buffer.count < (peer.request?.length ?? 0)
+        let earlyReject = peer.request == nil || peer.buffer.count != (peer.request?.length ?? 0)
         peer.closing = true
         peer.buffer.removeAll(keepingCapacity: false)
 
@@ -445,13 +445,11 @@ final class CanvasLoopback: @unchecked Sendable {
         let key = try randomBytes(count: 32)
         try key.write(to: candidate, options: .withoutOverwriting)
         try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: candidate.path)
-        do {
-            try manager.linkItem(at: candidate, to: secretFile)
+        if renameatx_np(AT_FDCWD, candidate.path, AT_FDCWD, secretFile.path, UInt32(RENAME_EXCL)) == 0 {
             return key
-        } catch {
-            guard let created = try load() else { throw ServiceError.sessionKey }
-            return created
         }
+        guard let created = try load() else { throw ServiceError.sessionKey }
+        return created
     }
 
     private static func randomBytes(count: Int) throws -> Data {

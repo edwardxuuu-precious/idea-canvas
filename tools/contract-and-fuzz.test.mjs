@@ -106,6 +106,22 @@ struct ContractDriver {
                 fputs("LOOPBACK_ERROR:\\(error.localizedDescription)\\n", stderr)
                 exit(1)
             }
+        case "secret-key-init":
+            let root = URL(fileURLWithPath: args[2], isDirectory: true)
+            let port = UInt16(args[3])!
+            do {
+                _ = try CanvasLoopback(
+                    port: port,
+                    page: Data(),
+                    root: root,
+                    read: { _ in nil },
+                    write: { _, _ in CanvasSyncSnapshot(revision: "empty", json: nil) }
+                )
+                print("OK")
+            } catch {
+                fputs("KEY_INIT_ERROR:\\(error.localizedDescription)\\n", stderr)
+                exit(1)
+            }
         case "export-guard":
             let root = URL(fileURLWithPath: args[2], isDirectory: true)
             let destination = URL(fileURLWithPath: args[3])
@@ -340,7 +356,7 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
   expect(swiftControlUrl.code).toBe(10);
   expect(CanvasData.parse(JSON.stringify(wsControlUrl)).boards[0].nodes[0].sources[0].url).toBeUndefined();
 
-  // 4d. source.url validation parity: reject unsafe schemes, empty/whitespace URLs, and whitespace inside HTTP(S) URLs
+  // 4d. source.url validation parity: reject unsafe schemes, empty/whitespace URLs, invalid ports, backslashes, and percent-encoded > 4096 bytes
   for (const badUrl of [
     'javascript:alert(1)',
     'JAVASCRIPT:alert(1)',
@@ -349,10 +365,26 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
     '',
     '   ',
     '\u200b',
+    '\u0085',
+    '\ufeff',
+    '\u200bjavascript:alert(1)',
+    '\u0085javascript:alert(1)',
     'https://example.com/a b',
+    'https://example.com/\u200bfoo',
+    'https://example.com/\u0085foo',
+    'https://example.com/\ufefffoo',
     'http://',
     'https:///path',
+    'https://?query',
+    'https://#frag',
     'https:example.com',
+    'http://example.com\\path',
+    'http://example.com:99999',
+    'http://example.com:999999999999999999999999/x',
+    'http://example.com:abc/x',
+    'https://[::1]:99999/x',
+    'https://example.com/' + '中'.repeat(1358),
+    'https://example.com/' + '中'.repeat(453),
   ]) {
     const wsBadUrl = makeBaseWorkspace();
     wsBadUrl.boards[0].nodes[0].sources = [{ label: '来源', url: badUrl }];
@@ -364,6 +396,12 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
     'https://example.com/path?q=1#frag',
     'http://127.0.0.1:47471/api/agent/health',
     'https://example.com/中文',
+    'https://example.com/' + '中'.repeat(452),
+    'https://[::1]:8080/x',
+    'https://example.com:65535/ok',
+    'https://example.com:0/ok',
+    'https://example.com:/ok',
+    'https://user:99999@example.com/ok',
     'docs/调研/访谈.md',
     'docs/foo:bar.md',
   ]) {
@@ -528,6 +566,44 @@ test('Real Swift CanvasLoopback handles UTF-8 cookies, returns 400 on validation
     expect(unauthRes.status).toBe(401);
     expect((await unauthRes.json()).error).toBe('unauthorized');
 
+    // 6b. Oversized PUT (Content-Length: 10 with 2MB body) returns 400 bad_request 20/20 times without TCP RST / ECONNRESET
+    const oversizedBody = Buffer.alloc(2 * 1024 * 1024, 0x63);
+    const oversizedHeader = Buffer.from(
+      `PUT /api/state HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: 10\r\nConnection: close\r\n\r\n`,
+      'utf8',
+    );
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const oversizedRes = await new Promise((resolve, reject) => {
+        const sock = net.createConnection({ host: '127.0.0.1', port });
+        const chunks = [];
+        let settled = false;
+        const fail = (err) => {
+          if (settled) return;
+          settled = true;
+          sock.destroy();
+          reject(err);
+        };
+        sock.setTimeout(5000, () => fail(new Error(`oversized PUT #${attempt} ETIMEDOUT`)));
+        sock.on('error', fail);
+        sock.on('connect', () => {
+          sock.write(oversizedHeader);
+          sock.write(oversizedBody);
+        });
+        sock.on('data', (c) => chunks.push(c));
+        sock.on('end', () => {
+          if (settled) return;
+          settled = true;
+          const text = Buffer.concat(chunks).toString('utf8');
+          const sep = text.indexOf('\r\n\r\n');
+          const status = Number(text.slice(0, sep).match(/^HTTP\/1\.[01]\s+(\d{3})/)?.[1] || 0);
+          sock.destroy();
+          resolve({ status, body: text.slice(sep + 4) });
+        });
+      });
+      expect(oversizedRes.status).toBe(400);
+      expect(JSON.parse(oversizedRes.body).error).toBe('bad_request');
+    }
+
     // 7. Short requests close immediately on EOF without hitting the 1.5s linger timer
     const shortStart = Date.now();
     for (let i = 0; i < 10; i++) {
@@ -557,12 +633,39 @@ test('Real Swift CanvasApplication guards symlinked export paths, sanitizes file
     fs.writeFileSync(path.join(rootDir, '画布数据.json'), '{}');
     fs.symlinkSync(rootDir, symlinkToRoot);
 
-    const checkGuard = (dest) => execFileSync(swiftBin, ['export-guard', rootDir, dest], { encoding: 'utf8' }).trim();
+    const checkGuard = (dest, root = rootDir) => execFileSync(swiftBin, ['export-guard', root, dest], { encoding: 'utf8' }).trim();
     expect(checkGuard(path.join(symlinkToRoot, 'newsub', 'nonexistent.html'))).toBe('BLOCKED');
     expect(checkGuard(path.join(symlinkToRoot, '画布数据.json'))).toBe('BLOCKED');
     expect(checkGuard(path.join(rootDir, 'nonexistent-sub', 'out.png'))).toBe('BLOCKED');
     expect(checkGuard(path.join(siblingDir, 'out.html'))).toBe('ALLOWED');
     expect(checkGuard(path.join(outsideDir, 'nested', 'out.md'))).toBe('ALLOWED');
+
+    // Nonexistent root under a symlinked parent must canonicalize identically to its destination
+    const realParent = path.join(dir, 'real-parent');
+    const symParent = path.join(dir, 'sym-parent');
+    fs.mkdirSync(realParent, { mode: 0o700 });
+    fs.symlinkSync(realParent, symParent);
+    const missingRootViaSym = path.join(symParent, 'new-root');
+    const missingRootViaReal = path.join(realParent, 'new-root');
+    expect(checkGuard(path.join(symParent, 'new-root', 'sub', 'out.html'), missingRootViaSym)).toBe('BLOCKED');
+    expect(checkGuard(path.join(realParent, 'new-root', 'sub', 'out.html'), missingRootViaSym)).toBe('BLOCKED');
+    expect(checkGuard(path.join(symParent, 'new-root', 'sub', 'out.html'), missingRootViaReal)).toBe('BLOCKED');
+    expect(checkGuard(path.join(symParent, 'other-root', 'out.html'), missingRootViaSym)).toBe('ALLOWED');
+
+    // <symlink>/.. must resolve the symlink BEFORE applying '..' (never lexical collapse)
+    const otherDir = path.join(dir, 'other');
+    const otherSub = path.join(otherDir, 'sub');
+    const otherRoot = path.join(otherDir, 'root');
+    fs.mkdirSync(otherSub, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(otherRoot, { recursive: true, mode: 0o700 });
+    const aliasToOtherSub = path.join(outsideDir, 'alias-to-other-sub');
+    const relAliasToOtherSub = path.join(outsideDir, 'rel-alias-to-other-sub');
+    fs.symlinkSync(otherSub, aliasToOtherSub);
+    fs.symlinkSync('../other/sub', relAliasToOtherSub);
+    // Keep raw '/..' un-collapsed by avoiding path.join on '..'
+    expect(checkGuard(`${aliasToOtherSub}/../root/out.html`, otherRoot)).toBe('BLOCKED');
+    expect(checkGuard(`${relAliasToOtherSub}/../root/out.html`, otherRoot)).toBe('BLOCKED');
+    expect(checkGuard(`${aliasToOtherSub}/../not-root/out.html`, otherRoot)).toBe('ALLOWED');
 
     const sanitize = (kind, raw) => execFileSync(
       swiftBin,
@@ -622,6 +725,54 @@ test('Real Swift CanvasLoopback rejects hard-linked, symlinked, or world-readabl
       });
       expect(res.code).not.toBe(0);
       expect(res.stderr).toContain('LOOPBACK_ERROR:');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('Real Swift CanvasLoopback secretKey has no st_nlink==2 race across concurrent processes', async () => {
+  const workers = 6;
+  const rounds = 5;
+  for (let round = 0; round < rounds; round++) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `ic-key-race-${round}-`));
+    const rootDir = path.join(dir, 'root');
+    try {
+      const results = await Promise.all(
+        Array.from({ length: workers }, (_, idx) =>
+          new Promise((resolve) => {
+            const child = spawn(swiftBin, ['secret-key-init', rootDir, String(48100 + round * 10 + idx)], {
+              stdio: ['ignore', 'pipe', 'pipe'],
+            });
+            let stdout = '';
+            let stderr = '';
+            const timer = setTimeout(() => {
+              child.kill('SIGTERM');
+              resolve({ code: -1, stdout, stderr: `${stderr}\nETIMEDOUT` });
+            }, 8000);
+            child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+            child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+            child.on('exit', (code) => {
+              clearTimeout(timer);
+              resolve({ code, stdout: stdout.trim(), stderr: stderr.trim() });
+            });
+          }),
+        ),
+      );
+      for (const res of results) {
+        expect(res.stderr).toBe('');
+        expect(res.code).toBe(0);
+        expect(res.stdout).toBe('OK');
+      }
+      for (const name of ['browser-session.key', 'local-api.key']) {
+        const st = fs.lstatSync(path.join(rootDir, name));
+        expect(st.isFile()).toBe(true);
+        expect(st.size).toBe(32);
+        expect(st.nlink).toBe(1);
+        expect(st.mode & 0o777).toBe(0o600);
+      }
+      const leftoverStaging = fs.readdirSync(rootDir).filter((entry) => entry.startsWith('.'));
+      expect(leftoverStaging).toEqual([]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

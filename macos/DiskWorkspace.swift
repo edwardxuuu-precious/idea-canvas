@@ -243,14 +243,57 @@ private struct DiskSnapshot {
         guard !trimmed.isEmpty else { return false }
         if let scheme = asciiScheme(of: trimmed) {
             let lowerScheme = scheme.lowercased()
+            let afterScheme = trimmed.dropFirst(scheme.count)
             guard (lowerScheme == "http" || lowerScheme == "https"),
-                  trimmed.lowercased().hasPrefix("\(lowerScheme)://"),
-                  trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+                  afterScheme.hasPrefix("://") else {
+                return false
+            }
+            let rest = afterScheme.dropFirst(3)
+            guard let firstAfterSlashes = rest.first,
+                  firstAfterSlashes != "/", firstAfterSlashes != "?", firstAfterSlashes != "#",
+                  !trimmed.unicodeScalars.contains(where: { sourceLabelTrimCharacters.contains($0) || $0 == "\\" }),
+                  validAuthorityPort(in: rest),
                   let parsed = URL(string: trimmed),
                   let host = parsed.host,
                   !host.isEmpty else {
                 return false
             }
+            let encodedByteCount = parsed.absoluteString.unicodeScalars.reduce(0) { total, scalar in
+                total + (scalar.value > 0x7F ? scalar.utf8.count * 3 : scalar.utf8.count)
+            }
+            guard encodedByteCount <= 4096 else { return false }
+        }
+        return true
+    }
+
+    private static func validAuthorityPort(in afterSchemeSlashes: Substring) -> Bool {
+        let authorityEnd = afterSchemeSlashes.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" })
+            ?? afterSchemeSlashes.endIndex
+        let authority = afterSchemeSlashes[..<authorityEnd]
+        let hostPort = authority.lastIndex(of: "@")
+            .map { authority[authority.index(after: $0)...] } ?? authority
+        guard !hostPort.isEmpty else { return false }
+        if hostPort.hasPrefix("[") {
+            guard let closeBracket = hostPort.firstIndex(of: "]") else { return false }
+            let afterBracket = hostPort[hostPort.index(after: closeBracket)...]
+            if afterBracket.isEmpty { return true }
+            guard afterBracket.hasPrefix(":") else { return false }
+            return validPort(afterBracket.dropFirst())
+        }
+        if let colon = hostPort.firstIndex(of: ":") {
+            guard colon > hostPort.startIndex else { return false }
+            return validPort(hostPort[hostPort.index(after: colon)...])
+        }
+        return true
+    }
+
+    private static func validPort(_ port: Substring) -> Bool {
+        if port.isEmpty { return true }
+        var value = 0
+        for byte in port.utf8 {
+            guard (48...57).contains(byte) else { return false }
+            value = value * 10 + Int(byte - 48)
+            if value > 65_535 { return false }
         }
         return true
     }

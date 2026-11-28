@@ -134,3 +134,81 @@ test('tools/bundle.sh rejects @include path traversal and absolute paths', () =>
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('tools/bundle.sh strips CRLF from src/index.html and expands @include directives cleanly', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-bundle-crlf-'));
+  try {
+    copyBundleWorkspace(tmpDir);
+    const tmpScript = path.join(tmpDir, 'tools', 'bundle.sh');
+    const tmpHtml = path.join(tmpDir, '想法画布.html');
+    const expectedHtml = fs.readFileSync(tmpHtml, 'utf8');
+    const indexPath = path.join(tmpDir, 'src', 'index.html');
+    const lfIndex = fs.readFileSync(indexPath, 'utf8');
+    const crlfIndex = lfIndex.replace(/\r?\n/g, '\r\n');
+    fs.writeFileSync(indexPath, crlfIndex, 'utf8');
+
+    const checkRes = spawnSync('/bin/bash', [tmpScript, '--check'], { encoding: 'utf8' });
+    expect(checkRes.stderr).toBe('');
+    expect(checkRes.status).toBe(0);
+
+    fs.writeFileSync(tmpHtml, 'stale\n', 'utf8');
+    const buildRes = spawnSync('/bin/bash', [tmpScript], { encoding: 'utf8' });
+    expect(buildRes.stderr).toBe('');
+    expect(buildRes.status).toBe(0);
+    const actualHtml = fs.readFileSync(tmpHtml, 'utf8');
+    expect(actualHtml).toBe(expectedHtml);
+    expect(actualHtml).not.toContain('<!-- @include ');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('tools/bundle.sh blocks @include symlinks escaping src/ and broken symlinks while allowing in-src symlinks', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-bundle-sym-'));
+  try {
+    copyBundleWorkspace(tmpDir);
+    const tmpScript = path.join(tmpDir, 'tools', 'bundle.sh');
+    const tmpHtml = path.join(tmpDir, '想法画布.html');
+    const sentinel = 'untouched-symlink-sentinel\n';
+    fs.writeFileSync(tmpHtml, sentinel, 'utf8');
+
+    const outsideSecret = path.join(tmpDir, 'outside-secret.txt');
+    fs.writeFileSync(outsideSecret, 'SECRET_OUTSIDE_SRC\n', 'utf8');
+    const stylesDir = path.join(tmpDir, 'src', 'styles');
+    fs.symlinkSync(outsideSecret, path.join(stylesDir, 'escape-file.css'));
+    fs.symlinkSync(tmpDir, path.join(stylesDir, 'escape-dir'));
+    fs.symlinkSync(path.join(tmpDir, 'does-not-exist.txt'), path.join(stylesDir, 'broken-link.css'));
+    fs.symlinkSync('loop.css', path.join(stylesDir, 'loop.css'));
+    fs.symlinkSync(path.join(stylesDir, '01-tokens.css'), path.join(stylesDir, 'internal-alias.css'));
+
+    const indexPath = path.join(tmpDir, 'src', 'index.html');
+    const originalIndex = fs.readFileSync(indexPath, 'utf8');
+
+    for (const badInclude of [
+      'styles/escape-file.css',
+      'styles/escape-dir/outside-secret.txt',
+      'styles/broken-link.css',
+      'styles/loop.css',
+      'styles',
+    ]) {
+      fs.writeFileSync(indexPath, `${originalIndex}\n<!-- @include ${badInclude} -->\n`, 'utf8');
+      for (const args of [[], ['--check']]) {
+        const result = spawnSync('/bin/bash', [tmpScript, ...args], { encoding: 'utf8' });
+        expect(result.status).not.toBe(0);
+        expect(result.stderr.trim().length).toBeGreaterThan(0);
+        expect(fs.readFileSync(tmpHtml, 'utf8')).toBe(sentinel);
+        const stagedFiles = fs.readdirSync(tmpDir).filter((name) => name.startsWith('.bundle.'));
+        expect(stagedFiles).toEqual([]);
+      }
+    }
+
+    // Legitimate symlink whose resolved target remains a regular file inside src/ is allowed
+    fs.writeFileSync(indexPath, `${originalIndex}\n<!-- @include styles/internal-alias.css -->\n`, 'utf8');
+    const okResult = spawnSync('/bin/bash', [tmpScript], { encoding: 'utf8' });
+    expect(okResult.stderr).toBe('');
+    expect(okResult.status).toBe(0);
+    expect(fs.readFileSync(tmpHtml, 'utf8')).not.toContain('SECRET_OUTSIDE_SRC');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

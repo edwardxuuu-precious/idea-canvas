@@ -12,21 +12,42 @@ elif [[ $# -ne 0 ]]; then
 fi
 
 project_dir="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)"
-src_dir="$project_dir/src"
+src_dir="$(CDPATH= cd -- "$project_dir/src" && pwd -P)"
 output="$project_dir/想法画布.html"
 include='^<!-- @include ([A-Za-z0-9._/-]+) -->$'
 traversal='(^|/)\.\.(/|$)'
 
+resolve_in_src() {
+    local rel="$1"
+    local target="$src_dir/$rel"
+    local resolved
+    resolved="$(/usr/bin/perl -MCwd=realpath -e 'my $p = realpath($ARGV[0]); exit 1 unless defined $p; print $p;' -- "$target")" || {
+        printf '非法的 @include 路径: %s\n' "$rel" >&2
+        return 1
+    }
+    if [[ "$resolved" != "$src_dir/"* ]]; then
+        printf '非法的 @include 路径（超出 src 目录）: %s\n' "$rel" >&2
+        return 1
+    fi
+    if [[ ! -f "$resolved" ]]; then
+        printf '找不到 @include 文件: %s\n' "$rel" >&2
+        return 1
+    fi
+    printf '%s' "$resolved"
+}
+
 bundle() {
-    local line rel
+    local line rel resolved
     while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
         if [[ "$line" =~ $include ]]; then
             rel="${BASH_REMATCH[1]}"
             if [[ "$rel" == /* || "$rel" =~ $traversal ]]; then
                 printf '非法的 @include 路径: %s\n' "$rel" >&2
                 return 1
             fi
-            cat "$src_dir/$rel"
+            resolved="$(resolve_in_src "$rel")" || return 1
+            cat "$resolved"
             printf '\n'
         else
             printf '%s\n' "$line"

@@ -1581,7 +1581,7 @@ function guardDialogIme(dialog, extraGuard) {
   dialog.addEventListener('cancel', event => {
     if ((extraGuard && extraGuard()) || composing || imeEscape) event.preventDefault();
   });
-  dialog.addEventListener('close', () => {
+  const reset = () => {
     composing = false;
     imeEscape = false;
     imeSubmit = false;
@@ -1589,10 +1589,16 @@ function guardDialogIme(dialog, extraGuard) {
     clearTimeout(escapeTimer);
     clearTimeout(submitTimer);
     clearTimeout(clickTimer);
+  };
+  dialog._resetImeGuard = reset;
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    reset();
   });
 }
 guardDialogIme(noteDialog, () => Boolean(modalNote?.imageJob));
 noteDialog.addEventListener('close', () => {
+  if (noteDialog.open) return;
   syncNote();
   modalNote = null;
   save();
@@ -1605,11 +1611,14 @@ $('#text-form').addEventListener('submit', event => {
 });
 guardDialogIme(textDialog);
 textDialog.addEventListener('close', () => {
+  if (textDialog.open) return;
   modalText = null;
   textField.setCustomValidity('');
   focusCanvas();
 });
-helpDialog.addEventListener('close', focusCanvas);
+helpDialog.addEventListener('close', () => {
+  if (!helpDialog.open) focusCanvas();
+});
 
 mountLayout();
 CanvasInspector.mount();

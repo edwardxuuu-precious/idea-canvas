@@ -302,51 +302,123 @@ const CanvasExport = (() => {
         const cardRectBox = card.getBoundingClientRect();
         const domScale = cardRectBox.width && card.offsetWidth ? cardRectBox.width / card.offsetWidth : 1;
         const bodyBlockTags = new Set(['DIV', 'P', 'H3', 'LI', 'UL', 'OL', 'BLOCKQUOTE', 'PRE']);
-        const inlineRunText = nodes => {
-          const parts = [];
+        const collectTextSegments = nodes => {
+          const segs = [[]];
           const walk = item => {
-            if (item.nodeType === Node.TEXT_NODE) parts.push(item.textContent);
-            else if (item.nodeType === Node.ELEMENT_NODE) {
+            if (item.nodeType === Node.TEXT_NODE) {
+              if (item.textContent) segs.at(-1).push(item);
+            } else if (item.nodeType === Node.ELEMENT_NODE) {
               if (getComputedStyle(item).display === 'none' || item.tagName === 'IMG' || item.classList?.contains('check-box')) return;
-              if (item.tagName === 'BR') parts.push('\n');
+              if (item.tagName === 'BR') segs.push([]);
               else for (const sub of item.childNodes) walk(sub);
             }
           };
           for (const node of nodes) walk(node);
-          return parts.join('').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').trim();
+          return segs.filter(seg => seg.length);
         };
-        const emitChildren = container => {
-          const containerBox = container === view.body ? bodyBox : (boxIn(container, card) || bodyBox);
-          const maxRight = Math.min(bodyBox.x + bodyBox.w, containerBox.x + containerBox.w);
+        const emitInlineSegment = (textNodes, styleSource, blockBox, maxRight) => {
+          const fullText = textNodes.map(n => n.textContent).join('');
+          if (!fullText.trim()) return;
+          const font = fontOf(styleSource);
+          const probe = document.createRange();
+          if (typeof probe.getClientRects !== 'function') {
+            probe.setStartBefore(textNodes[0]);
+            probe.setEndAfter(textNodes.at(-1));
+            const r = probe.getBoundingClientRect();
+            if (!r.width && !r.height) return;
+            const relX = Math.max(blockBox.x, Math.min((r.left - cardRectBox.left) / domScale, maxRight - 1));
+            const relY = (r.top - cardRectBox.top) / domScale;
+            const availW = Math.max(1, maxRight - relX);
+            const room = Math.min(Math.max(font.lineHeight, r.height / domScale), maxBottom - relY);
+            if (relY < maxBottom - 2 && room >= font.lineHeight * 0.5) {
+              const maxLines = Math.max(1, Math.round((room + font.lineHeight * 0.35) / font.lineHeight));
+              shapes.push(textShape(x, y, { x: relX, y: relY, w: availW, h: room }, styleSource, fullText.trim(), maxLines, font));
+            }
+            return;
+          }
+          const offsets = [];
+          let totalLen = 0;
+          for (const tn of textNodes) {
+            offsets.push({ node: tn, start: totalLen, len: tn.textContent.length });
+            totalLen += tn.textContent.length;
+          }
+          const posAt = idx => {
+            for (let i = 0; i < offsets.length; i++) {
+              const entry = offsets[i];
+              if (idx <= entry.start + entry.len) return [entry.node, idx - entry.start];
+            }
+            const last = offsets.at(-1);
+            return [last.node, last.len];
+          };
+          const visibleRects = (from, to) => {
+            const [sn, so] = posAt(from);
+            const [en, eo] = posAt(to);
+            const r = document.createRange();
+            r.setStart(sn, so);
+            r.setEnd(en, eo);
+            return [...r.getClientRects()].filter(rect => rect.width > 0.1 && rect.height > 0.1);
+          };
+          const rowThreshold = font.lineHeight * 0.5 * domScale;
+          const isSingleVisualRow = rects => {
+            if (rects.length <= 1) return true;
+            const baseMid = rects[0].top + rects[0].height / 2;
+            return rects.every(rect => Math.abs((rect.top + rect.height / 2) - baseMid) <= rowThreshold);
+          };
+          let cursor = 0;
+          while (cursor < totalLen) {
+            while (cursor < totalLen && /\s/.test(fullText[cursor])) cursor++;
+            if (cursor >= totalLen) break;
+            const restRects = visibleRects(cursor, totalLen);
+            if (!restRects.length) break;
+            let lineEnd = totalLen;
+            if (!isSingleVisualRow(restRects)) {
+              const minStep = (fullText.charCodeAt(cursor) >= 0xd800 && fullText.charCodeAt(cursor) <= 0xdbff && cursor + 1 < totalLen) ? 2 : 1;
+              let lo = cursor + minStep;
+              let hi = totalLen;
+              lineEnd = lo;
+              while (lo <= hi) {
+                let mid = (lo + hi) >> 1;
+                if (mid > cursor && mid < totalLen) {
+                  const cc = fullText.charCodeAt(mid);
+                  if (cc >= 0xdc00 && cc <= 0xdfff) mid--;
+                }
+                if (mid < lo) { lo++; continue; }
+                const midRects = visibleRects(cursor, mid);
+                if (!midRects.length || isSingleVisualRow(midRects)) {
+                  lineEnd = mid;
+                  lo = mid + 1;
+                } else {
+                  hi = mid - 1;
+                }
+              }
+            }
+            const lineRects = visibleRects(cursor, lineEnd);
+            const lineText = fullText.slice(cursor, lineEnd).trim();
+            if (lineText && lineRects.length) {
+              const lineLeft = Math.min(...lineRects.map(rect => rect.left));
+              const lineTop = Math.min(...lineRects.map(rect => rect.top));
+              const lineBottom = Math.max(...lineRects.map(rect => rect.bottom));
+              const relX = Math.max(blockBox.x, Math.min((lineLeft - cardRectBox.left) / domScale, maxRight - 1));
+              const relY = (lineTop - cardRectBox.top) / domScale;
+              const relH = Math.max(font.lineHeight, (lineBottom - lineTop) / domScale);
+              const availW = Math.max(1, Math.min(w - relX - 4, maxRight - relX + 6));
+              if (relY < maxBottom - 2 && maxBottom - relY >= font.lineHeight * 0.5) {
+                shapes.push(textShape(x, y, { x: relX, y: relY, w: availW, h: relH }, styleSource, lineText, 1, font));
+              }
+            }
+            cursor = Math.max(lineEnd, cursor + 1);
+          }
+        };
+        const emitChildren = (container, blockBox) => {
+          const maxRight = Math.min(bodyBox.x + bodyBox.w, blockBox.x + blockBox.w);
           let inlineRun = [];
           const flushInlineRun = () => {
             if (!inlineRun.length) return;
             const run = inlineRun;
             inlineRun = [];
-            const text = inlineRunText(run);
-            if (!text) return;
-            const range = document.createRange();
-            range.setStartBefore(run[0]);
-            range.setEndAfter(run.at(-1));
-            const r = range.getBoundingClientRect();
-            if (!r.width && !r.height) return;
-            const rawX = (r.left - cardRectBox.left) / domScale;
-            const rawY = (r.top - cardRectBox.top) / domScale;
-            const rawR = (r.right - cardRectBox.left) / domScale;
-            const relX = Math.max(containerBox.x, Math.min(rawX, maxRight - 1));
-            const availW = Math.max(1, maxRight - relX);
-            const relBox = {
-              x: relX,
-              y: rawY,
-              w: Math.min(availW, Math.max(Math.min(20, availW), Math.max(r.width / domScale, rawR - relX))),
-              h: Math.max(14, r.height / domScale),
-            };
             const styleSource = run.length === 1 && run[0].nodeType === Node.ELEMENT_NODE ? run[0] : container;
-            const font = fontOf(styleSource);
-            const room = Math.min(relBox.h, maxBottom - relBox.y);
-            if (relBox.y < maxBottom - 2 && room >= font.lineHeight * 0.5) {
-              const maxLines = Math.max(1, Math.floor(room / font.lineHeight + 0.25));
-              shapes.push(textShape(x, y, relBox, styleSource, text, maxLines, font));
+            for (const seg of collectTextSegments(run)) {
+              emitInlineSegment(seg, styleSource, blockBox, maxRight);
             }
           };
           for (const item of container.childNodes) {
@@ -378,7 +450,9 @@ const CanvasExport = (() => {
                   }
                 }
               }
-              emitChildren(item);
+              const childDisplay = getComputedStyle(item).display;
+              const nextBlockBox = childDisplay === 'inline' ? blockBox : (boxIn(item, card) || blockBox);
+              emitChildren(item, nextBlockBox);
               continue;
             }
             if (item.nodeType === Node.ELEMENT_NODE && bodyBlockTags.has(item.tagName)) {
@@ -402,7 +476,7 @@ const CanvasExport = (() => {
           }
           flushInlineRun();
         };
-        emitChildren(view.body);
+        emitChildren(view.body, bodyBox);
       }
     }
     const doneBox = !view.doneToggle.hidden && getComputedStyle(view.doneToggle).display !== 'none' && boxIn(view.doneToggle, card);

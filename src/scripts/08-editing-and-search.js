@@ -170,6 +170,11 @@ function openNote(node, isNew = false, parent = null) {
   closeSourcePopover();
   closeContextMenu();
   hideGlancePreview();
+  if (modalNote) {
+    syncNote();
+    save();
+  }
+  noteDialog._resetImeGuard?.();
   modalNote = { node, isNew, parent, tone: node.tone, checkpointed: false, bodyChanged: false, imageJob: null };
   $('#note-heading').textContent = isNew ? (parent ? '新建分支' : '新建卡片') : '编辑卡片';
   noteTitle.value = node.title;
@@ -1621,6 +1626,7 @@ function removeSelected() {
 function openText(kind, initial = '', id = null, triggerKey = null) {
   closePopover();
   hideGlancePreview();
+  textDialog._resetImeGuard?.();
   modalText = { kind, id };
   const wording = {
     'board-new': ['新建空白画布', '画布名称', '给这张画布起个名字'],
@@ -1685,6 +1691,7 @@ function switchBoard(id) {
 }
 
 function commitText() {
+  if (!modalText) return;
   const { kind, id } = modalText;
   const text = textField.value.trim();
   if (kind !== 'edge' && !text) {

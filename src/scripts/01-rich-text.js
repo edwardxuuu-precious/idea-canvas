@@ -152,8 +152,21 @@ function hasValidIdnaHost(asciiHost) {
   let isBidi = false;
   for (const rawLabel of asciiHost.split('.')) {
     if (!rawLabel) continue;
-    const label = /^xn--/i.test(rawLabel) ? decodePunycodeLabel(rawLabel.slice(4)) : rawLabel;
-    if (!label || /^\p{M}/u.test(label) || /\u0674\u200c/.test(label)) return false;
+    let label = rawLabel;
+    if (/^xn--/i.test(rawLabel)) {
+      const encoded = rawLabel.slice(4);
+      if (!encoded || encoded.endsWith('-')) return false;
+      label = decodePunycodeLabel(encoded);
+      if (!label || !/[^\x00-\x7f]/.test(label)) return false;
+      if (label.normalize('NFC') !== label) return false;
+      if (/[\u0000-\u0020\u007f-\u009f#%/:<>?@[\\\]^|.\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(label)) return false;
+      try {
+        if (new URL(`https://${label}.example/`).hostname !== `${rawLabel.toLowerCase()}.example`) return false;
+      } catch {
+        return false;
+      }
+    }
+    if (/^\p{M}/u.test(label) || /\u0674\u200c/.test(label)) return false;
     const classes = [];
     for (const ch of label) {
       const cls = rfc5893BidiClass(ch.codePointAt(0));
@@ -480,17 +493,23 @@ function normalizeChecklistBlocks(root) {
     activeList = list;
   }
 
+  const hasBlockDescendant = node => node.nodeType === Node.ELEMENT_NODE &&
+    Boolean(node.querySelector('div,p,ul,ol,h3,blockquote,pre'));
+
   let child = root.firstChild;
   while (child) {
-    if (child.nodeType === Node.ELEMENT_NODE && blockTags.has(child.tagName)) {
+    if (child.nodeType === Node.ELEMENT_NODE && (blockTags.has(child.tagName) || hasBlockDescendant(child))) {
       const nextChild = child.nextSibling;
       if (child.tagName === 'DIV' || child.tagName === 'P') {
-        if (child.querySelector('div,p,ul,ol,h3,blockquote,pre')) {
+        if (hasBlockDescendant(child)) {
           activeList = null;
           normalizeChecklistBlocks(child);
         } else {
           normalizeRun([child], [...child.childNodes], child.tagName.toLowerCase(), false, false, true);
         }
+      } else if (!blockTags.has(child.tagName)) {
+        activeList = null;
+        normalizeChecklistBlocks(child);
       } else {
         activeList = null;
       }
@@ -499,7 +518,7 @@ function normalizeChecklistBlocks(root) {
     }
     const run = [];
     const hasPrevBlock = Boolean(child.previousSibling);
-    while (child && !(child.nodeType === Node.ELEMENT_NODE && blockTags.has(child.tagName))) {
+    while (child && !(child.nodeType === Node.ELEMENT_NODE && (blockTags.has(child.tagName) || hasBlockDescendant(child)))) {
       run.push(child);
       child = child.nextSibling;
     }

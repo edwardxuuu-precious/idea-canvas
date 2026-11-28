@@ -4437,3 +4437,251 @@ test('Round-9 (R9-F1, R9-F2, R9-F4..F7): inter-block whitespace, div+block sibli
   expect(textShapes[0].x + maxLineW).toBeLessThanOrEqual(16 + 208 + 2);
   expect(imgShapes.length).toBe(2);
 });
+
+test('Round-10 (R10-F1..F4): stale async dialog close guard, multi-image getClientRects line split, strict xn-- Punycode UTS46 check, and inline-wrapped block tag preservation', async () => {
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const inputSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/11-input-and-startup.js', import.meta.url)), 'utf8');
+  const editSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/08-editing-and-search.js', import.meta.url)), 'utf8');
+  const exportSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/09-export.js', import.meta.url)), 'utf8');
+
+  // R10-F1: stale async close event ignored when dialog is already reopened; _resetImeGuard clears stale state on reopen
+  expect(inputSrc).toContain('if (noteDialog.open) return;');
+  expect(inputSrc).toContain('if (textDialog.open) return;');
+  expect(inputSrc).toContain('if (!helpDialog.open) focusCanvas();');
+  expect(editSrc).toContain('if (!modalText) return;');
+  expect(editSrc).toContain('noteDialog._resetImeGuard?.();');
+  expect(editSrc).toContain('textDialog._resetImeGuard?.();');
+
+  const fnStart = inputSrc.indexOf('function guardDialogIme(');
+  const fnEnd = inputSrc.indexOf('\nguardDialogIme(noteDialog', fnStart);
+  const { guardDialogIme } = new Function(`${inputSrc.slice(fnStart, fnEnd)}\nreturn { guardDialogIme };`)();
+  const listeners = new Map();
+  const fakeDialog = {
+    open: true,
+    addEventListener(type, fn) { (listeners.get(type) || listeners.set(type, []).get(type)).push(fn); },
+  };
+  const emit = (type, extra = {}) => {
+    const ev = {
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() {},
+      stopImmediatePropagation() {},
+      ...extra,
+    };
+    for (const fn of listeners.get(type) || []) fn(ev);
+    return ev;
+  };
+  guardDialogIme(fakeDialog);
+  emit('compositionstart');
+  // Stale async close event firing while dialog is already open again must NOT wipe composing state
+  fakeDialog.open = true;
+  emit('close');
+  expect(emit('submit').defaultPrevented).toBe(true);
+  // Explicit _resetImeGuard on reopen resets composing cleanly
+  fakeDialog._resetImeGuard();
+  expect(emit('submit').defaultPrevented).toBe(false);
+
+  // R10-F3: strict xn-- Punycode + UTS46 round-trip rejects invalid ACE labels
+  const { safeExternalUrl, cleanSourceUrl } = new Function(`${richSrc}\nreturn { safeExternalUrl, cleanSourceUrl };`)();
+  for (const bad of [
+    'https://xn--a-.example/',
+    'https://xn--abc-.example/',
+    'https://xn---.example/',
+    'https://xn--a.example/',
+    'https://xn--e-cfa.example/',
+    'https://xn--1ug.example/',
+    'https://xn--2ug.example/',
+  ]) {
+    expect(safeExternalUrl(bad)).toBeNull();
+    expect(cleanSourceUrl(bad)).toBe('');
+  }
+  for (const good of [
+    'https://xn--mgbh0fb.example/',
+    'https://xn--4dbrk0ce.com/',
+    'https://xn--mnchen-3ya.de/',
+    'https://xn--fsq.com/',
+  ]) {
+    expect(safeExternalUrl(good)).not.toBeNull();
+    expect(cleanSourceUrl(good)).toBe(good);
+  }
+
+  // R10-F4: inline wrappers around <pre>/<h3>/<blockquote> are NOT converted into checklist items
+  const NodeConsts = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+  const makeEl = (doc) => function create(nodeType, tagName = '') {
+    const n = {
+      nodeType,
+      tagName: tagName.toUpperCase(),
+      childNodes: [],
+      attrs: {},
+      parentNode: null,
+      get firstChild() { return n.childNodes[0] || null; },
+      get previousSibling() {
+        if (!n.parentNode) return null;
+        const idx = n.parentNode.childNodes.indexOf(n);
+        return idx > 0 ? n.parentNode.childNodes[idx - 1] : null;
+      },
+      get nextSibling() {
+        if (!n.parentNode) return null;
+        const idx = n.parentNode.childNodes.indexOf(n);
+        return idx >= 0 && idx < n.parentNode.childNodes.length - 1 ? n.parentNode.childNodes[idx + 1] : null;
+      },
+      get textContent() { return n.nodeType === 3 ? n._text : n.childNodes.map((c) => c.textContent).join(''); },
+      set textContent(v) { if (n.nodeType === 3) { n._text = String(v); return; } n.childNodes = []; if (v !== '') n.append(String(v)); },
+      setAttribute(k, v) { n.attrs[k] = String(v); },
+      getAttribute(k) { return n.attrs[k] ?? null; },
+      hasAttribute(k) { return k in n.attrs; },
+      normalize() {},
+      cloneNode(deep = false) {
+        const copy = create(n.nodeType, n.tagName);
+        if (n.nodeType === 3) { copy._text = n._text; return copy; }
+        copy.attrs = { ...n.attrs };
+        if (deep) copy.append(...n.childNodes.map((c) => c.cloneNode(true)));
+        return copy;
+      },
+      append(...items) {
+        for (const item of items) {
+          const node = typeof item === 'string' ? doc.createTextNode(item) : item;
+          if (node.nodeType === 11) { n.append(...[...node.childNodes]); continue; }
+          node.remove();
+          node.parentNode = n;
+          n.childNodes.push(node);
+        }
+      },
+      before(...items) {
+        if (!n.parentNode) return;
+        const parent = n.parentNode;
+        const expanded = items.flatMap((it) => { const node = typeof it === 'string' ? doc.createTextNode(it) : it; return node.nodeType === 11 ? [...node.childNodes] : [node]; });
+        for (const node of expanded) { node.remove(); node.parentNode = parent; }
+        parent.childNodes.splice(parent.childNodes.indexOf(n), 0, ...expanded);
+      },
+      replaceWith(...items) { n.before(...items); n.remove(); },
+      remove() { if (!n.parentNode) return; const idx = n.parentNode.childNodes.indexOf(n); if (idx >= 0) n.parentNode.childNodes.splice(idx, 1); n.parentNode = null; },
+      querySelectorAll(sel) {
+        const sels = sel.split(',').map((s) => s.trim());
+        const out = [];
+        const walk = (cur) => {
+          for (const ch of cur.childNodes) {
+            if (ch.nodeType !== 1) continue;
+            if (sels.some((s) => s === '*' ? true : s === 'li[data-done]' ? (ch.tagName === 'LI' && ch.hasAttribute('data-done')) : ch.tagName === s.toUpperCase())) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(n);
+        return out;
+      },
+      querySelector(sel) { return n.querySelectorAll(sel)[0] || null; },
+    };
+    if (nodeType === 3) n._text = '';
+    return n;
+  };
+  const doc = {};
+  const mk = makeEl(doc);
+  doc.createElement = (tag) => mk(1, tag);
+  doc.createTextNode = (t) => Object.assign(mk(3), { _text: String(t) });
+  doc.createDocumentFragment = () => mk(11, '#fragment');
+  const { normalizeChecklistBlocks } = new Function('document', 'Node', `${richSrc}\nreturn { normalizeChecklistBlocks };`)(doc, NodeConsts);
+  const el = (tag, ...kids) => { const n = doc.createElement(tag); n.append(...kids); return n; };
+
+  for (const tag of ['pre', 'h3', 'blockquote']) {
+    const r1 = el('div', el('strong', el(tag, '- [ ] keep')));
+    normalizeChecklistBlocks(r1);
+    expect(r1.querySelectorAll('li[data-done]').length).toBe(0);
+    expect(r1.querySelector(tag).textContent).toBe('- [ ] keep');
+
+    const r2 = el('div', el('div', el('strong', el(tag, '- [ ] keep'))));
+    normalizeChecklistBlocks(r2);
+    expect(r2.querySelectorAll('li[data-done]').length).toBe(0);
+    expect(r2.querySelector(tag).textContent).toBe('- [ ] keep');
+  }
+
+  // R10-F2: CanvasExport per-visual-line getClientRects() emits distinct non-overlapping lines with full block bounds
+  const exportStart = exportSrc.indexOf('const CanvasExport = (() => {');
+  const canvasExportSrc = exportSrc.slice(exportStart);
+  const imgData = 'data:image/png;base64,AA==';
+  const img1 = { nodeType: 1, tagName: 'IMG', src: imgData, offsetLeft: 16, offsetTop: 48, offsetWidth: 36, offsetHeight: 36, offsetParent: null, classList: { contains: () => false }, querySelector: () => null };
+  const trailingText = { nodeType: 3, textContent: 'LineOne LineTwo' };
+  const inlineWrap = {
+    nodeType: 1, tagName: 'STRONG', offsetLeft: 144, offsetTop: 48, offsetWidth: 78, offsetHeight: 60, offsetParent: null,
+    childNodes: [img1, trailingText], classList: { contains: () => false },
+    querySelector: (sel) => sel === 'img' ? img1 : null,
+  };
+  const cardEl = {
+    hidden: false, dataset: { profile: 'full', tone: 'idea' }, offsetWidth: 240, offsetHeight: 240,
+    hasAttribute: () => false,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 240, height: 240 }),
+    querySelector: (sel) => sel === '.card-copy' ? { paddingBottom: '12px' } : null,
+  };
+  img1.offsetParent = cardEl;
+  inlineWrap.offsetParent = cardEl;
+  const bodyEl = {
+    hidden: false, offsetLeft: 16, offsetTop: 48, offsetWidth: 206, offsetHeight: 160, offsetParent: cardEl,
+    childNodes: [inlineWrap],
+    querySelectorAll: (sel) => sel === 'img' ? [img1] : [],
+    querySelector: (sel) => sel === 'img' ? img1 : null,
+  };
+  const nodeObj = { id: 'n1', x: 0, y: 0, w: 240, h: 240, tone: 'idea', title: '图', body: 'LineOne LineTwo' };
+  const currentBoard = { id: 'b1', name: 'R10Export', nodes: [nodeObj], edges: [], settings: CanvasData.newSettings() };
+  const fakeCtx = { font: '', fillStyle: '', measureText: (t) => ({ width: [...String(t)].length * 7 }) };
+  const fakeDoc = {
+    documentElement: { dataset: { chrome: 'light' } },
+    createElement: () => ({ getContext: () => fakeCtx }),
+    createRange: () => {
+      let sOff = 0;
+      let eOff = 0;
+      return {
+        setStart(_n, o) { sOff = o; },
+        setEnd(_n, o) { eOff = o; },
+        getClientRects() {
+          const out = [];
+          // chars 0..7 ("LineOne") sit on row 0 at x=60 (right of 36px img); chars 8..15 ("LineTwo") wrap to row 1 at x=16
+          if (sOff < 7 && eOff > 0) out.push({ left: 60, top: 58, right: 120, bottom: 74, width: 60, height: 16 });
+          if (eOff > 8) out.push({ left: 16, top: 88, right: 80, bottom: 104, width: 64, height: 16 });
+          return out;
+        },
+      };
+    },
+  };
+  const { CanvasExport: R10Export } = new Function(
+    'document', 'Node', 'getComputedStyle', 'viewport', 'board', 'displayedLayout', 'visibility', 'cardRect',
+    'boundsOf', 'CanvasViews', 'CanvasLayout', 'matrixTrackAt', 'hierarchy', 'edgeStyle', 'branchEdgeCurve',
+    'lineDashes', 'cardIndex', 'titleOf', 'clamp',
+    `${canvasExportSrc}\nreturn { CanvasExport };`,
+  )(
+    fakeDoc,
+    { TEXT_NODE: 3, ELEMENT_NODE: 1 },
+    (el, pseudo) => pseudo === '::before'
+      ? { content: 'none', display: 'none' }
+      : {
+        fontFamily: 'sans-serif', fontStyle: 'normal', fontWeight: '400', fontSize: '13.5px', lineHeight: '22.41px',
+        color: '#0f172a', backgroundColor: '#ffffff', backgroundImage: 'none', borderTopColor: '#e2e8f0',
+        borderTopLeftRadius: '12px', borderTopWidth: '1px', paddingBottom: '12px', paddingLeft: '0px',
+        display: el === inlineWrap ? 'inline' : 'block', opacity: '1', getPropertyValue: () => '#0f172a',
+      },
+    { classList: { contains: () => false, remove() {}, toggle() {} } },
+    () => currentBoard,
+    () => ({ options: currentBoard.settings.layout, guides: [] }),
+    { hidden: new Set(), dimmed: new Set() },
+    (n) => ({ x: n.x, y: n.y, w: n.w, h: n.h }),
+    () => ({ left: 0, top: 0, right: 240, bottom: 240, w: 240, h: 240 }),
+    { frameMetrics: { padX: 20, padTop: 16, padBottom: 18, minW: 120, minH: 90, radius: 14, labelHeight: 22, labelGap: 5, labelRadius: 5 }, frameLabelInk: () => '#fff', paddedBounds: () => null, orderedFrames: (e) => e, frameRect: () => null, isFocused: () => false },
+    CanvasLayout,
+    () => null,
+    CanvasLayout.tree([nodeObj], []),
+    () => ({ color: '#64748b', width: 1.5, shape: 'curve', dash: 'solid', arrow: 'none' }),
+    branchEdgeCurve,
+    { dashed: '7 5', dotted: '1 5' },
+    new Map([['n1', {
+      element: cardEl, status: { hidden: true }, title: { hidden: true }, body: bodyEl,
+      doneToggle: { hidden: true }, meta: { hidden: true, children: [] }, cover: { hidden: true, querySelector: () => null },
+    }]]),
+    (n) => n.title,
+    (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
+  );
+  const r10Scene = R10Export.scene(['n1']);
+  const r10Texts = r10Scene.shapes.filter((s) => s.type === 'text');
+  expect(r10Texts.length).toBe(2);
+  expect(r10Texts[0].x).toBe(60);
+  expect(r10Texts[0].lines).toEqual(['LineOne']);
+  expect(r10Texts[1].x).toBe(16);
+  expect(r10Texts[1].lines).toEqual(['LineTwo']);
+});

@@ -387,6 +387,11 @@ function normalizeChecklistBlocks(root) {
                 div.textContent = line;
                 frag.append(div);
               }
+            } else if (i > 0 && i < lines.length - 1) {
+              list = null;
+              const blank = document.createElement('div');
+              blank.append(document.createElement('br'));
+              frag.append(blank);
             }
           }
         }

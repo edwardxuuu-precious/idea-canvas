@@ -741,7 +741,13 @@ test('Real Swift CanvasLoopback handles UTF-8 cookies, returns 400 on validation
     }
     expect(Date.now() - shortStart).toBeLessThan(1000);
   } finally {
-    child.kill('SIGTERM');
+    if (child.exitCode === null && child.signalCode === null) {
+      await new Promise((resolve) => {
+        const force = setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 1000);
+        child.once('exit', () => { clearTimeout(force); resolve(); });
+        child.kill('SIGTERM');
+      });
+    }
     fs.rmSync(rootDir, { recursive: true, force: true });
   }
 });

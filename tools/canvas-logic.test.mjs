@@ -2834,7 +2834,8 @@ test('Round-4 (R4-F4, R4-F5, R4-F6, R4-F7, R4-F8): verbatim source URLs, folded 
   const inputSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/11-input-and-startup.js', import.meta.url)), 'utf8');
   expect(inputSrc).toContain("if (!contextMenu.hidden) return;\n  const id = event.target.dataset.card;");
   expect(inputSrc).toContain("if (key === 'tab') {\n      event.preventDefault();\n      return;\n    }");
-  expect(inputSrc).toContain("if (modalNote?.imageJob || noteDialogComposing || noteDialogImeEscape) event.preventDefault();");
+  expect(inputSrc).toContain('guardDialogImeCancel(noteDialog, () => Boolean(modalNote?.imageJob));');
+  expect(inputSrc).toContain('guardDialogImeCancel(textDialog);');
 });
 
 test('Round-5 (R5-F1..F4): Inspector unique focusKeys, button Tab focus restore, popup/color live preservation, and dark-mode line defaults', async () => {
@@ -3718,4 +3719,139 @@ test('Round-6 (R6-F3..F8): Inspector Tab/draft/select/mixed-swatch fixes, graphe
   searchResultsEl.scrollTop = 140;
   togglePopover('search', true);
   expect(searchResultsEl.scrollTop).toBe(0);
+});
+
+test('Round-7 (R7-F1, R7-F2): top-level text checklist preserves blank lines and textDialog guards IME cancel', () => {
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const NodeConsts = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+  const makeEl = (doc) => function create(nodeType, tagName = '') {
+    const n = {
+      nodeType,
+      tagName: tagName.toUpperCase(),
+      parentNode: null,
+      childNodes: [],
+      _attrs: new Map(),
+      get firstChild() { return this.childNodes[0] || null; },
+      get nextSibling() {
+        if (!this.parentNode) return null;
+        const i = this.parentNode.childNodes.indexOf(this);
+        return i >= 0 ? (this.parentNode.childNodes[i + 1] || null) : null;
+      },
+      get previousSibling() {
+        if (!this.parentNode) return null;
+        const i = this.parentNode.childNodes.indexOf(this);
+        return i > 0 ? this.parentNode.childNodes[i - 1] : null;
+      },
+      get textContent() {
+        if (this.nodeType === 3) return this._text;
+        return this.childNodes.map((c) => c.textContent).join('');
+      },
+      set textContent(v) {
+        if (this.nodeType === 3) { this._text = String(v); return; }
+        this.childNodes = [];
+        if (v !== '') this.append(doc.createTextNode(String(v)));
+      },
+      setAttribute(k, v) { this._attrs.set(k, String(v)); },
+      getAttribute(k) { return this._attrs.has(k) ? this._attrs.get(k) : null; },
+      hasAttribute(k) { return this._attrs.has(k); },
+      append(...items) {
+        for (const item of items) {
+          const node = typeof item === 'string' ? doc.createTextNode(item) : item;
+          if (node.nodeType === 11) {
+            const kids = [...node.childNodes];
+            node.childNodes = [];
+            for (const k of kids) { k.parentNode = this; this.childNodes.push(k); }
+          } else {
+            if (node.parentNode) node.remove();
+            node.parentNode = this;
+            this.childNodes.push(node);
+          }
+        }
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const arr = this.parentNode.childNodes;
+        const i = arr.indexOf(this);
+        if (i >= 0) arr.splice(i, 1);
+        this.parentNode = null;
+      },
+      replaceWith(...items) {
+        if (!this.parentNode) return;
+        const parent = this.parentNode;
+        const idx = parent.childNodes.indexOf(this);
+        const flat = [];
+        for (const item of items) {
+          const node = typeof item === 'string' ? doc.createTextNode(item) : item;
+          if (node.nodeType === 11) {
+            const kids = [...node.childNodes];
+            node.childNodes = [];
+            flat.push(...kids);
+          } else {
+            if (node.parentNode) node.remove();
+            flat.push(node);
+          }
+        }
+        for (const k of flat) k.parentNode = parent;
+        parent.childNodes.splice(idx, 1, ...flat);
+        this.parentNode = null;
+      },
+      normalize() {},
+      cloneNode(deep) {
+        const copy = create(this.nodeType, this.tagName);
+        if (this.nodeType === 3) copy._text = this._text;
+        for (const [k, v] of this._attrs) copy._attrs.set(k, v);
+        if (deep) for (const ch of this.childNodes) copy.append(ch.cloneNode(true));
+        return copy;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (cur) => {
+          for (const ch of cur.childNodes) {
+            if (ch.nodeType !== 1) continue;
+            if (ch.tagName === sel.toUpperCase()) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(n);
+        return out;
+      },
+      querySelector(sel) { return n.querySelectorAll(sel)[0] || null; },
+    };
+    if (nodeType === 3) n._text = '';
+    return n;
+  };
+  const doc = {};
+  const mk = makeEl(doc);
+  doc.createElement = (tag) => mk(1, tag);
+  doc.createTextNode = (t) => Object.assign(mk(3), { _text: String(t) });
+  doc.createDocumentFragment = () => mk(11, '#fragment');
+  const { normalizeChecklistBlocks } = new Function('document', 'Node', `${richSrc}\nreturn { normalizeChecklistBlocks };`)(doc, NodeConsts);
+  const el = (tag, ...kids) => { const n = doc.createElement(tag); n.append(...kids); return n; };
+
+  // R7-F1: interior blank lines (\n\n) split into separate <ul> blocks with <div><br></div>
+  const t1 = el('div', '- [ ] a\n\n- [x] b');
+  normalizeChecklistBlocks(t1);
+  expect(t1.querySelectorAll('ul').length).toBe(2);
+  expect(t1.querySelectorAll('br').length).toBe(1);
+
+  const t2 = el('div', '- [ ] a\nplain\n\n- [x] b');
+  normalizeChecklistBlocks(t2);
+  expect(t2.querySelectorAll('ul').length).toBe(2);
+  expect(t2.querySelectorAll('br').length).toBe(1);
+
+  const t3 = el('div', el('strong', 'x'), '\n\n- [ ] a');
+  normalizeChecklistBlocks(t3);
+  expect(t3.querySelectorAll('ul').length).toBe(1);
+  expect(t3.querySelectorAll('br').length).toBe(1);
+
+  // Leading single newline after inline element still emits zero blank lines
+  const t4 = el('div', el('strong', '前'), '\n- [ ] 任务1');
+  normalizeChecklistBlocks(t4);
+  expect(t4.querySelectorAll('ul').length).toBe(1);
+  expect(t4.querySelectorAll('br').length).toBe(0);
+
+  // R7-F2: guardDialogImeCancel wires both noteDialog and textDialog
+  const inputSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/11-input-and-startup.js', import.meta.url)), 'utf8');
+  expect(inputSrc).toContain('guardDialogImeCancel(noteDialog');
+  expect(inputSrc).toContain('guardDialogImeCancel(textDialog)');
 });

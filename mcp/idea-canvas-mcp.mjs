@@ -2127,23 +2127,25 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           return null;
         }
       };
-      const findNearestDotGit = (startDir) => {
+      const collectAncestorDotGits = (startDir) => {
+        const list = [];
         let cur = startDir;
         while (true) {
           const candidate = path.join(cur, '.git');
-          if (lstatOrNull(candidate)) return candidate;
+          if (lstatOrNull(candidate)) list.push(candidate);
           const parent = path.dirname(cur);
-          if (parent === cur) return null;
+          if (parent === cur) break;
           cur = parent;
         }
+        return list;
       };
       let baselinePath = null;
       const rawLegacyGitPath = runGit(['rev-parse', '--git-path', `benebox-canvas-sync-${mirrorBoard.id}.sha256`]);
       const legacyGitPath = rawLegacyGitPath ? path.resolve(gitWorkDir, rawLegacyGitPath) : null;
       if (legacyGitPath) {
-        const dotGitPath = findNearestDotGit(gitWorkDir);
+        const ancestorDotGits = collectAncestorDotGits(gitWorkDir);
         const allowedSymlinks = new Set();
-        let anc = dotGitPath ? path.dirname(dotGitPath) : gitWorkDir;
+        let anc = gitWorkDir;
         while (true) {
           allowedSymlinks.add(anc);
           const parent = path.dirname(anc);
@@ -2160,9 +2162,26 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
             assertSafeGitReferencePath(gitDir, commondirFile.text.trim(), allowedSymlinks);
           }
         };
-        let resolvedGitDir = null;
-        if (dotGitPath) {
+        const rawCommonDir = runGit(['rev-parse', '--git-common-dir']);
+        if (rawCommonDir) {
+          assertSafeGitReferencePath(gitWorkDir, rawCommonDir, allowedSymlinks);
+          assertSafeGitDirPath(path.resolve(gitWorkDir, rawCommonDir), allowedSymlinks);
+        }
+        const legacyGitDir = assertSafeGitReferencePath(gitWorkDir, path.dirname(rawLegacyGitPath), allowedSymlinks);
+        assertSafeGitDirPath(path.dirname(legacyGitPath), allowedSymlinks);
+        assertSafeCommonDirFile(legacyGitDir);
+        const canonicalLegacyGitDir = fs.realpathSync(legacyGitDir);
+        let matchedGitDir = false;
+        if (process.env.GIT_DIR) {
+          const envGitDir = assertSafeGitReferencePath(gitWorkDir, process.env.GIT_DIR, allowedSymlinks);
+          assertSafeCommonDirFile(envGitDir);
+          if (fs.realpathSync(envGitDir) === canonicalLegacyGitDir) {
+            matchedGitDir = true;
+          }
+        }
+        for (const dotGitPath of ancestorDotGits) {
           const dotGitStat = lstatOrNull(dotGitPath);
+          let resolvedGitDir = null;
           if (dotGitStat?.isDirectory()) {
             resolvedGitDir = assertSafeGitDirPath(dotGitPath, allowedSymlinks);
           } else if (dotGitStat?.isFile()) {
@@ -2176,16 +2195,18 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
             throw new CanvasToolError(`Git 基线入口不能是符号链接：${dotGitPath}`, 'invalid_mirror');
           }
           assertSafeCommonDirFile(resolvedGitDir);
+          if (fs.realpathSync(resolvedGitDir) === canonicalLegacyGitDir) {
+            matchedGitDir = true;
+            break;
+          }
         }
-        const rawCommonDir = runGit(['rev-parse', '--git-common-dir']);
-        if (rawCommonDir) {
-          assertSafeGitReferencePath(gitWorkDir, rawCommonDir, allowedSymlinks);
-          assertSafeGitDirPath(path.resolve(gitWorkDir, rawCommonDir), allowedSymlinks);
-        }
-        const legacyGitDir = assertSafeGitReferencePath(gitWorkDir, path.dirname(rawLegacyGitPath), allowedSymlinks);
-        assertSafeGitDirPath(path.dirname(legacyGitPath), allowedSymlinks);
-        if (legacyGitDir !== resolvedGitDir) {
-          assertSafeCommonDirFile(legacyGitDir);
+        if (!matchedGitDir) {
+          const insideBareGitDir =
+            gitWorkDir === canonicalLegacyGitDir ||
+            gitWorkDir.startsWith(`${canonicalLegacyGitDir}${path.sep}`);
+          if (!insideBareGitDir) {
+            throw new CanvasToolError(`找不到受信任的 Git 基线入口：${legacyGitDir}`, 'invalid_mirror');
+          }
         }
         if (lstatOrNull(legacyGitPath)) {
           baselinePath = legacyGitPath;

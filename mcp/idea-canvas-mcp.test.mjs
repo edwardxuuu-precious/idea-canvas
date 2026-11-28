@@ -2410,3 +2410,95 @@ test('R6-M1: canvas_sync_mirror rejects sym/.. lexical-collapse bypasses in .git
     fs.rmSync(root, { recursive: true, force: true });
   }
 }, 20000);
+
+test('R7-M1: decoy empty .git/ directory cannot bypass ancestor .git symlink or malicious gitfile checks', async () => {
+  const cfg = makeTempEnv();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-mcp-r7-m1-'));
+  try {
+    await runTool('canvas_create_board', { name: 'R7-Git', boardId: 'r7-git', rootTitle: '根' }, cfg);
+    const disk = JSON.parse(fs.readFileSync(path.join(cfg.dataDir, '画布数据.json'), 'utf8'));
+    const mirrorPayload = JSON.stringify({ version: 3, activeId: 'r7-git', boards: [disk.boards[0]], themes: [] }, null, 2);
+
+    const outside = path.join(root, 'outside');
+    const outsideSub = path.join(outside, 'sub');
+    const victimGit = path.join(outside, 'victim.git');
+    fs.mkdirSync(outsideSub, { recursive: true });
+    fs.mkdirSync(victimGit, { recursive: true });
+    execFileSync('git', ['init', '--bare', '-q'], { cwd: victimGit });
+    const victimBaseline = path.join(victimGit, 'idea-canvas-sync-r7-git.sha256');
+    const sentinel = 'R7_SENTINEL_UNTOUCHED\n';
+    fs.writeFileSync(victimBaseline, sentinel, 'utf8');
+
+    const expectBlocked = async (mirrorPath) => {
+      for (const direction of ['check', 'pull', 'push']) {
+        let err = null;
+        try {
+          await runTool('canvas_sync_mirror', { mirrorPath, direction }, cfg);
+        } catch (e) {
+          err = e;
+        }
+        expect(err).toBeTruthy();
+        expect(err.code).toBe('invalid_mirror');
+      }
+      expect(fs.readFileSync(victimBaseline, 'utf8')).toBe(sentinel);
+    };
+
+    // Variant 1: empty decoy outer/inner/.git/ with outer/.git symlink -> outside/victim.git
+    const v1Outer = path.join(root, 'v1-outer');
+    const v1Inner = path.join(v1Outer, 'inner');
+    fs.mkdirSync(path.join(v1Inner, '.git'), { recursive: true });
+    fs.symlinkSync(victimGit, path.join(v1Outer, '.git'));
+    const v1Mirror = path.join(v1Inner, 'mirror.canvas.json');
+    fs.writeFileSync(v1Mirror, mirrorPayload, 'utf8');
+    await expectBlocked(v1Mirror);
+
+    // Variant 2: empty decoy outer/inner/.git/ with outer/.git gitfile `gitdir: sym/../victim.git`
+    const v2Outer = path.join(root, 'v2-outer');
+    const v2Inner = path.join(v2Outer, 'inner');
+    fs.mkdirSync(path.join(v2Inner, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(v2Outer, 'victim.git'), { recursive: true });
+    fs.symlinkSync(outsideSub, path.join(v2Outer, 'sym'));
+    fs.writeFileSync(path.join(v2Outer, '.git'), 'gitdir: sym/../victim.git\n', 'utf8');
+    const v2Mirror = path.join(v2Inner, 'mirror.canvas.json');
+    fs.writeFileSync(v2Mirror, mirrorPayload, 'utf8');
+    await expectBlocked(v2Mirror);
+
+    // Variant 3: empty decoy outer/inner/.git/ with outer/.git gitfile pointing to abs symlink -> victim.git
+    const v3Outer = path.join(root, 'v3-outer');
+    const v3Inner = path.join(v3Outer, 'inner');
+    const absSym = path.join(root, 'abs-sym-to-victim');
+    fs.symlinkSync(victimGit, absSym);
+    fs.mkdirSync(path.join(v3Inner, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(v3Outer, '.git'), `gitdir: ${absSym}\n`, 'utf8');
+    const v3Mirror = path.join(v3Inner, 'mirror.canvas.json');
+    fs.writeFileSync(v3Mirror, mirrorPayload, 'utf8');
+    await expectBlocked(v3Mirror);
+
+    // Variant 4: empty decoy outer/inner/.git/ with outer/.git symlink -> evil gitfile
+    const v4Outer = path.join(root, 'v4-outer');
+    const v4Inner = path.join(v4Outer, 'inner');
+    const evilGitfile = path.join(outside, 'evil-gitfile');
+    fs.writeFileSync(evilGitfile, `gitdir: ${victimGit}\n`, 'utf8');
+    fs.mkdirSync(path.join(v4Inner, '.git'), { recursive: true });
+    fs.symlinkSync(evilGitfile, path.join(v4Outer, '.git'));
+    const v4Mirror = path.join(v4Inner, 'mirror.canvas.json');
+    fs.writeFileSync(v4Mirror, mirrorPayload, 'utf8');
+    await expectBlocked(v4Mirror);
+
+    // Legitimate nested real git repo under an unrelated symlinked outer/.git still succeeds cleanly
+    const v5Outer = path.join(root, 'v5-outer');
+    const v5Inner = path.join(v5Outer, 'inner');
+    fs.mkdirSync(v5Inner, { recursive: true });
+    fs.symlinkSync(victimGit, path.join(v5Outer, '.git'));
+    execFileSync('git', ['init', '-q'], { cwd: v5Inner });
+    const v5Mirror = path.join(v5Inner, 'mirror.canvas.json');
+    fs.writeFileSync(v5Mirror, mirrorPayload, 'utf8');
+    const v5Pull = await runTool('canvas_sync_mirror', { mirrorPath: v5Mirror, direction: 'pull' }, cfg);
+    expect(v5Pull.alignment).toBe('same');
+    expect(fs.lstatSync(path.join(v5Inner, '.git', 'idea-canvas-sync-r7-git.sha256')).isFile()).toBe(true);
+    expect(fs.readFileSync(victimBaseline, 'utf8')).toBe(sentinel);
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}, 20000);

@@ -63,44 +63,40 @@ function escapeHtml(text) {
 }
 
 const ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
-const ASCII_URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
-
-function safeLinkHref(url) {
-  if (typeof url !== 'string') return null;
-  const trimmed = url.trim();
-  if (!/^https?:\/\//i.test(trimmed) || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return null;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
-  } catch {
-    return null;
-  }
-}
+const ASCII_URI_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const FORBIDDEN_HTTP_URL_CHAR_RE = /[\s\u0000-\u001f\u007f\u0085\u200B\uFEFF\\]/;
 
 function trimUnicode(value) {
   return String(value).replace(/^[\s\u0085\u200B\uFEFF]+|[\s\u0085\u200B\uFEFF]+$/g, '');
 }
 
+function safeLinkHref(url) {
+  if (typeof url !== 'string') return null;
+  const trimmed = trimUnicode(url);
+  if (!/^https?:\/\/[^/?#]/i.test(trimmed) || FORBIDDEN_HTTP_URL_CHAR_RE.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 function cleanSourceUrl(rawUrl) {
   if (typeof rawUrl !== 'string') return null;
+  if (Buffer.byteLength(rawUrl, 'utf8') > 4096 || ASCII_CONTROL_RE.test(rawUrl)) return null;
   const trimmed = trimUnicode(rawUrl);
-  if (!trimmed || Buffer.byteLength(trimmed, 'utf8') > 4096 || ASCII_CONTROL_RE.test(trimmed)) return null;
+  if (!trimmed) return null;
   if (ASCII_URI_SCHEME_RE.test(trimmed)) {
-    const ext = safeLinkHref(trimmed);
-    return ext && Buffer.byteLength(ext, 'utf8') <= 4096 ? ext : null;
+    const safe = safeLinkHref(trimmed);
+    return safe && Buffer.byteLength(safe, 'utf8') <= 4096 ? safe : null;
   }
   return trimmed;
 }
 
 function isValidSourceUrl(value) {
-  if (typeof value !== 'string') return false;
-  if (Buffer.byteLength(value, 'utf8') > 4096 || ASCII_CONTROL_RE.test(value)) return false;
-  const trimmed = trimUnicode(value);
-  if (!trimmed) return false;
-  if (ASCII_URI_SCHEME_RE.test(trimmed)) {
-    return Boolean(safeLinkHref(trimmed));
-  }
-  return true;
+  return cleanSourceUrl(value) !== null;
 }
 
 function unescapeHtml(text) {
@@ -158,21 +154,104 @@ function extractBodyWithLinks(node) {
     .replace(/\n{3,}/g, '\n\n');
 }
 
+const CN_INLINE_LINK_RE = /([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）/g;
+
+function findMarkdownLinks(text) {
+  if (!text || !text.includes('](')) return [];
+  const matches = [];
+  const bracketStack = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '\n' || ch === '\r') {
+      bracketStack.length = 0;
+      continue;
+    }
+    if (ch === '[') {
+      bracketStack.push(i);
+      continue;
+    }
+    if (ch === ']') {
+      if (bracketStack.length === 0) continue;
+      const openIdx = bracketStack.pop();
+      if (text[i + 1] !== '(') continue;
+      const label = text.slice(openIdx + 1, i);
+      if (!label.trim()) continue;
+      const urlStart = i + 2;
+      if (!/^https?:\/\//i.test(text.slice(urlStart, urlStart + 8))) continue;
+      let depth = 1;
+      let pos = urlStart;
+      let closeIdx = -1;
+      while (pos < text.length) {
+        const uCh = text[pos];
+        if (/\s/.test(uCh)) break;
+        if (uCh === '(') {
+          depth += 1;
+        } else if (uCh === ')') {
+          depth -= 1;
+          if (depth === 0) {
+            closeIdx = pos;
+            break;
+          }
+        }
+        pos += 1;
+      }
+      if (closeIdx === -1) continue;
+      matches.push({
+        start: openIdx,
+        end: closeIdx + 1,
+        label,
+        url: text.slice(urlStart, closeIdx),
+      });
+      bracketStack.length = 0;
+      i = closeIdx;
+    }
+  }
+  return matches;
+}
+
+function findInlineLinks(text) {
+  if (!text) return [];
+  const mdLinks = findMarkdownLinks(text);
+  if (!text.includes('（')) return mdLinks;
+  const all = [];
+  let cursor = 0;
+  const scanCnGap = (from, to) => {
+    if (to <= from) return;
+    const slice = text.slice(from, to);
+    if (!slice.includes('（')) return;
+    for (const m of slice.matchAll(CN_INLINE_LINK_RE)) {
+      all.push({
+        start: from + m.index,
+        end: from + m.index + m[0].length,
+        label: m[1],
+        url: m[2],
+      });
+    }
+  };
+  for (const link of mdLinks) {
+    scanCnGap(cursor, link.start);
+    all.push(link);
+    cursor = link.end;
+  }
+  scanCnGap(cursor, text.length);
+  return all;
+}
+
 function renderInlineLinksHtml(text) {
-  const linkRe =
-    /\[([^\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）/g;
+  const links = findInlineLinks(text);
+  if (links.length === 0) return escapeHtml(text);
   let out = '';
   let last = 0;
-  for (const m of text.matchAll(linkRe)) {
-    out += escapeHtml(text.slice(last, m.index));
-    const label = (m[1] || m[3] || '').trim();
-    const href = safeLinkHref(m[2] || m[4]);
+  for (const link of links) {
+    out += escapeHtml(text.slice(last, link.start));
+    const label = link.label.trim();
+    const href = safeLinkHref(link.url);
     if (href && label) {
       out += `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
     } else {
-      out += escapeHtml(m[0]);
+      out += escapeHtml(text.slice(link.start, link.end));
     }
-    last = m.index + m[0].length;
+    last = link.end;
   }
   return out + escapeHtml(text.slice(last));
 }
@@ -206,20 +285,24 @@ function bodyToRichHtml(body) {
 
 export function makeRichBody(body) {
   if (!body) return undefined;
-  const hasInlineLink =
-    /\[([^\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）/.test(
-      body,
-    );
-  if (!hasInlineLink) return undefined;
+  if (findInlineLinks(body).length === 0) return undefined;
   return bodyToRichHtml(body);
 }
 
 const CHECKLIST_LINE_RE = /^\s*[-*]\s*\[([ xX✓])\]\s+(.*)$/;
 
 function stripInlineLinks(text) {
-  return String(text || '')
-    .replace(/\[([^\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)/g, '$1')
-    .replace(/([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）/g, '$1');
+  const raw = String(text || '');
+  const links = findInlineLinks(raw);
+  if (links.length === 0) return raw;
+  let out = '';
+  let last = 0;
+  for (const link of links) {
+    out += raw.slice(last, link.start);
+    out += safeLinkHref(link.url) && link.label.trim() ? link.label : raw.slice(link.start, link.end);
+    last = link.end;
+  }
+  return out + raw.slice(last);
 }
 
 function visualCharUnits(text) {
@@ -1720,10 +1803,7 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           const existingSibs = isNew && spec.parentId ? getChildrenIds(spec.parentId).filter((cid) => cid !== node.id) : [];
 
           if (spec.parentId === null || spec.parentId === '') {
-            const oldTreeParent = buildOutlineTree(board).parentOf.get(node.id) ?? null;
-            board.edges = board.edges.filter(
-              (e) => !(e.to === node.id && (e.kind === 'branch' || (e.kind === 'link' && e.from === oldTreeParent))),
-            );
+            board.edges = board.edges.filter((e) => !(e.to === node.id && (e.kind === 'branch' || e.kind === 'link')));
           } else if (spec.parentId) {
             ensureBranchEdge(spec.parentId, node.id);
           }

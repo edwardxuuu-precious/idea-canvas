@@ -1611,3 +1611,285 @@ test('R2-3 & R2-4: data-intrinsic title-only 2-line clamp and balanced-parenthes
     fs.rmSync(cfg.dataDir, { recursive: true, force: true });
   }
 }, 15000);
+
+test('R3-1: canonical 3-way sources[].url contract parity across validateWorkspace, upsert, mirror push, and safeLinkHref', async () => {
+  const cfg = makeTempEnv();
+  try {
+    await runTool('canvas_create_board', { name: '三轮URL契约', boardId: 'r3-url', rootTitle: '根' }, cfg);
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    const baseWs = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+
+    const encodedOverflowUrl = `https://example.com/${'中'.repeat(1358)}`;
+    expect(Buffer.byteLength(encodedOverflowUrl, 'utf8')).toBeLessThanOrEqual(4096);
+    const rawOverflowRelative = `${' '.repeat(4090)}docs/a.md`;
+    expect(Buffer.byteLength(rawOverflowRelative, 'utf8')).toBeGreaterThan(4096);
+
+    const rejectedUrls = [
+      'https:///path',
+      'http://?query=1',
+      'https://#frag',
+      'https://example.com/a\\b',
+      'https://example.com\\path',
+      'https://example.com/a\u200Bb',
+      'https://example.com/a\u0085b',
+      'https://example.com/a\uFEFFb',
+      'https://example.com\n',
+      encodedOverflowUrl,
+      rawOverflowRelative,
+    ];
+
+    for (const badUrl of rejectedUrls) {
+      const copy = structuredClone(baseWs);
+      copy.boards[0].nodes[0].sources = [{ label: '坏来源', url: badUrl }];
+      expect(() => validateWorkspace(copy, '测试')).toThrow(/来源项无效/);
+    }
+
+    const mirrorPath = path.join(cfg.dataDir, 'r3-url-mirror.json');
+    fs.writeFileSync(
+      mirrorPath,
+      JSON.stringify({ version: 3, activeId: 'r3-url', boards: [baseWs.boards[0]], themes: [] }, null, 2),
+    );
+    await runTool('canvas_sync_mirror', { mirrorPath, direction: 'pull' }, cfg);
+
+    for (const badUrl of rejectedUrls) {
+      await expect(
+        runTool('canvas_upsert_cards', { boardId: 'r3-url', cards: [{ id: 'home', sources: [{ label: '坏来源', url: badUrl }] }] }, cfg),
+      ).rejects.toThrow(/来源链接无效/);
+
+      const mirrorObj = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
+      mirrorObj.boards[0].nodes[0].sources = [{ label: '坏来源', url: badUrl }];
+      fs.writeFileSync(mirrorPath, JSON.stringify(mirrorObj, null, 2));
+      await expect(runTool('canvas_sync_mirror', { mirrorPath, direction: 'push' }, cfg)).rejects.toThrow(/来源项无效/);
+    }
+
+    const validBoundaryCjkUrl = `https://example.com/${'中'.repeat(452)}`;
+    const validSources = [
+      { label: '中文相对路径', url: 'docs/调研/访谈.md' },
+      { label: '含冒号相对路径', url: 'docs/foo:bar.md' },
+      { label: '可修剪HTTP', url: '   https://example.com/ok   ' },
+      { label: '边界CJK', url: validBoundaryCjkUrl },
+    ];
+    await runTool('canvas_upsert_cards', { boardId: 'r3-url', cards: [{ id: 'home', sources: validSources }] }, cfg);
+    const savedCards = await runTool('canvas_get_cards', { boardId: 'r3-url', cardIds: ['home'] }, cfg);
+    expect(savedCards.cards[0].sources).toEqual([
+      { label: '中文相对路径', url: 'docs/调研/访谈.md' },
+      { label: '含冒号相对路径', url: 'docs/foo:bar.md' },
+      { label: '可修剪HTTP', url: 'https://example.com/ok' },
+      { label: '边界CJK', url: new URL(validBoundaryCjkUrl).toString() },
+    ]);
+
+    const unsafeHrefs = [
+      'https:///path',
+      'http://?query=1',
+      'https://#frag',
+      'https://example.com/a\\b',
+      'https://example.com/a\u200Bb',
+      'https://example.com/a\u0085b',
+      'https://example.com/a\uFEFFb',
+    ];
+    for (const unsafeHref of unsafeHrefs) {
+      const standalone = makeRichBody(`[坏链](${unsafeHref})`);
+      if (standalone !== undefined) {
+        expect(standalone).not.toContain('<a ');
+        expect(standalone).toBe(`<p>[坏链](${unsafeHref})</p>`);
+      }
+      const mixed = makeRichBody(`[好链](https://example.com/ok) [坏链](${unsafeHref})`);
+      expect(mixed).toBe(
+        `<p><a href="https://example.com/ok" target="_blank" rel="noopener noreferrer">好链</a> [坏链](${unsafeHref})</p>`,
+      );
+    }
+
+    const diskForHref = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    diskForHref.boards[0].nodes.push({
+      id: 'unsafe-anchor',
+      x: 360,
+      y: 0,
+      w: 310,
+      h: 100,
+      tone: 'reference',
+      title: '不安全锚点',
+      body: '纯文本',
+      richBody: unsafeHrefs.map((u) => `<p><a href="${u}">坏链</a></p>`).join(''),
+      order: 1,
+    });
+    fs.writeFileSync(dataPath, JSON.stringify(diskForHref), 'utf8');
+    const safeRead = await runTool('canvas_get_cards', { boardId: 'r3-url', cardIds: ['unsafe-anchor'] }, cfg);
+    expect(safeRead.cards[0].body).toBe('纯文本');
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('R3-2: detaching with parentId null or empty removes all incoming link edges so detached card is not re-captured', async () => {
+  const cfg = makeTempEnv();
+  try {
+    const ws = {
+      version: 3,
+      activeId: 'b1',
+      boards: [
+        {
+          id: 'b1',
+          name: '解绑连线回归',
+          view: null,
+          nodes: [
+            { id: 'home', x: 0, y: 0, w: 220, h: 60, tone: 'topic', title: '根', body: '', order: 0 },
+            { id: 'other', x: 300, y: 0, w: 220, h: 60, tone: 'idea', title: '旁支', body: '', order: 1 },
+            { id: 'cardA', x: 600, y: 0, w: 220, h: 60, tone: 'idea', title: '卡片A', body: '', order: 2 },
+            { id: 'out', x: 900, y: 0, w: 220, h: 60, tone: 'idea', title: '出边目标', body: '', order: 3 },
+            { id: 'nodeX', x: 0, y: 200, w: 220, h: 60, tone: 'idea', title: '节点X', body: '', order: 4 },
+            { id: 'nodeY', x: 300, y: 200, w: 220, h: 60, tone: 'idea', title: '节点Y', body: '', order: 5 },
+            { id: 'cardB', x: 600, y: 200, w: 220, h: 60, tone: 'idea', title: '卡片B', body: '', order: 6 },
+            { id: 'cardC', x: 600, y: 340, w: 220, h: 60, tone: 'idea', title: '卡片C', body: '', order: 7 },
+          ],
+          edges: [
+            { id: 'e-home-other', from: 'home', to: 'other', kind: 'branch', label: '' },
+            { id: 'e-home-a', from: 'home', to: 'cardA', kind: 'branch', label: '' },
+            { id: 'e-other-a', from: 'other', to: 'cardA', kind: 'link', label: '参考' },
+            { id: 'e-a-out', from: 'cardA', to: 'out', kind: 'link', label: '指向' },
+            { id: 'e-x-b', from: 'nodeX', to: 'cardB', kind: 'link', label: '' },
+            { id: 'e-y-b', from: 'nodeY', to: 'cardB', kind: 'link', label: '交叉引用' },
+            { id: 'e-home-c', from: 'home', to: 'cardC', kind: 'branch', label: '' },
+            { id: 'e-other-c', from: 'other', to: 'cardC', kind: 'link', label: '旁注' },
+          ],
+          settings: {
+            layout: { mode: 'right', nodeGap: 24, levelGap: 76, rootId: 'home', rows: 'status', columns: 'tone' },
+            guides: [],
+            appearance: { background: '#f8f9fb', grid: 'none', gridColor: '#94a3b8', gridSize: 24, accent: '#0f766e', card: {}, branch: {}, link: {} },
+            statuses: [],
+            tags: [],
+            folded: [],
+            singleBranch: false,
+            detail: 'full',
+            frames: [],
+          },
+        },
+      ],
+      themes: [],
+    };
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    fs.writeFileSync(dataPath, JSON.stringify(ws), 'utf8');
+
+    await runTool('canvas_upsert_cards', { boardId: 'b1', cards: [{ id: 'cardA', parentId: null }] }, cfg);
+    const gotA = await runTool('canvas_get_cards', { boardId: 'b1', cardIds: ['cardA'] }, cfg);
+    expect(gotA.cards[0].parentId).toBeNull();
+    const afterA = JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0];
+    expect(afterA.edges.some((e) => e.to === 'cardA')).toBe(false);
+    expect(afterA.edges.some((e) => e.id === 'e-a-out')).toBe(true);
+    expect(afterA.edges.some((e) => e.id === 'e-home-other')).toBe(true);
+
+    await runTool('canvas_upsert_cards', { boardId: 'b1', cards: [{ id: 'cardB', parentId: '' }] }, cfg);
+    const gotB = await runTool('canvas_get_cards', { boardId: 'b1', cardIds: ['cardB'] }, cfg);
+    expect(gotB.cards[0].parentId).toBeNull();
+    const afterB = JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0];
+    expect(afterB.edges.some((e) => e.to === 'cardB')).toBe(false);
+
+    const outline = await runTool('canvas_get_outline', { boardId: 'b1', maxDepth: 3 }, cfg);
+    const rootIds = outline.outline.map((n) => n.id);
+    expect(rootIds).toContain('cardA');
+    expect(rootIds).toContain('cardB');
+
+    await runTool('canvas_upsert_cards', { boardId: 'b1', cards: [{ id: 'cardC', parentId: 'nodeX' }] }, cfg);
+    const gotC = await runTool('canvas_get_cards', { boardId: 'b1', cardIds: ['cardC'] }, cfg);
+    expect(gotC.cards[0].parentId).toBe('nodeX');
+    const afterC = JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0];
+    expect(afterC.edges.some((e) => e.id === 'e-other-c')).toBe(true);
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('R3-3: Markdown links support nested parentheses in URLs and balanced brackets in labels across round-trips', async () => {
+  const nestedUrl = 'https://en.wikipedia.org/wiki/Foo_(a_(b))';
+  const arrUrl = 'https://example.com/arr';
+
+  expect(makeRichBody(`参考 [词条](${nestedUrl}) 结论`)).toBe(
+    `<p>参考 <a href="${nestedUrl}" target="_blank" rel="noopener noreferrer">词条</a> 结论</p>`,
+  );
+  expect(makeRichBody(`参考 [数组 [1]](${arrUrl}) 结论`)).toBe(
+    `<p>参考 <a href="${arrUrl}" target="_blank" rel="noopener noreferrer">数组 [1]</a> 结论</p>`,
+  );
+  expect(makeRichBody(`参考 [数组 [1]](${nestedUrl}) 与 官网（https://example.com/zh）`)).toBe(
+    `<p>参考 <a href="${nestedUrl}" target="_blank" rel="noopener noreferrer">数组 [1]</a><a href="https://example.com/zh" target="_blank" rel="noopener noreferrer">与 官网</a></p>`,
+  );
+  expect(makeRichBody(`[注意 [数组 [1]](${arrUrl})`)).toBe(
+    `<p>[注意 <a href="${arrUrl}" target="_blank" rel="noopener noreferrer">数组 [1]</a></p>`,
+  );
+  expect(makeRichBody('[第一行\n第二行](https://example.com/no)')).toBeUndefined();
+
+  const nestedLinkH = estimateCardHeight({
+    title: '嵌套括号高度',
+    body: `参考 [数组 [1]](https://en.wikipedia.org/wiki/${'Foo_'.repeat(30)}(a_(b))) 结论`,
+    w: 310,
+  });
+  expect(nestedLinkH).toBeLessThan(120);
+
+  const cfg = makeTempEnv();
+  try {
+    await runTool('canvas_create_board', { name: '嵌套链接回归', boardId: 'r3-links', rootTitle: '根' }, cfg);
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    const ws = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    ws.boards[0].nodes.push(
+      {
+        id: 'nested-url',
+        x: 360,
+        y: 0,
+        w: 310,
+        h: 100,
+        tone: 'reference',
+        title: '嵌套括号URL',
+        body: '参见 词条',
+        richBody: `<p>参见 <a href="${nestedUrl}">词条</a></p>`,
+        order: 1,
+      },
+      {
+        id: 'bracket-label',
+        x: 360,
+        y: 140,
+        w: 310,
+        h: 100,
+        tone: 'reference',
+        title: '方括号标签',
+        body: '参见 数组 [1]',
+        richBody: `<p>参见 <a href="${arrUrl}">数组 [1]</a></p>`,
+        order: 2,
+      },
+    );
+    ws.boards[0].edges.push(
+      { id: 'e-nested', from: 'home', to: 'nested-url', kind: 'branch', label: '' },
+      { id: 'e-bracket', from: 'home', to: 'bracket-label', kind: 'branch', label: '' },
+    );
+    fs.writeFileSync(dataPath, JSON.stringify(ws), 'utf8');
+
+    const firstRead = await runTool('canvas_get_cards', { boardId: 'r3-links', cardIds: ['nested-url', 'bracket-label'] }, cfg);
+    expect(firstRead.cards[0].body).toBe(`参见 [词条](${nestedUrl})`);
+    expect(firstRead.cards[1].body).toBe(`参见 [数组 [1]](${arrUrl})`);
+
+    await runTool(
+      'canvas_upsert_cards',
+      {
+        boardId: 'r3-links',
+        cards: [
+          { id: 'nested-url', body: `${firstRead.cards[0].body}\n补充一行` },
+          { id: 'bracket-label', body: `${firstRead.cards[1].body}\n补充两行` },
+        ],
+      },
+      cfg,
+    );
+
+    const afterDisk = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    const nestedNode = afterDisk.boards[0].nodes.find((n) => n.id === 'nested-url');
+    const bracketNode = afterDisk.boards[0].nodes.find((n) => n.id === 'bracket-label');
+    expect(nestedNode.richBody).toBe(
+      `<p>参见 <a href="${nestedUrl}" target="_blank" rel="noopener noreferrer">词条</a></p><p>补充一行</p>`,
+    );
+    expect(bracketNode.richBody).toBe(
+      `<p>参见 <a href="${arrUrl}" target="_blank" rel="noopener noreferrer">数组 [1]</a></p><p>补充两行</p>`,
+    );
+
+    const secondRead = await runTool('canvas_get_cards', { boardId: 'r3-links', cardIds: ['nested-url', 'bracket-label'] }, cfg);
+    expect(secondRead.cards[0].body).toBe(`参见 [词条](${nestedUrl})\n补充一行`);
+    expect(secondRead.cards[1].body).toBe(`参见 [数组 [1]](${arrUrl})\n补充两行`);
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);

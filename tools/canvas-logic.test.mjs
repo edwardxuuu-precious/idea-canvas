@@ -4973,4 +4973,41 @@ test('Round-16 (R16-F1..F3): reject percent/hex IPv6 literals, keep export zoom-
   expect(out1).toEqual([longNoUrl]);
   expect(out2.some((x) => typeof x === 'object' && x.href === 'https://example.com/doc' && x.textContent === '参考文档 ↗')).toBe(true);
   expect(out3).toEqual([longBrackets]);
+
+  // R18-F1: applyWorldTransform syncs changed card sizes and re-renders edges & frames immediately when leaving CSS crisp zoom
+  const zoomStart = renderSrc.indexOf('const supportsCrispZoom');
+  const zoomEnd = renderSrc.indexOf('function showBoardView()');
+  const mockWorld = { style: { zoom: '', transform: '' } };
+  const mockCardView = {
+    size: { w: 240, h: 52 },
+    element: { hidden: false, get offsetWidth() { return mockWorld.style.zoom ? 240 : 248; }, offsetHeight: 52 },
+  };
+  const mockCards = new Map([['pill1', mockCardView]]);
+  const edgeCalls = [];
+  const frameCalls = [];
+  const cam = { x: 0, y: 0, scale: 1.5 };
+  const { applyWorldTransform } = new Function(
+    'CSS', 'camera', 'cameraAnim', 'nativeGesture', 'gesture', 'panInertiaFrame', 'world', 'cardIndex',
+    'activeLayoutPositions', 'layoutDraft', 'visibility', 'renderEdges', 'CanvasViews', 'viewportSize',
+    'positionSelectionBar', 'positionSourcePopover', 'inlineEdit',
+    `${renderSrc.slice(zoomStart, zoomEnd)}\nreturn { applyWorldTransform };`,
+  )(
+    { supports: () => true }, cam, null, null, null, 0, mockWorld, mockCards,
+    null, null, { hidden: new Set() },
+    (pos, dirty) => edgeCalls.push([...dirty]),
+    { renderFrames: (pos, hidden) => frameCalls.push(hidden.size) },
+    () => ({ width: 1200, height: 800 }),
+    () => {}, () => {}, null,
+  );
+  // Enter 1.5x crisp zoom (settled) -> sizes match 240, no redundant edge/frame redraw
+  applyWorldTransform(0, 0, true);
+  expect(mockWorld.style.zoom).toBe('1.5');
+  expect(edgeCalls).toEqual([]);
+  // Leave 1.5x crisp zoom to 0.8x -> must update view.size to 248 and immediately redraw edges & frames
+  cam.scale = 0.8;
+  applyWorldTransform(0, 0, false);
+  expect(mockWorld.style.zoom).toBe('');
+  expect(mockCardView.size).toEqual({ w: 248, h: 52 });
+  expect(edgeCalls).toEqual([['pill1']]);
+  expect(frameCalls).toEqual([0]);
 });

@@ -7741,6 +7741,26 @@ const supportsCrispZoom = typeof CSS !== 'undefined' && typeof CSS.supports === 
 let worldZoom = 1;
 let crispZoomTimer = 0;
 
+function syncZoomCardGeometry() {
+  const dirtyIds = new Set();
+  for (const [id, view] of cardIndex) {
+    if (view.element.hidden || !view.element.offsetWidth) {
+      view.size = null;
+      continue;
+    }
+    const w = view.element.offsetWidth;
+    const h = view.element.offsetHeight;
+    if (!view.size || view.size.w !== w || view.size.h !== h) {
+      view.size = { w, h };
+      dirtyIds.add(id);
+    }
+  }
+  if (!dirtyIds.size) return;
+  const positions = activeLayoutPositions || gesture?.positions || layoutDraft?.result?.positions;
+  renderEdges(positions, dirtyIds);
+  CanvasViews.renderFrames(positions, visibility.hidden, null, !!layoutDraft);
+}
+
 function applyWorldTransform(left, top, settle = false) {
   const s = camera.scale;
   const prevZoom = worldZoom;
@@ -7762,14 +7782,14 @@ function applyWorldTransform(left, top, settle = false) {
       world.style.transform = Math.abs(s - 1) < 1e-4
         ? 'translate(' + snapLeft + 'px,' + snapTop + 'px)'
         : 'translate(' + snapLeft + 'px,' + snapTop + 'px) scale(' + s + ')';
-      if (prevZoom > 1) for (const view of cardIndex.values()) view.size = null;
     }
+    if (Math.abs(worldZoom - prevZoom) > 1e-4) syncZoomCardGeometry();
     return;
   }
   worldZoom = 1;
   world.style.zoom = '';
   world.style.transform = 'translate3d(' + left + 'px,' + top + 'px,0) scale(' + s + ')';
-  if (prevZoom > 1) for (const view of cardIndex.values()) view.size = null;
+  if (Math.abs(worldZoom - prevZoom) > 1e-4) syncZoomCardGeometry();
   clearTimeout(crispZoomTimer);
   crispZoomTimer = setTimeout(() => {
     crispZoomTimer = 0;
@@ -11061,6 +11081,8 @@ function switchBoard(id) {
   closeSourcePopover();
   workspace.activeId = id;
   selection = noSelection();
+  worldZoom = 1;
+  world.style.zoom = '';
   render();
   setMode('select');
   showBoardView();

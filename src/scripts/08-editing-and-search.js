@@ -1684,6 +1684,8 @@ function switchBoard(id) {
   closeSourcePopover();
   workspace.activeId = id;
   selection = noSelection();
+  worldZoom = 1;
+  world.style.zoom = '';
   render();
   setMode('select');
   showBoardView();

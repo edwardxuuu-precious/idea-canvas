@@ -162,6 +162,12 @@ const CanvasExport = (() => {
       const count = [...line].length;
       return count > 1 ? Math.max(0, base + spacing * (count - 1)) : base;
     };
+    const segmenter = typeof graphemeSegmenter !== 'undefined'
+      ? graphemeSegmenter
+      : (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null);
+    const graphemesOf = value => (segmenter
+      ? [...segmenter.segment(value)].map(seg => seg.segment)
+      : [...value]);
     const fits = line => textWidth(line) <= width;
     const lines = [];
     for (const paragraph of text.split(/\r?\n/)) {
@@ -173,19 +179,20 @@ const CanvasExport = (() => {
         } else {
           line += token;
         }
-        while ([...line].length > 1 && !fits(line)) {
-          const chars = [...line];
+        let chars = graphemesOf(line);
+        while (chars.length > 1 && !fits(line)) {
           let cut = chars.length - 1;
           while (cut > 1 && !fits(chars.slice(0, cut).join(''))) cut--;
           lines.push(chars.slice(0, cut).join(''));
-          line = chars.slice(cut).join('');
+          chars = chars.slice(cut);
+          line = chars.join('');
         }
       }
       lines.push(line.trimEnd());
     }
     if (lines.length <= maxLines) return lines;
     const kept = lines.slice(0, maxLines);
-    const lastChars = [...kept.at(-1)];
+    const lastChars = graphemesOf(kept.at(-1));
     while (lastChars.length && !fits(lastChars.join('') + '…')) lastChars.pop();
     kept[kept.length - 1] = lastChars.join('') + '…';
     return kept;
@@ -285,6 +292,7 @@ const CanvasExport = (() => {
     const imageBox = image && boxIn(image, card);
     if (imageBox?.w && imageBox.h) shapes.push({ type: 'image', x: x + imageBox.x, y: y + imageBox.y, w: imageBox.w, h: imageBox.h, r: 8, src: image.src });
     const bodyBox = !view.body.hidden && boxIn(view.body, card);
+    const isClippedSummary = card.dataset?.detail === 'summary' && !card.hasAttribute('data-show-done');
     if (bodyBox) {
       const hasBodyImages = view.body.querySelectorAll('img').length > 0;
       if (!hasBodyImages) {
@@ -293,7 +301,9 @@ const CanvasExport = (() => {
           const font = fontOf(view.body);
           const bottomPad = parseFloat(getComputedStyle(card.querySelector('.card-copy')).paddingBottom) || 12;
           const room = Math.min(bodyBox.h, h - bodyBox.y - bottomPad);
-          const maxLines = bodyBox.h > 0 ? Math.max(1, Math.floor(room / font.lineHeight + 0.25)) : 0;
+          const maxLines = isClippedSummary
+            ? (bodyBox.h > 0 ? Math.max(1, Math.floor(room / font.lineHeight + 0.25)) : 0)
+            : Infinity;
           if (maxLines > 0) shapes.push(textShape(x, y, bodyBox, view.body, bodyText, maxLines, font));
         }
       } else {
@@ -364,6 +374,23 @@ const CanvasExport = (() => {
             const baseMid = rects[0].top + rects[0].height / 2;
             return rects.every(rect => Math.abs((rect.top + rect.height / 2) - baseMid) <= rowThreshold);
           };
+          const graphemeEnds = (() => {
+            const segmenter = typeof graphemeSegmenter !== 'undefined'
+              ? graphemeSegmenter
+              : (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null);
+            if (segmenter) {
+              const ends = [];
+              for (const seg of segmenter.segment(fullText)) ends.push(seg.index + seg.segment.length);
+              return ends;
+            }
+            const ends = [];
+            for (let idx = 0; idx < totalLen; ) {
+              const cc = fullText.charCodeAt(idx);
+              idx += (cc >= 0xd800 && cc <= 0xdbff && idx + 1 < totalLen) ? 2 : 1;
+              ends.push(idx);
+            }
+            return ends;
+          })();
           let cursor = 0;
           while (cursor < totalLen) {
             while (cursor < totalLen && /\s/.test(fullText[cursor])) cursor++;
@@ -372,23 +399,20 @@ const CanvasExport = (() => {
             if (!restRects.length) break;
             let lineEnd = totalLen;
             if (!isSingleVisualRow(restRects)) {
-              const minStep = (fullText.charCodeAt(cursor) >= 0xd800 && fullText.charCodeAt(cursor) <= 0xdbff && cursor + 1 < totalLen) ? 2 : 1;
-              let lo = cursor + minStep;
-              let hi = totalLen;
-              lineEnd = lo;
+              let firstIdx = graphemeEnds.findIndex(end => end > cursor);
+              if (firstIdx < 0) firstIdx = graphemeEnds.length - 1;
+              let lo = firstIdx;
+              let hi = graphemeEnds.length - 1;
+              lineEnd = graphemeEnds[firstIdx];
               while (lo <= hi) {
-                let mid = (lo + hi) >> 1;
-                if (mid > cursor && mid < totalLen) {
-                  const cc = fullText.charCodeAt(mid);
-                  if (cc >= 0xdc00 && cc <= 0xdfff) mid--;
-                }
-                if (mid < lo) { lo++; continue; }
+                const midIdx = (lo + hi) >> 1;
+                const mid = graphemeEnds[midIdx];
                 const midRects = visibleRects(cursor, mid);
                 if (!midRects.length || isSingleVisualRow(midRects)) {
                   lineEnd = mid;
-                  lo = mid + 1;
+                  lo = midIdx + 1;
                 } else {
-                  hi = mid - 1;
+                  hi = midIdx - 1;
                 }
               }
             }
@@ -397,13 +421,17 @@ const CanvasExport = (() => {
             if (lineText && lineRects.length) {
               const lineLeft = Math.min(...lineRects.map(rect => rect.left));
               const lineTop = Math.min(...lineRects.map(rect => rect.top));
-              const lineBottom = Math.max(...lineRects.map(rect => rect.bottom));
               const relX = Math.max(blockBox.x, Math.min((lineLeft - cardRectBox.left) / domScale, maxRight - 1));
               const relY = (lineTop - cardRectBox.top) / domScale;
-              const relH = Math.max(font.lineHeight, (lineBottom - lineTop) / domScale);
-              const availW = Math.max(1, Math.min(w - relX - 4, maxRight - relX + 6));
               if (relY < maxBottom - 2 && maxBottom - relY >= font.lineHeight * 0.5) {
-                shapes.push(textShape(x, y, { x: relX, y: relY, w: availW, h: relH }, styleSource, lineText, 1, font));
+                shapes.push({
+                  type: 'text',
+                  x: x + relX,
+                  y: y + relY,
+                  lines: [lineText],
+                  font,
+                  lineHeight: font.lineHeight,
+                });
               }
             }
             cursor = Math.max(lineEnd, cursor + 1);
@@ -464,7 +492,7 @@ const CanvasExport = (() => {
                 const font = fontOf(item);
                 const room = Math.min(clampedBox.h, maxBottom - clampedBox.y);
                 if (room >= font.lineHeight * 0.5) {
-                  const maxLines = Math.max(1, Math.floor(room / font.lineHeight + 0.25));
+                  const maxLines = isClippedSummary ? Math.max(1, Math.floor(room / font.lineHeight + 0.25)) : Infinity;
                   shapes.push(textShape(x, y, clampedBox, item, subText, maxLines, font));
                 }
               }

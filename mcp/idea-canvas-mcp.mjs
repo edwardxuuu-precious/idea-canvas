@@ -132,7 +132,7 @@ function hasValidIdnaHost(asciiHost) {
     let label = rawLabel;
     if (/^xn--/i.test(rawLabel)) {
       const encoded = rawLabel.slice(4);
-      if (!encoded || encoded.startsWith('-') || encoded.endsWith('-')) return false;
+      if (!encoded || encoded.lastIndexOf('-') === 0 || encoded.endsWith('-')) return false;
       label = domainToUnicode(rawLabel);
       if (!label || !/[^\x00-\x7f]/.test(label)) return false;
       if (label.normalize('NFC') !== label) return false;

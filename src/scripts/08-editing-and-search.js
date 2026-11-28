@@ -1638,6 +1638,7 @@ function openText(kind, initial = '', id = null, triggerKey = null) {
   $('#text-label').textContent = label;
   textField.placeholder = placeholder;
   textField.required = kind !== 'edge';
+  textField.setCustomValidity('');
   textField.value = initial;
   textDialog.showModal();
   textField.select();

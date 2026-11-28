@@ -155,7 +155,7 @@ function hasValidIdnaHost(asciiHost) {
     let label = rawLabel;
     if (/^xn--/i.test(rawLabel)) {
       const encoded = rawLabel.slice(4);
-      if (!encoded || encoded.startsWith('-') || encoded.endsWith('-')) return false;
+      if (!encoded || encoded.lastIndexOf('-') === 0 || encoded.endsWith('-')) return false;
       label = decodePunycodeLabel(encoded);
       if (!label || !/[^\x00-\x7f]/.test(label)) return false;
       if (label.normalize('NFC') !== label) return false;
@@ -206,9 +206,14 @@ function safeExternalUrl(value) {
   if (typeof value !== 'string') return null;
   const trimmed = trimUnicode(value);
   if (!/^https?:\/\/(?![/?#])/i.test(trimmed) || unsafeExternalUrlCharRe.test(trimmed)) return null;
+  const ipv6Match = trimmed.match(/^https?:\/\/(?:[^/?#@]*@)?\[([^\]]+)\]/i);
+  if (ipv6Match) {
+    const tail = ipv6Match[1].slice(ipv6Match[1].lastIndexOf(':') + 1);
+    if (tail.includes('.') && tail.split('.').some(octet => /^0\d+/.test(octet))) return null;
+  }
   try {
     const parsed = new URL(trimmed);
-    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || parsed.hostname.includes('%')) return null;
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || parsed.hostname.replace(/%2a/gi, '*').includes('%')) return null;
     if (!hasValidIdnaHost(parsed.hostname)) return null;
     return parsed.href;
   } catch {

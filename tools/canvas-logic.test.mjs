@@ -4698,3 +4698,118 @@ test('Round-10 (R10-F1..F4): stale async dialog close guard, multi-image getClie
   expect(r10Texts[1].x).toBe(16);
   expect(r10Texts[1].lines).toEqual(['LineTwo']);
 });
+
+test('Round-12 (R12-F1..F5, R12-M1): leading-hyphen IDNs, Blink * (%2A) & IPv4-in-IPv6 leading-zero, grapheme-safe wrap, full-mode non-truncation, and openText customValidity reset', () => {
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const editSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/08-editing-and-search.js', import.meta.url)), 'utf8');
+  const exportSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/09-export.js', import.meta.url)), 'utf8');
+
+  // R12-F5: openText clears stale customValidity on rapid reopen
+  expect(editSrc).toContain("textField.required = kind !== 'edge';\n  textField.setCustomValidity('');");
+
+  // R12-M1, R12-F1, R12-F2: leading-hyphen IDNs allowed, xn---tda rejected, Blink %2A allowed while %20 rejected, IPv4-in-IPv6 leading-zero rejected
+  const { safeExternalUrl, cleanSourceUrl } = new Function(`${richSrc}\nreturn { safeExternalUrl, cleanSourceUrl };`)();
+  for (const good of [
+    'https://-bücher.example/',
+    'https://xn---bcher-4ya.example/',
+    'https://xn---bcher-kva.example/',
+    'https://foo*bar.example/',
+    'https://foo%2abar.example/',
+    'https://[::ffff:192.0.2.1]/',
+    'https://[0001::1]/',
+  ]) {
+    expect(safeExternalUrl(good)).not.toBeNull();
+    expect(cleanSourceUrl(good)).toBe(good);
+  }
+  for (const bad of [
+    'https://xn---tda.example/',
+    'https://xn---foo.example/',
+    'https://[::ffff:192.0.2.01]/',
+    'https://[::ffff:0177.0.0.1]/',
+    'https://[::192.0.2.01]/',
+  ]) {
+    expect(safeExternalUrl(bad)).toBeNull();
+    expect(cleanSourceUrl(bad)).toBe('');
+  }
+  // Simulate Blink encoding '*' to '%2A' and accepting '%20' in hostname
+  const blinkUrl = function (raw) {
+    const host = raw.replace(/^https?:\/\//i, '').split('/')[0].replace(/\*/g, '%2A').replace(/%2a/g, '%2A');
+    return { protocol: 'https:', hostname: host, href: raw };
+  };
+  const { safeExternalUrl: blinkSafe } = new Function('URL', `${richSrc}\nreturn { safeExternalUrl };`)(blinkUrl);
+  expect(blinkSafe('https://foo*bar.example/')).not.toBeNull();
+  expect(blinkSafe('https://foo%2abar.example/')).not.toBeNull();
+  expect(blinkSafe('https://foo%20bar.example/')).toBeNull();
+
+  // R12-F3 & R12-F4: CanvasExport wrap keeps keycap 1️⃣ intact and does not truncate full-mode body text
+  const exportStart = exportSrc.indexOf('const CanvasExport = (() => {');
+  const canvasExportSrc = exportSrc.slice(exportStart);
+  const emojiText = '前缀1️⃣1️⃣1️⃣1️⃣1️⃣1️⃣1️⃣1️⃣1️⃣后面汉字再加一些文字';
+  const cardEl = {
+    hidden: false, dataset: { profile: 'full', tone: 'idea', detail: 'full' }, offsetWidth: 140, offsetHeight: 100,
+    hasAttribute: () => false,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 140, height: 100 }),
+    querySelector: (sel) => sel === '.card-copy' ? { paddingBottom: '12px' } : null,
+  };
+  const bodyEl = {
+    hidden: false, offsetLeft: 14, offsetTop: 32, offsetWidth: 112, offsetHeight: 44, offsetParent: cardEl,
+    childNodes: [{ nodeType: 3, textContent: emojiText }],
+    querySelectorAll: () => [],
+    querySelector: () => null,
+  };
+  const nodeObj = { id: 'n1', x: 0, y: 0, w: 140, h: 100, tone: 'idea', title: 'E', body: emojiText };
+  const currentBoard = { id: 'b1', name: 'R12Export', nodes: [nodeObj], edges: [], settings: CanvasData.newSettings() };
+  const fakeCtx = {
+    font: '', fillStyle: '',
+    measureText: (t) => ({ width: [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(String(t))].length * 14 }),
+  };
+  const { CanvasExport: R12Export } = new Function(
+    'document', 'Node', 'getComputedStyle', 'viewport', 'board', 'displayedLayout', 'visibility', 'cardRect',
+    'boundsOf', 'CanvasViews', 'CanvasLayout', 'matrixTrackAt', 'hierarchy', 'edgeStyle', 'branchEdgeCurve',
+    'lineDashes', 'cardIndex', 'titleOf', 'clamp',
+    `${canvasExportSrc}\nreturn { CanvasExport };`,
+  )(
+    { documentElement: { dataset: { chrome: 'light' } }, createElement: () => ({ getContext: () => fakeCtx }) },
+    { TEXT_NODE: 3, ELEMENT_NODE: 1 },
+    (_el, pseudo) => pseudo === '::before'
+      ? { content: 'none', display: 'none' }
+      : {
+        fontFamily: 'sans-serif', fontStyle: 'normal', fontWeight: '400', fontSize: '13.5px', lineHeight: '22px',
+        color: '#0f172a', backgroundColor: '#ffffff', backgroundImage: 'none', borderTopColor: '#e2e8f0',
+        borderTopLeftRadius: '12px', borderTopWidth: '1px', paddingBottom: '12px', paddingLeft: '0px', display: 'block', opacity: '1',
+        getPropertyValue: () => '#0f172a',
+      },
+    { classList: { contains: () => false, remove() {}, toggle() {} } },
+    () => currentBoard,
+    () => ({ options: currentBoard.settings.layout, guides: [] }),
+    { hidden: new Set(), dimmed: new Set() },
+    (n) => ({ x: n.x, y: n.y, w: n.w, h: n.h }),
+    () => ({ left: 0, top: 0, right: 140, bottom: 100, w: 140, h: 100 }),
+    { frameMetrics: { padX: 20, padTop: 16, padBottom: 18, minW: 120, minH: 90, radius: 14, labelHeight: 22, labelGap: 5, labelRadius: 5 }, frameLabelInk: () => '#fff', paddedBounds: () => null, orderedFrames: (e) => e, frameRect: () => null, isFocused: () => false },
+    CanvasLayout,
+    () => null,
+    CanvasLayout.tree([nodeObj], []),
+    () => ({ color: '#64748b', width: 1.5, shape: 'curve', dash: 'solid', arrow: 'none' }),
+    branchEdgeCurve,
+    { dashed: '7 5', dotted: '1 5' },
+    new Map([['n1', {
+      element: cardEl, status: { hidden: true }, title: { hidden: true }, body: bodyEl,
+      doneToggle: { hidden: true }, meta: { hidden: true, children: [] }, cover: { hidden: true, querySelector: () => null },
+    }]]),
+    (n) => n.title,
+    (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
+  );
+  const fullScene = R12Export.scene(['n1']);
+  const fullBody = fullScene.shapes.find((s) => s.type === 'text');
+  expect(fullBody.lines.join('')).toBe(emojiText);
+  expect(fullBody.lines.some((l) => l.includes('…'))).toBe(false);
+  expect(fullBody.lines.some((l) => l.startsWith('\u20E3') || l.endsWith('1\uFE0F'))).toBe(false);
+
+  // Summary mode still clips cleanly without splitting 1️⃣
+  cardEl.dataset.detail = 'summary';
+  const sumScene = R12Export.scene(['n1']);
+  const sumBody = sumScene.shapes.find((s) => s.type === 'text');
+  expect(sumBody.lines.length).toBeLessThanOrEqual(2);
+  expect(sumBody.lines.at(-1).endsWith('…')).toBe(true);
+  expect(sumBody.lines.some((l) => l.startsWith('\u20E3') || l.endsWith('1\uFE0F'))).toBe(false);
+});

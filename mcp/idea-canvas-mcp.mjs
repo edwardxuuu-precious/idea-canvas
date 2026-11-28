@@ -481,6 +481,67 @@ function resolveCanonicalDir(dir) {
   }
 }
 
+function assertSafeGitDirPath(dirPath, allowedSymlinks) {
+  const resolved = path.resolve(dirPath);
+  const parts = resolved.split(path.sep).filter(Boolean);
+  let cur = path.parse(resolved).root;
+  for (const part of parts) {
+    cur = path.join(cur, part);
+    const st = lstatOrNull(cur);
+    if (!st) {
+      throw new CanvasToolError(`找不到 Git 基线目录：${resolved}`, 'invalid_mirror');
+    }
+    if (st.isSymbolicLink()) {
+      if (!allowedSymlinks.has(cur)) {
+        throw new CanvasToolError(`Git 基线路径不能包含符号链接：${cur}`, 'invalid_mirror');
+      }
+      continue;
+    }
+    if (!st.isDirectory()) {
+      throw new CanvasToolError(`Git 基线目录必须是当前用户拥有的普通目录，且不能是符号链接：${cur}`, 'invalid_mirror');
+    }
+  }
+  const leaf = lstatOrNull(resolved);
+  if (!leaf || !leaf.isDirectory() || leaf.uid !== process.getuid()) {
+    throw new CanvasToolError(`Git 基线目录必须是当前用户拥有的普通目录，且不能是符号链接：${resolved}`, 'invalid_mirror');
+  }
+  return resolved;
+}
+
+function assertSafeGitReferencePath(baseDir, rawTarget, allowedSymlinks) {
+  if (typeof rawTarget !== 'string' || !rawTarget || rawTarget.includes('\0')) {
+    throw new CanvasToolError(`Git 基线引用路径无效：${String(rawTarget)}`, 'invalid_mirror');
+  }
+  let cursor = rawTarget.startsWith('/') ? '/' : assertSafeGitDirPath(baseDir, allowedSymlinks);
+  for (const seg of rawTarget.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      cursor = path.dirname(cursor);
+      continue;
+    }
+    cursor = path.join(cursor, seg);
+    const st = lstatOrNull(cursor);
+    if (!st) {
+      throw new CanvasToolError(`找不到 Git 基线目录：${cursor}`, 'invalid_mirror');
+    }
+    if (st.isSymbolicLink()) {
+      if (!allowedSymlinks.has(cursor)) {
+        throw new CanvasToolError(`Git 基线路径不能包含符号链接：${cursor}`, 'invalid_mirror');
+      }
+      try {
+        cursor = fs.realpathSync(cursor);
+      } catch {
+        throw new CanvasToolError(`找不到 Git 基线目录：${cursor}`, 'invalid_mirror');
+      }
+      continue;
+    }
+    if (!st.isDirectory()) {
+      throw new CanvasToolError(`Git 基线目录必须是当前用户拥有的普通目录，且不能是符号链接：${cursor}`, 'invalid_mirror');
+    }
+  }
+  return assertSafeGitDirPath(cursor, allowedSymlinks);
+}
+
 function assertSafeRegularFile(filePath, label, { allowMissing = false } = {}) {
   const stat = lstatOrNull(filePath);
   if (!stat) {
@@ -2066,10 +2127,6 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           return null;
         }
       };
-      const resolveGitBaselinePath = (name) => {
-        const raw = runGit(['rev-parse', '--git-path', name]);
-        return raw ? path.resolve(gitWorkDir, raw) : null;
-      };
       const findNearestDotGit = (startDir) => {
         let cur = startDir;
         while (true) {
@@ -2081,7 +2138,8 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         }
       };
       let baselinePath = null;
-      const legacyGitPath = resolveGitBaselinePath(`benebox-canvas-sync-${mirrorBoard.id}.sha256`);
+      const rawLegacyGitPath = runGit(['rev-parse', '--git-path', `benebox-canvas-sync-${mirrorBoard.id}.sha256`]);
+      const legacyGitPath = rawLegacyGitPath ? path.resolve(gitWorkDir, rawLegacyGitPath) : null;
       if (legacyGitPath) {
         const dotGitPath = findNearestDotGit(gitWorkDir);
         const allowedSymlinks = new Set();
@@ -2092,52 +2150,53 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           if (parent === anc) break;
           anc = parent;
         }
-        const assertSafeGitDirPath = (dirPath) => {
-          const resolved = path.resolve(dirPath);
-          const parts = resolved.split(path.sep).filter(Boolean);
-          let cur = path.parse(resolved).root;
-          for (const part of parts) {
-            cur = path.join(cur, part);
-            const st = lstatOrNull(cur);
-            if (!st) {
-              throw new CanvasToolError(`找不到 Git 基线目录：${resolved}`, 'invalid_mirror');
-            }
-            if (st.isSymbolicLink()) {
-              if (!allowedSymlinks.has(cur)) {
-                throw new CanvasToolError(`Git 基线路径不能包含符号链接：${cur}`, 'invalid_mirror');
-              }
-              continue;
-            }
-            if (!st.isDirectory()) {
-              throw new CanvasToolError(`Git 基线目录必须是当前用户拥有的普通目录，且不能是符号链接：${cur}`, 'invalid_mirror');
-            }
-          }
-          const leaf = lstatOrNull(resolved);
-          if (!leaf || !leaf.isDirectory() || leaf.uid !== process.getuid()) {
-            throw new CanvasToolError(`Git 基线目录必须是当前用户拥有的普通目录，且不能是符号链接：${resolved}`, 'invalid_mirror');
+        const assertSafeCommonDirFile = (gitDir) => {
+          const commondirFile = safeReadRegularFile(
+            path.join(gitDir, 'commondir'),
+            'Git 公共目录指针文件',
+            { allowMissing: true },
+          );
+          if (commondirFile) {
+            assertSafeGitReferencePath(gitDir, commondirFile.text.trim(), allowedSymlinks);
           }
         };
+        let resolvedGitDir = null;
         if (dotGitPath) {
           const dotGitStat = lstatOrNull(dotGitPath);
           if (dotGitStat?.isDirectory()) {
-            assertSafeGitDirPath(dotGitPath);
+            resolvedGitDir = assertSafeGitDirPath(dotGitPath, allowedSymlinks);
           } else if (dotGitStat?.isFile()) {
             const dotGitFile = safeReadRegularFile(dotGitPath, 'Git 指针文件');
-            const match = dotGitFile.text.match(/^gitdir:\s*(.+)$/m);
-            if (match) {
-              assertSafeGitDirPath(path.resolve(path.dirname(dotGitPath), match[1].trim()));
+            const match = dotGitFile.text.match(/^gitdir:\s*([^\r\n]+)/);
+            if (!match) {
+              throw new CanvasToolError(`Git 指针文件格式无效：${dotGitPath}`, 'invalid_mirror');
             }
+            resolvedGitDir = assertSafeGitReferencePath(path.dirname(dotGitPath), match[1].trim(), allowedSymlinks);
           } else {
             throw new CanvasToolError(`Git 基线入口不能是符号链接：${dotGitPath}`, 'invalid_mirror');
           }
+          assertSafeCommonDirFile(resolvedGitDir);
         }
         const rawCommonDir = runGit(['rev-parse', '--git-common-dir']);
-        if (rawCommonDir) assertSafeGitDirPath(path.resolve(gitWorkDir, rawCommonDir));
-        assertSafeGitDirPath(path.dirname(legacyGitPath));
-        baselinePath = lstatOrNull(legacyGitPath)
-          ? legacyGitPath
-          : resolveGitBaselinePath(`idea-canvas-sync-${mirrorBoard.id}.sha256`);
-        if (baselinePath) assertSafeGitDirPath(path.dirname(baselinePath));
+        if (rawCommonDir) {
+          assertSafeGitReferencePath(gitWorkDir, rawCommonDir, allowedSymlinks);
+          assertSafeGitDirPath(path.resolve(gitWorkDir, rawCommonDir), allowedSymlinks);
+        }
+        const legacyGitDir = assertSafeGitReferencePath(gitWorkDir, path.dirname(rawLegacyGitPath), allowedSymlinks);
+        assertSafeGitDirPath(path.dirname(legacyGitPath), allowedSymlinks);
+        if (legacyGitDir !== resolvedGitDir) {
+          assertSafeCommonDirFile(legacyGitDir);
+        }
+        if (lstatOrNull(legacyGitPath)) {
+          baselinePath = legacyGitPath;
+        } else {
+          const rawIdeaGitPath = runGit(['rev-parse', '--git-path', `idea-canvas-sync-${mirrorBoard.id}.sha256`]);
+          if (rawIdeaGitPath) {
+            assertSafeGitReferencePath(gitWorkDir, path.dirname(rawIdeaGitPath), allowedSymlinks);
+            baselinePath = path.resolve(gitWorkDir, rawIdeaGitPath);
+            assertSafeGitDirPath(path.dirname(baselinePath), allowedSymlinks);
+          }
+        }
       }
       if (!baselinePath) {
         const legacyLocal = `${mirrorAbs}.${mirrorBoard.id}.sha256`;

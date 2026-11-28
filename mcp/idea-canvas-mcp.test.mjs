@@ -2296,3 +2296,117 @@ test('R5-M2 & R5-M3: Markdown link outermost-first scan and CN-paren inline link
     fs.rmSync(cfg.dataDir, { recursive: true, force: true });
   }
 }, 15000);
+
+test('R6-M1: canvas_sync_mirror rejects sym/.. lexical-collapse bypasses in .git gitfile and worktree commondir while allowing clean relative gitdir', async () => {
+  const cfg = makeTempEnv();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'idea-canvas-r6-m1-'));
+  try {
+    await runTool('canvas_create_board', { name: 'R6指针路径安全', boardId: 'r6-git', rootTitle: '根' }, cfg);
+    const disk = JSON.parse(fs.readFileSync(path.join(cfg.dataDir, '画布数据.json'), 'utf8'));
+    const mirrorPayload = JSON.stringify({ version: 3, activeId: 'r6-git', boards: [disk.boards[0]], themes: [] }, null, 2);
+
+    const expectInvalidMirror = async (promise) => {
+      let caught = null;
+      try {
+        await promise;
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeTruthy();
+      expect(caught.code).toBe('invalid_mirror');
+      expect(caught.message).toMatch(/符号链接/);
+    };
+
+    const outside = path.join(root, 'outside');
+    const outsideSub = path.join(outside, 'sub');
+    const victimGit = path.join(outside, 'victim.git');
+    fs.mkdirSync(outsideSub, { recursive: true });
+    fs.mkdirSync(victimGit, { recursive: true });
+    execFileSync('git', ['init', '--bare', '-q'], { cwd: victimGit });
+
+    // 1. Untrusted repo with decoy untrusted-repo/victim.git, symlink untrusted-repo/sym -> outside/sub,
+    //    and .git gitfile `gitdir: sym/../victim.git`: pull and push must throw invalid_mirror without creating or modifying victim baseline.
+    const untrustedRepo = path.join(root, 'untrusted-repo');
+    fs.mkdirSync(path.join(untrustedRepo, 'docs'), { recursive: true });
+    fs.mkdirSync(path.join(untrustedRepo, 'victim.git'), { recursive: true });
+    fs.symlinkSync(outsideSub, path.join(untrustedRepo, 'sym'));
+    fs.writeFileSync(path.join(untrustedRepo, '.git'), 'gitdir: sym/../victim.git\n', 'utf8');
+    const untrustedMirror = path.join(untrustedRepo, 'docs', 'mirror.canvas.json');
+    fs.writeFileSync(untrustedMirror, mirrorPayload, 'utf8');
+
+    const victimBaseline = path.join(victimGit, 'idea-canvas-sync-r6-git.sha256');
+    for (const direction of ['check', 'pull', 'push']) {
+      await expectInvalidMirror(runTool('canvas_sync_mirror', { mirrorPath: untrustedMirror, direction }, cfg));
+    }
+    expect(fs.existsSync(victimBaseline)).toBe(false);
+    expect(fs.existsSync(path.join(untrustedRepo, 'victim.git', 'idea-canvas-sync-r6-git.sha256'))).toBe(false);
+
+    // Pre-existing sentinel file in outside/victim.git must remain unmodified on both pull and push.
+    fs.writeFileSync(victimBaseline, 'SENTINEL_DO_NOT_MODIFY\n', 'utf8');
+    for (const direction of ['pull', 'push']) {
+      await expectInvalidMirror(runTool('canvas_sync_mirror', { mirrorPath: untrustedMirror, direction }, cfg));
+    }
+    expect(fs.readFileSync(victimBaseline, 'utf8')).toBe('SENTINEL_DO_NOT_MODIFY\n');
+
+    // 2. Real git worktree whose .git/worktrees/wt/commondir contains `sym/../victim-common` (with decoy wtGitDir/victim-common)
+    //    must throw invalid_mirror.
+    const repo = path.join(root, 'repo');
+    fs.mkdirSync(path.join(repo, 'docs'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
+    fs.writeFileSync(path.join(repo, 'docs', 'mirror.canvas.json'), mirrorPayload, 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', 'init'], { cwd: repo });
+
+    const wt = path.join(root, 'wt');
+    execFileSync('git', ['worktree', 'add', '-q', '-b', 'wt-r6', wt], { cwd: repo });
+    const wtGitDir = path.resolve(wt, execFileSync('git', ['rev-parse', '--git-dir'], { cwd: wt, encoding: 'utf8' }).trim());
+    const victimCommon = path.join(outside, 'victim-common');
+    fs.cpSync(path.join(repo, '.git'), victimCommon, { recursive: true });
+    fs.mkdirSync(path.join(wtGitDir, 'victim-common'), { recursive: true });
+    fs.symlinkSync(outsideSub, path.join(wtGitDir, 'sym'));
+    fs.writeFileSync(path.join(wtGitDir, 'commondir'), 'sym/../victim-common\n', 'utf8');
+
+    const wtMirror = path.join(wt, 'docs', 'mirror.canvas.json');
+    for (const direction of ['check', 'pull', 'push']) {
+      await expectInvalidMirror(runTool('canvas_sync_mirror', { mirrorPath: wtMirror, direction }, cfg));
+    }
+    expect(fs.existsSync(path.join(victimCommon, 'idea-canvas-sync-r6-git.sha256'))).toBe(false);
+    expect(fs.existsSync(path.join(wtGitDir, 'idea-canvas-sync-r6-git.sha256'))).toBe(false);
+
+    // 3. Legitimate relative `gitdir: ../.git/worktrees/wt` (no symlinks along raw walk) still succeeds cleanly.
+    const relRepo = path.join(root, 'rel-repo');
+    fs.mkdirSync(path.join(relRepo, 'docs'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: relRepo });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: relRepo });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: relRepo });
+    fs.writeFileSync(path.join(relRepo, 'docs', 'mirror.canvas.json'), mirrorPayload, 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: relRepo });
+    execFileSync('git', ['commit', '-qm', 'init'], { cwd: relRepo });
+
+    const relWt = path.join(relRepo, 'wt');
+    execFileSync('git', ['worktree', 'add', '-q', '-b', 'rel-wt', relWt], { cwd: relRepo });
+    fs.writeFileSync(path.join(relWt, '.git'), 'gitdir: ../.git/worktrees/wt\n', 'utf8');
+
+    const relWtMirror = path.join(relWt, 'docs', 'mirror.canvas.json');
+    const relWtBaseline = path.join(relRepo, '.git', 'worktrees', 'wt', 'idea-canvas-sync-r6-git.sha256');
+    const relCheck = await runTool('canvas_sync_mirror', { mirrorPath: relWtMirror, direction: 'check' }, cfg);
+    expect(relCheck.alignment).toBe('same');
+    const relPull = await runTool('canvas_sync_mirror', { mirrorPath: relWtMirror, direction: 'pull' }, cfg);
+    expect(relPull.alignment).toBe('same');
+    expect(fs.lstatSync(relWtBaseline).isFile()).toBe(true);
+
+    const updatedMirror = JSON.parse(fs.readFileSync(relWtMirror, 'utf8'));
+    updatedMirror.boards[0].nodes[0].title = '根-相对worktree推送';
+    fs.writeFileSync(relWtMirror, JSON.stringify(updatedMirror, null, 2), 'utf8');
+    const relPush = await runTool('canvas_sync_mirror', { mirrorPath: relWtMirror, direction: 'push' }, cfg);
+    expect(relPush.synced).toBe(true);
+    expect(relPush.direction).toBe('push');
+    const afterPush = await runTool('canvas_get_cards', { boardId: 'r6-git', cardIds: ['home'] }, cfg);
+    expect(afterPush.cards[0].title).toBe('根-相对worktree推送');
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}, 20000);

@@ -1372,3 +1372,113 @@ test('CanvasExport centers pill titles in SVG/PNG while keeping note text left-a
   expect(drawCalls.find((c) => c.text === '左对齐标题')).toMatchObject({ textAlign: 'left', x: 316 });
   expect(drawCalls.find((c) => c.text === '左对齐正文')).toMatchObject({ textAlign: 'left', x: 316 });
 });
+
+test('CanvasViews.adoptAsChildren removes stale link parent edge and dropParentCandidate supports padded hit & skips current parent', () => {
+  const viewsSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/06-views.js', import.meta.url)), 'utf8');
+  const inputSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/11-input-and-startup.js', import.meta.url)), 'utf8');
+  const nodes = [
+    { id: 'root', x: 0, y: 100, w: 160, h: 44, tone: 'topic', title: '根', body: '' },
+    { id: 'grid', x: 300, y: 0, w: 248, h: 140, tone: 'idea', title: '爬格子', body: '正文' },
+    { id: 'struct', x: 300, y: 200, w: 88, h: 38, tone: 'idea', title: '结构', body: '' },
+    { id: 'other', x: 0, y: 360, w: 120, h: 44, tone: 'idea', title: '旁支', body: '' },
+  ];
+  const edges = [
+    { id: 'e-grid', from: 'root', to: 'grid', kind: 'link', label: '' },
+    { id: 'e-struct', from: 'root', to: 'struct', kind: 'link', label: '' },
+    { id: 'e-xref', from: 'other', to: 'grid', kind: 'link', label: '参考' },
+  ];
+  const currentBoard = { id: 'b1', name: 'T', view: null, nodes, edges, settings: CanvasData.newSettings() };
+  let hierarchy = CanvasLayout.tree(nodes, edges);
+  const visibility = { hidden: new Set(), dimmed: new Set() };
+  const cardRect = (n) => ({ x: n.x, y: n.y, w: n.w, h: n.h, id: n.id });
+  const nodeBy = (id) => nodes.find((n) => n.id === id) || null;
+  const boundsOf = (list) => {
+    const rects = list.map(cardRect);
+    if (!rects.length) return null;
+    const left = Math.min(...rects.map((r) => r.x)), top = Math.min(...rects.map((r) => r.y));
+    const right = Math.max(...rects.map((r) => r.x + r.w)), bottom = Math.max(...rects.map((r) => r.y + r.h));
+    return { left, top, right, bottom, w: right - left, h: bottom - top };
+  };
+  const cardIndex = new Map(nodes.map((n) => [n.id, { element: { hidden: false, dataset: { card: n.id } } }]));
+  const CanvasViews = new Function('ctx', `with(ctx){\n${viewsSrc}\nreturn CanvasViews;\n}`)({
+    document: { documentElement: { dataset: { chrome: 'light' } }, activeElement: null, querySelector: () => null, querySelectorAll: () => [] },
+    $: () => null, controls: {}, board: () => currentBoard,
+    get hierarchy() { return hierarchy; }, get visibility() { return visibility; },
+    cardRect, cardIndex, nodeBy, noteIds: () => [], setSelected() {}, boundsOf,
+    coordinate: (v) => Math.round(v * 100) / 100, camera: { x: 0, y: 0, scale: 1 },
+    applyChange: (fn) => { fn(); hierarchy = CanvasLayout.tree(currentBoard.nodes, currentBoard.edges); },
+    render() {}, CanvasLayout, CanvasData, CanvasInspector: { close() {} },
+    icon: () => '', toast() {}, focusCanvas() {}, animateCamera() {}, fitNodes() {},
+    capturePositions: () => new Map(), animatePositions() {}, layoutAnchor: () => null,
+    titleOf: (n) => n.title, viewport: { classList: { remove() {}, contains: () => false, toggle() {} } }, scheduleMap() {},
+  });
+
+  // Before reparent: test dropParentCandidate hit logic (exact, padded fallback, and existing-parent skip)
+  const fnStart = inputSrc.indexOf('function dropParentCandidate(active, event) {');
+  const fnEnd = inputSrc.indexOf('\nfunction setDropParent(', fnStart);
+  const dropParentCandidateSrc = inputSrc.slice(fnStart, fnEnd);
+  let domHits = [];
+  const dropParentCandidate = new Function('ctx', `with(ctx){\n${dropParentCandidateSrc}\nreturn dropParentCandidate;\n}`)({
+    CanvasLayout, hierarchy, cardIndex, nodeBy, visibility, cardRect,
+    camera: { x: 0, y: 0, scale: 0.8 },
+    point: (e) => ({ x: e.clientX, y: e.clientY }),
+    worldPoint: (p) => ({ x: p.x / 0.8, y: p.y / 0.8 }),
+    document: { elementsFromPoint: () => domHits },
+  });
+
+  const active = { nodes: new Map([['grid', nodeBy('grid')]]) };
+  // Near-miss 8px below the small 'struct' pill (world y = 238 + 8 = 246 -> client y = 196.8)
+  domHits = [{ closest: () => ({ dataset: { card: 'grid' } }) }];
+  expect(dropParentCandidate(active, { clientX: 344 * 0.8, clientY: 246 * 0.8 })).toBe('struct');
+  // Hovering directly over existing parent 'root' returns null (not eligible)
+  domHits = [{ closest: () => ({ dataset: { card: 'root' } }) }];
+  expect(dropParentCandidate(active, { clientX: 80 * 0.8, clientY: 120 * 0.8 })).toBeNull();
+
+  // Reparent 'grid' under 'struct': stale 'root -> grid' link edge must be removed, cross-branch 'other -> grid' preserved
+  const adopted = CanvasViews.adoptAsChildren(['grid'], 'struct', new Map([['grid', { x: 300, y: 200 }]]));
+  expect(adopted).toBe(true);
+  expect(currentBoard.edges.some((e) => e.from === 'root' && e.to === 'grid')).toBe(false);
+  expect(currentBoard.edges.some((e) => e.from === 'struct' && e.to === 'grid' && e.kind === 'branch')).toBe(true);
+  expect(currentBoard.edges.some((e) => e.from === 'other' && e.to === 'grid' && e.kind === 'link')).toBe(true);
+});
+
+test('toneSpecs covers CanvasData.tone with unique 1-5 shortcuts and bundled UI removes bare tone dots', () => {
+  const syncSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/03-workspace-sync.js', import.meta.url)), 'utf8');
+  const toneStart = syncSrc.indexOf('const toneSpecs =');
+  const toneEnd = syncSrc.indexOf('const modKey =', toneStart);
+  const { toneSpecs, toneSpecBy } = new Function(`${syncSrc.slice(toneStart, toneEnd)}\nreturn { toneSpecs, toneSpecBy };`)();
+
+  const dataToneKeys = Object.keys(CanvasData.tone);
+  expect(toneSpecs.map((spec) => spec.id)).toEqual(dataToneKeys);
+  expect(toneSpecs.map((spec) => spec.key)).toEqual(['1', '2', '3', '4', '5']);
+  for (const spec of toneSpecs) {
+    expect(spec.label.trim().length).toBeGreaterThan(0);
+    expect(spec.desc.trim().length).toBeGreaterThan(0);
+    expect(toneSpecBy.get(spec.id)).toEqual(spec);
+  }
+
+  const srcDir = fileURLToPath(new URL('../src', import.meta.url));
+  const srcFiles = [
+    fileURLToPath(new URL('../src/index.html', import.meta.url)),
+    ...fs.readdirSync(`${srcDir}/styles`).map((name) => `${srcDir}/styles/${name}`),
+    ...fs.readdirSync(`${srcDir}/scripts`).map((name) => `${srcDir}/scripts/${name}`),
+  ];
+  const legacyClasses = ['selection-tone-dot', 'inline-tone-dot', 'context-tone-dot', 'selection-tones', 'context-tone-dots'];
+  for (const file of srcFiles) {
+    const content = fs.readFileSync(file, 'utf8');
+    for (const legacyClass of legacyClasses) {
+      expect(content).not.toContain(legacyClass);
+    }
+  }
+
+  const bundleHtml = fs.readFileSync(fileURLToPath(new URL('../想法画布.html', import.meta.url)), 'utf8');
+  for (const legacyClass of legacyClasses) {
+    expect(bundleHtml).not.toContain(legacyClass);
+  }
+  expect(bundleHtml).toContain('id="tone-menu-btn"');
+  expect(bundleHtml).toContain('id="tone-popover"');
+  expect(bundleHtml).toContain('id="selection-tone-divider"');
+  expect(bundleHtml).toContain('.tone-swatch');
+  expect(bundleHtml).toContain('.context-tone-pill');
+  expect(bundleHtml).toContain('.inline-tone-popover');
+});

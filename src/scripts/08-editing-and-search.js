@@ -885,6 +885,7 @@ function finishInline(options = {}) {
   const active = inlineEdit;
   if (!active) return;
   active.clearSuppress?.();
+  active.cleanupTonePopover?.();
   syncInline();
   inlineEdit = null;
   active.element.classList.remove('is-editing');
@@ -915,6 +916,7 @@ function cancelInline() {
   if (!active) return;
   active.clearSuppress?.();
   if (active.isNew) {
+    active.cleanupTonePopover?.();
     inlineEdit = null;
     cardSizes.unobserve(active.element);
     active.element.remove();
@@ -972,24 +974,84 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
 
   const toolbar = document.createElement('div');
   toolbar.className = 'inline-toolbar';
-  const toneDots = Object.entries(CanvasData.tone).map(([key, info]) => {
-    const dot = document.createElement('button');
-    dot.type = 'button';
-    dot.className = 'inline-tone-dot';
-    dot.title = '类型：' + info.label;
-    dot.setAttribute('aria-label', info.label);
-    dot.setAttribute('aria-pressed', String(key === node.tone));
-    dot.style.background = colors[key];
-    dot.addEventListener('mousedown', e => e.preventDefault());
-    dot.addEventListener('click', () => {
+  const toneWrap = document.createElement('div');
+  toneWrap.className = 'inline-tone-wrap';
+  const toneBtn = document.createElement('button');
+  toneBtn.type = 'button';
+  toneBtn.className = 'tone-trigger';
+  toneBtn.title = '切换卡片类型';
+  toneBtn.setAttribute('aria-haspopup', 'menu');
+  toneBtn.setAttribute('aria-expanded', 'false');
+  const toneSwatch = createToneSwatch(node.tone);
+  const toneLabel = document.createElement('span');
+  toneLabel.className = 'tone-trigger-label';
+  const toneChevron = document.createElement('span');
+  toneChevron.innerHTML = '<svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>';
+  toneBtn.append(toneSwatch, toneLabel, toneChevron.firstElementChild);
+
+  const inlineTonePopover = document.createElement('div');
+  inlineTonePopover.className = 'inline-tone-popover';
+  inlineTonePopover.setAttribute('role', 'menu');
+  inlineTonePopover.setAttribute('aria-label', '切换卡片类型');
+  inlineTonePopover.hidden = true;
+  const inlineToneTitle = document.createElement('div');
+  inlineToneTitle.className = 'menu-title';
+  inlineToneTitle.textContent = '卡片类型';
+
+  const paintInlineTone = toneId => {
+    const label = toneSpecBy.get(toneId)?.label || '想法';
+    toneSwatch.dataset.tone = toneId;
+    toneLabel.textContent = label;
+    toneBtn.dataset.tone = toneId;
+    toneBtn.setAttribute('aria-label', '切换卡片类型 · 当前：' + label);
+    for (const opt of inlineTonePopover.querySelectorAll('[data-tone-option]')) {
+      opt.setAttribute('aria-checked', String(opt.dataset.toneOption === toneId));
+    }
+  };
+
+  const closeTonePopover = () => {
+    if (inlineTonePopover.hidden) return;
+    const hadFocus = inlineTonePopover.contains(document.activeElement);
+    inlineTonePopover.hidden = true;
+    inlineTonePopover.classList.remove('is-below');
+    toneBtn.setAttribute('aria-expanded', 'false');
+    if (hadFocus) toneBtn.focus({ preventScroll: true });
+  };
+
+  const inlineToneOptions = toneSpecs.map(spec => {
+    const opt = createToneOption(spec, { showShortcut: false, checked: spec.id === node.tone });
+    opt.addEventListener('click', () => {
       if (!inlineEdit) return;
-      inlineEdit.tone = key;
-      view.element.dataset.tone = key;
-      for (const btn of toneDots) btn.setAttribute('aria-pressed', String(btn === dot));
+      inlineEdit.tone = spec.id;
+      view.element.dataset.tone = spec.id;
+      paintInlineTone(spec.id);
+      closeTonePopover();
       syncInline();
     });
-    return dot;
+    return opt;
   });
+  inlineTonePopover.append(inlineToneTitle, ...inlineToneOptions);
+  paintInlineTone(node.tone);
+
+  toneBtn.addEventListener('mousedown', e => e.preventDefault());
+  inlineTonePopover.addEventListener('mousedown', e => e.preventDefault());
+  toneBtn.addEventListener('click', () => {
+    if (!inlineTonePopover.hidden) {
+      closeTonePopover();
+      return;
+    }
+    inlineTonePopover.classList.toggle('is-below', toolbar.getBoundingClientRect().top < 260);
+    inlineTonePopover.hidden = false;
+    toneBtn.setAttribute('aria-expanded', 'true');
+  });
+  toneWrap.append(toneBtn, inlineTonePopover);
+
+  const onElementInteract = e => {
+    if (!toneWrap.contains(e.target)) closeTonePopover();
+  };
+  view.element.addEventListener('pointerdown', onElementInteract);
+  view.element.addEventListener('click', onElementInteract);
+
   const mkFmtBtn = (label, title, onClick, inner) => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -1025,7 +1087,7 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
   };
 
   toolbar.append(
-    ...toneDots,
+    toneWrap,
     Object.assign(document.createElement('span'), { className: 'separator' }),
     mkFmtBtn('B', '加粗', () => { bodyEditor.focus(); document.execCommand('bold'); editInlineBody(); }, '<strong>B</strong>'),
     mkFmtBtn('列表', '项目符号', () => { bodyEditor.focus(); document.execCommand('insertUnorderedList'); editInlineBody(); }, icon('bullets')),
@@ -1051,6 +1113,13 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
     node, isNew, parent, tone: node.tone, element: view.element,
     toolbar, titleInput, bodyEditor, hint, checkpointed: false, bodyChanged: false,
     clearSuppress: null,
+    toneMenuOpen: () => !inlineTonePopover.hidden,
+    closeTonePopover,
+    cleanupTonePopover: () => {
+      closeTonePopover();
+      view.element.removeEventListener('pointerdown', onElementInteract);
+      view.element.removeEventListener('click', onElementInteract);
+    },
   };
   renderSelection();
 
@@ -1109,6 +1178,10 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
       finishInline();
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      if (!inlineTonePopover.hidden) {
+        closeTonePopover();
+        return;
+      }
       cancelInline();
     }
   });
@@ -1131,6 +1204,10 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
       finishInline();
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      if (!inlineTonePopover.hidden) {
+        closeTonePopover();
+        return;
+      }
       cancelInline();
     } else if (e.key === 'Tab' && !e.shiftKey) {
       e.preventDefault();

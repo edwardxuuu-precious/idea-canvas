@@ -846,3 +846,54 @@ test('MCP handles orderless UI cards, link roundtrip, non-root layout.rootId, ca
     fs.rmSync(cfg.dataDir, { recursive: true, force: true });
   }
 }, 15000);
+
+test('MCP canvas_upsert_cards removes stale link parent edge when reparenting and preserves unrelated links', async () => {
+  const cfg = makeTempEnv();
+  try {
+    const ws = {
+      version: 3,
+      activeId: 'b1',
+      boards: [
+        {
+          id: 'b1',
+          name: '测试画布',
+          view: null,
+          nodes: [
+            { id: 'root', x: 0, y: 100, w: 160, h: 44, tone: 'topic', title: '根', body: '' },
+            { id: 'grid', x: 300, y: 0, w: 248, h: 140, tone: 'idea', title: '爬格子', body: '' },
+            { id: 'struct', x: 300, y: 200, w: 88, h: 38, tone: 'idea', title: '结构', body: '' },
+            { id: 'other', x: 0, y: 360, w: 120, h: 44, tone: 'idea', title: '旁支', body: '' },
+          ],
+          edges: [
+            { id: 'e-grid', from: 'root', to: 'grid', kind: 'link', label: '' },
+            { id: 'e-struct', from: 'root', to: 'struct', kind: 'link', label: '' },
+            { id: 'e-xref', from: 'other', to: 'grid', kind: 'link', label: '参考' },
+          ],
+          settings: {
+            layout: { mode: 'double', nodeGap: 24, levelGap: 76, rootId: null, rows: 'status', columns: 'tone' },
+            guides: [],
+            appearance: { background: '#f8f9fb', grid: 'none', gridColor: '#94a3b8', gridSize: 24, accent: '#0f766e', card: {}, branch: {}, link: {} },
+            statuses: [],
+            tags: [],
+            folded: [],
+            singleBranch: false,
+            detail: 'full',
+            frames: [],
+          },
+        },
+      ],
+      themes: [],
+    };
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    fs.writeFileSync(dataPath, JSON.stringify(ws), 'utf8');
+
+    await runTool('canvas_upsert_cards', { boardId: 'b1', cards: [{ id: 'grid', parentId: 'struct' }] }, cfg);
+    const saved = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    const edges = saved.boards[0].edges;
+    expect(edges.some((e) => e.from === 'root' && e.to === 'grid')).toBe(false);
+    expect(edges.some((e) => e.from === 'struct' && e.to === 'grid' && e.kind === 'branch')).toBe(true);
+    expect(edges.some((e) => e.from === 'other' && e.to === 'grid' && e.kind === 'link')).toBe(true);
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+});

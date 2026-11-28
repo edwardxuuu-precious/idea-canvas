@@ -1308,8 +1308,11 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           if (wouldCreateCycle(parentId, childId)) {
             throw new CanvasToolError(`连线 ${parentId} -> ${childId} 会形成环。`, 'cycle_detected');
           }
-          // Remove existing incoming branch edge to childId if moving parent
-          board.edges = board.edges.filter((e) => !(e.kind === 'branch' && e.to === childId && e.from !== parentId));
+          const oldTreeParent = buildOutlineTree(board).parentOf.get(childId) ?? null;
+          // Remove existing incoming branch edge (or link edge acting as tree parent) to childId if moving parent
+          board.edges = board.edges.filter(
+            (e) => !(e.to === childId && e.from !== parentId && (e.kind === 'branch' || (e.kind === 'link' && e.from === oldTreeParent))),
+          );
           const existsSame = board.edges.some((e) => e.kind === 'branch' && e.from === parentId && e.to === childId);
           if (!existsSame) {
             const existingPair = board.edges.find(

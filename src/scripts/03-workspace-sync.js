@@ -30,6 +30,14 @@ const searchInput = $('#search-input');
 const searchResults = $('#search-results');
 const svgNS = 'http://www.w3.org/2000/svg';
 const colors = { topic: '#1f4238', idea: '#0f766e', question: '#7c3aed', action: '#b45309', reference: '#2563eb' };
+const toneSpecs = [
+  { id: 'topic', label: '主题', desc: '深色章节主节点', key: '1' },
+  { id: 'idea', label: '想法', desc: '普通观点与笔记', key: '2' },
+  { id: 'question', label: '问题', desc: '待验证的疑问', key: '3' },
+  { id: 'action', label: '行动', desc: '待办与下一步', key: '4' },
+  { id: 'reference', label: '素材', desc: '引用与参考资料', key: '5' },
+];
+const toneSpecBy = new Map(toneSpecs.map(spec => [spec.id, spec]));
 const modKey = /Mac|iP(ad|hone|od)/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 const cardIndex = new Map();
 const edgeIndex = new Map();
@@ -62,6 +70,40 @@ const history = new Map();
 const touches = new Map();
 const noSelection = () => ({ kind: 'cards', ids: new Set() });
 const icon = name => '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+function createToneSwatch(toneId, large = false) {
+  const swatch = document.createElement('span');
+  swatch.className = large ? 'tone-swatch is-lg' : 'tone-swatch';
+  swatch.dataset.tone = toneId;
+  swatch.setAttribute('aria-hidden', 'true');
+  return swatch;
+}
+function createToneOption(spec, { showShortcut = true, checked = false } = {}) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'tone-option';
+  btn.dataset.toneOption = spec.id;
+  btn.setAttribute('role', 'menuitemradio');
+  btn.setAttribute('aria-checked', String(checked));
+  const copy = document.createElement('span');
+  copy.className = 'tone-option-copy';
+  const title = document.createElement('span');
+  title.className = 'tone-option-title';
+  title.textContent = spec.label;
+  const desc = document.createElement('span');
+  desc.className = 'tone-option-desc';
+  desc.textContent = spec.desc;
+  copy.append(title, desc);
+  btn.append(createToneSwatch(spec.id, true), copy);
+  if (showShortcut && spec.key) {
+    const kbd = document.createElement('kbd');
+    kbd.textContent = spec.key;
+    btn.append(kbd);
+  }
+  const checkWrap = document.createElement('span');
+  checkWrap.innerHTML = '<svg class="icon tone-option-check" aria-hidden="true"><use href="#i-check"/></svg>';
+  btn.append(checkWrap.firstElementChild);
+  return btn;
+}
 const clamp = (number, low, high) => Math.max(low, Math.min(high, number));
 const coordinate = value => clamp(value, -1e9, 1e9);
 const titleOf = node => node.title.trim() || '未命名卡片';

@@ -598,7 +598,7 @@ const CanvasViews = (() => {
     const oldParent = tree.parent.get(source);
     if (oldParent && oldParent !== newParent) {
       current.edges = current.edges.filter(edge =>
-        !(edge.from === oldParent && edge.to === source && (edge.kind === 'branch' || !newParent)));
+        !(edge.from === oldParent && edge.to === source && (edge.kind === 'branch' || edge.kind === 'link')));
     }
     if (newParent && oldParent !== newParent) {
       const existing = current.edges.find(edge =>

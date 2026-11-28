@@ -6,6 +6,30 @@
 
 ---
 
+## [2.2.6] (Build 24) - 2026-11-28
+
+重构纯标题与空卡胶囊排版为 CSS 自适应居中布局，统一替换裸色点为语义化卡片类型下拉切换器，并修复拖拽改挂父节点与旧关系连线清理问题。
+
+### 更新与修复清单（更新了什么 / 为什么更新 / 具体做了什么）
+
+1. **胶囊标题居中、封面图居中与导出对齐同步（[src/styles/03-cards.css](src/styles/03-cards.css)、[src/styles/05-panels.css](src/styles/05-panels.css)、[src/styles/06-editing-and-menus.css](src/styles/06-editing-and-menus.css)、[src/scripts/03-workspace-sync.js](src/scripts/03-workspace-sync.js)、[src/scripts/07-render.js](src/scripts/07-render.js)、[src/scripts/09-export.js](src/scripts/09-export.js)）**
+   - **为什么**：原先 `compactCardSize()` 按偏宽的固定字符像素估算胶囊宽度，且 `.card[data-profile="title"]` 保持左对齐，导致主题与纯标题胶囊右侧留出大片空白；窄封面图靠左对齐；SVG/PNG 导出未读取居中对齐属性。
+   - **做了什么**：删除 JS 宽度估算 `compactCardSize()`，改为 CSS `width: max-content` 配合 `min-width`/`max-width: 254px`/`min-height` 与水平垂直居中；纯标题带状态圆点采用对称 `padding-inline: 32px` 保持视觉居中；带元信息芯片的纯标题卡自动转为 `14px` 圆角矩形避免裁切；远景 `.card-glance` 与 `.card-cover` 同步居中；`CanvasExport.textShape` 读取 `textAlign` 并在 SVG（`text-anchor="middle"`）和 PNG（`ctx.textAlign = 'center'`）同步居中绘制。
+2. **统一语义化卡片类型切换器（[src/index.html](src/index.html)、[src/styles/06-editing-and-menus.css](src/styles/06-editing-and-menus.css)、[src/scripts/03-workspace-sync.js](src/scripts/03-workspace-sync.js)、[src/scripts/07-render.js](src/scripts/07-render.js)、[src/scripts/08-editing-and-search.js](src/scripts/08-editing-and-search.js)、[src/scripts/11-input-and-startup.js](src/scripts/11-input-and-startup.js)）**
+   - **为什么**：选中悬浮条、原位编辑条与右键菜单的 5 个无文字圆点容易被误认为调色盘，且深绿主题点与青绿想法点难以区分。
+   - **做了什么**：新增单一类型元信息表 `toneSpecs`，悬浮条与原位编辑条改为带迷你卡片样式缩略图（实心深色胶囊 vs 彩色左竖条白卡）的紧凑下拉胶囊与带用途说明的弹层菜单，右键菜单改为 5 枚带文字胶囊，选中卡片时支持数字键 `1`–`5` 一步切换类型并跳过无变更撤销点。
+3. **拖拽改挂父节点命中容差与旧关系边清理（[src/styles/03-cards.css](src/styles/03-cards.css)、[src/scripts/06-views.js](src/scripts/06-views.js)、[src/scripts/11-input-and-startup.js](src/scripts/11-input-and-startup.js)、[mcp/idea-canvas-mcp.mjs](mcp/idea-canvas-mcp.mjs)）**
+   - **为什么**：拖拽经过小胶囊时容易因像素未完全命中而无法触发改挂，且由旧 `link` 边充当树父子关系的卡片在改挂新父节点后会残留旧连线。
+   - **做了什么**：为 `dropParentCandidate` 增加缩放自适应边界容差、跳过当前已有父节点并缩短悬停等待至 `120ms`；拖拽卡片降低不透明度并提升目标父卡层级；前端 `adoptAsChildren` 与 MCP `canvas_upsert_cards` 改挂父节点时同步清理充当旧树父边的 `link` 连线，同时保留跨分支普通引用连线。
+
+- **验证与回归测试**
+  - `bun test` 扩至 **38 条用例、21,775 次断言**，全部通过；浏览器实测验证 8 类卡片居中误差与 7 项类型切换交互全部通过。
+- **版本标记与备份**
+  - Git 提交及标签：`v2.2.6`
+  - 备份归档目录：`dist/releases/v2.2.6-b24/`
+
+---
+
 ## [2.2.5] (Build 23) - 2026-11-27
 
 完成全栈三路并行对抗代码审计（前端 + macOS Swift 宿主 + MCP 与三端契约），复现并一次性根治全部 20 项交互、WebKit 渲染、导出、崩溃退出与 MCP 数据契约缺陷。

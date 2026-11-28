@@ -327,13 +327,38 @@ function movePointer(event) {
 }
 
 function dropParentCandidate(active, event) {
-  active.blockedParents ??= new Set([...active.nodes.keys()].flatMap(id => CanvasLayout.subtree(hierarchy, id)));
+  if (!active.blockedParents) {
+    const draggedIds = [...active.nodes.keys()];
+    active.blockedParents = new Set(draggedIds.flatMap(id => CanvasLayout.subtree(hierarchy, id)));
+    active.dragRoots = draggedIds.filter(id => !active.nodes.has(hierarchy.parent.get(id)));
+  }
+  const eligible = id => !!id
+    && !active.nodes.has(id)
+    && !active.blockedParents.has(id)
+    && !active.dragRoots.every(rootId => hierarchy.parent.get(rootId) === id);
   for (const element of document.elementsFromPoint(event.clientX, event.clientY)) {
     const id = element.closest?.('[data-card]')?.dataset.card;
     if (!id || active.nodes.has(id)) continue;
-    return active.blockedParents.has(id) ? null : id;
+    return eligible(id) ? id : null;
   }
-  return null;
+  const worldPt = worldPoint(point(event));
+  const pad = Math.min(14, 10 / Math.max(camera.scale, 0.25));
+  let bestId = null;
+  let bestDist = Infinity;
+  for (const [id, view] of cardIndex) {
+    if (!eligible(id) || view.element.hidden) continue;
+    const node = nodeBy(id);
+    if (!node || visibility.hidden.has(id)) continue;
+    const rect = cardRect(node);
+    if (worldPt.x < rect.x - pad || worldPt.x > rect.x + rect.w + pad
+      || worldPt.y < rect.y - pad || worldPt.y > rect.y + rect.h + pad) continue;
+    const dist = Math.hypot(worldPt.x - (rect.x + rect.w / 2), worldPt.y - (rect.y + rect.h / 2));
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestId = id;
+    }
+  }
+  return bestId;
 }
 
 function setDropParent(active, id) {
@@ -351,7 +376,7 @@ function trackDropParent(active, event) {
   setDropParent(active, null);
   if (id) active.hoverTimer = setTimeout(() => {
     if (gesture === active && active.hoverParent === id) setDropParent(active, id);
-  }, 350);
+  }, 120);
 }
 
 function clearDropParent(active) {
@@ -612,6 +637,7 @@ const action = {
   boards: () => togglePopover('boards'),
   files: () => togglePopover('files'),
   search: () => togglePopover('search'),
+  'tone-menu': () => toggleSelectionSubPopover('tone'),
   'align-menu': () => toggleSelectionSubPopover('align'),
   'selection-more': () => toggleSelectionSubPopover('more'),
   'new-card': () => { dismissIdleTip(); openInline(blankCard(), { isNew: true }); },
@@ -724,8 +750,14 @@ function runAction(name, run = action[name]) {
   if (inlineEdit && name !== 'undo' && name !== 'redo' && name !== 'new-card') finishInline({ keepFocus: true });
   if (layoutDraft && !layoutSafeActions.has(name)) cancelLayout();
   if (openPopover && !['boards', 'files', 'search'].includes(name)) closePopover();
-  if (openSelectionSubPopover && !['align-menu', 'selection-more'].includes(name)) closeSelectionSubPopovers();
+  if (openSelectionSubPopover && !['tone-menu', 'align-menu', 'selection-more'].includes(name)) closeSelectionSubPopovers();
   run();
+}
+
+function setNodesTone(nodes, toneId) {
+  if (!nodes.length || nodes.every(n => n.tone === toneId)) return false;
+  applyChange(() => { for (const n of nodes) n.tone = toneId; });
+  return true;
 }
 
 function closeContextMenu() {
@@ -764,6 +796,7 @@ function openContextMenu(event) {
   if (modalOpen() || layoutDraft || inlineEdit) return;
   event.preventDefault();
   closePopover();
+  closeSelectionSubPopovers();
   closeContextMenu();
   const cardId = event.target.closest('[data-card]')?.dataset.card;
   const edgeId = event.target.closest('[data-edge]')?.dataset.edge;
@@ -787,30 +820,32 @@ function openContextMenu(event) {
       addContextItem('添加同级卡片', () => addBranch(true), { shortcut: 'Enter' });
       addContextDivider();
     }
-    const toneRow = document.createElement('div');
-    toneRow.className = 'context-tones';
-    const toneLabel = document.createElement('span');
-    toneLabel.className = 'context-tones-label';
-    toneLabel.textContent = '卡片类型';
-    const dots = document.createElement('div');
-    dots.className = 'context-tone-dots';
-    const commonTone = selectedNodes.every(n => n.tone === selectedNodes[0].tone) ? selectedNodes[0].tone : '';
-    for (const [key, info] of Object.entries(CanvasData.tone)) {
-      const dot = document.createElement('button');
-      dot.type = 'button';
-      dot.className = 'context-tone-dot';
-      dot.title = info.label;
-      dot.setAttribute('aria-label', info.label);
-      dot.setAttribute('aria-pressed', String(key === commonTone));
-      dot.style.background = colors[key];
-      dot.addEventListener('click', () => {
+    const toneTitle = document.createElement('div');
+    toneTitle.className = 'menu-title';
+    toneTitle.textContent = '卡片类型';
+    const toneGrid = document.createElement('div');
+    toneGrid.className = 'context-tone-grid';
+    toneGrid.setAttribute('role', 'group');
+    toneGrid.setAttribute('aria-label', '卡片类型');
+    const commonTone = selectedNodes.length && selectedNodes.every(n => n.tone === selectedNodes[0].tone) ? selectedNodes[0].tone : '';
+    for (const spec of toneSpecs) {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'context-tone-pill';
+      pill.dataset.contextTone = spec.id;
+      pill.title = `${spec.label} · ${spec.desc} (${spec.key})`;
+      pill.setAttribute('aria-pressed', String(spec.id === commonTone));
+      const label = document.createElement('span');
+      label.textContent = spec.label;
+      pill.append(createToneSwatch(spec.id), label);
+      pill.addEventListener('click', () => {
         closeContextMenu();
-        applyChange(() => { for (const n of selectedNodes) n.tone = key; });
+        setNodesTone(selectedNodes, spec.id);
+        focusCanvas();
       });
-      dots.append(dot);
+      toneGrid.append(pill);
     }
-    toneRow.append(toneLabel, dots);
-    contextMenu.append(toneRow);
+    contextMenu.append(toneTitle, toneGrid);
     addContextDivider();
     if (!hasSubBoard) addContextItem('提取为子画布', extractToSubBoard);
     addContextItem('复制为 Markdown（给 AI）', copySelectionAsMarkdown, { shortcut: modKey + '⇧C' });
@@ -1068,6 +1103,7 @@ for (const type of ['pointerup', 'pointercancel']) {
 
 const isTextInputEl = el => !!el?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
 const hasSelectedText = () => !!window.getSelection()?.toString();
+const toneByKey = new Map(toneSpecs.map(spec => [spec.key, spec.id]));
 
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.keyCode === 229) return;
@@ -1097,6 +1133,10 @@ document.addEventListener('keydown', event => {
   if (inlineEdit) {
     if (key === 'escape') {
       event.preventDefault();
+      if (inlineEdit.toneMenuOpen?.()) {
+        inlineEdit.closeTonePopover();
+        return;
+      }
       cancelInline();
     }
     return;
@@ -1171,6 +1211,15 @@ document.addEventListener('keydown', event => {
       event.preventDefault();
       lastKeyClip = { name: 'select-all', at: performance.now() };
       setSelected(board().nodes.filter(node => !visibility.hidden.has(node.id)).map(node => node.id));
+    }
+    return;
+  }
+  if (!event.altKey && !event.repeat && !openPopover && contextMenu.hidden && toneByKey.has(event.key) && noteIds().length > 0) {
+    event.preventDefault();
+    setNodesTone(noteIds().map(nodeBy).filter(Boolean), toneByKey.get(event.key));
+    if (openSelectionSubPopover === 'tone') {
+      closeSelectionSubPopovers();
+      focusCanvas();
     }
     return;
   }
@@ -1293,23 +1342,20 @@ const toneButtons = Object.entries(CanvasData.tone).map(([id, { label }]) => {
   return tone;
 });
 $('#tone-options').append(...toneButtons);
-const quickToneButtons = Object.entries(CanvasData.tone).map(([id, { label }]) => {
-  const dot = document.createElement('button');
-  dot.type = 'button';
-  dot.className = 'selection-tone-dot';
-  dot.dataset.quickTone = id;
-  dot.title = '切换为' + label;
-  dot.setAttribute('aria-label', '切换为' + label);
-  dot.style.background = colors[id];
-  dot.addEventListener('click', () => {
+const tonePopoverTitle = document.createElement('div');
+tonePopoverTitle.className = 'menu-title';
+tonePopoverTitle.textContent = '卡片类型';
+const tonePopoverOptions = toneSpecs.map(spec => {
+  const opt = createToneOption(spec, { showShortcut: true });
+  opt.addEventListener('click', () => {
     const selectedNodes = noteIds().map(nodeBy).filter(Boolean);
-    if (!selectedNodes.length) return;
-    applyChange(() => { for (const n of selectedNodes) n.tone = id; });
+    setNodesTone(selectedNodes, spec.id);
+    closeSelectionSubPopovers();
     focusCanvas();
   });
-  return dot;
+  return opt;
 });
-$('#selection-tones').append(...quickToneButtons);
+$('#tone-popover').append(tonePopoverTitle, ...tonePopoverOptions);
 
 document.addEventListener('copy', event => {
   if (modalOpen() || inlineEdit || layoutDraft) return;

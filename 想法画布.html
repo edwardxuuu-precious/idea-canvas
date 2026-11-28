@@ -280,10 +280,11 @@ svg { display: block; }
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06), 0 14px 26px -4px rgba(15, 23, 42, 0.09);
 }
 .card.is-dragging {
-  z-index: 5; cursor: grabbing; will-change: transform;
+  z-index: 5; cursor: grabbing; will-change: transform; opacity: 0.78;
   box-shadow: 0 16px 36px -6px rgba(15, 23, 42, 0.18), 0 4px 12px rgba(15, 23, 42, 0.08);
 }
 .card.is-drop-parent {
+  z-index: 6;
   border-color: var(--board-accent, var(--green));
   box-shadow: 0 0 0 2px var(--board-accent, var(--green)), 0 0 0 7px color-mix(in srgb, var(--board-accent, var(--green)) 18%, transparent), 0 14px 30px -6px rgba(15, 23, 42, 0.16);
 }
@@ -1191,14 +1192,6 @@ button.card-chip:hover, .card-chip.is-sources[aria-expanded="true"], .card-fold:
 .inline-toolbar .icon-btn { width: 28px; height: 28px; border-radius: 6px; }
 .inline-toolbar .icon { width: 15px; height: 15px; }
 .inline-toolbar .separator { width: 1px; height: 16px; background: var(--line); margin: 0 3px; }
-.inline-tone-dot, .selection-tone-dot, .context-tone-dot {
-  width: 15px; height: 15px; border-radius: 50%; border: 2px solid transparent; padding: 0;
-  cursor: pointer; flex: none; transition: transform .1s ease;
-}
-.inline-tone-dot:hover, .selection-tone-dot:hover, .context-tone-dot:hover { transform: scale(1.16); }
-.inline-tone-dot[aria-pressed="true"], .selection-tone-dot[aria-pressed="true"], .context-tone-dot[aria-pressed="true"] {
-  border-color: var(--ink); box-shadow: 0 0 0 1.5px var(--paper) inset;
-}
 .inline-title {
   width: 100%; flex: none; border: 0; border-bottom: 1px solid transparent; background: transparent;
   padding: 0; margin: 0 0 6px; font-size: 15.5px; line-height: 1.38; font-weight: 680;
@@ -1278,8 +1271,46 @@ button.card-chip:hover, .card-chip.is-sources[aria-expanded="true"], .card-fold:
 }
 .search-badge.is-board { background: var(--board-accent, var(--green)); color: #fff; }
 
-.selection-tones { display: inline-flex; align-items: center; gap: 5px; padding: 0 5px; }
 .selection-divider { width: 1px; height: 18px; background: var(--line); margin: 0 3px; flex: none; }
+.tone-swatch {
+  display: inline-block; flex: none; width: 14px; height: 11px; border-radius: 3px;
+  background: var(--paper); border: 1px solid var(--line);
+  box-shadow: inset 3.5px 0 0 var(--tone-color, var(--board-accent, #0f766e));
+}
+.tone-swatch[data-tone="topic"] {
+  border-radius: 999px; background: var(--topic-map, #1f4238);
+  border-color: color-mix(in srgb, var(--topic-map, #1f4238) 78%, #000); box-shadow: none;
+}
+:root[data-chrome="dark"] .tone-swatch[data-tone="topic"] {
+  border-color: color-mix(in srgb, var(--topic-accent, #6ee7b7) 40%, var(--topic-map, #1f4238));
+}
+.tone-swatch[data-tone="idea"] { --tone-color: #0f766e; }
+.tone-swatch[data-tone="question"] { --tone-color: #7c3aed; }
+.tone-swatch[data-tone="action"] { --tone-color: #b45309; }
+.tone-swatch[data-tone="reference"] { --tone-color: #2563eb; }
+:root[data-chrome="dark"] .tone-swatch[data-tone="idea"] { --tone-color: #10b981; }
+:root[data-chrome="dark"] .tone-swatch[data-tone="question"] { --tone-color: #a78bfa; }
+:root[data-chrome="dark"] .tone-swatch[data-tone="action"] { --tone-color: #f59e0b; }
+:root[data-chrome="dark"] .tone-swatch[data-tone="reference"] { --tone-color: #60a5fa; }
+.tone-swatch[data-tone="mixed"] {
+  background: linear-gradient(135deg, var(--topic-map, #1f4238) 0 48%, var(--paper) 48% 100%);
+  box-shadow: none;
+}
+.tone-swatch.is-lg {
+  width: 22px; height: 16px; border-radius: 4px;
+  box-shadow: inset 4.5px 0 0 var(--tone-color, var(--board-accent, #0f766e));
+}
+.tone-swatch.is-lg[data-tone="topic"] { border-radius: 999px; box-shadow: none; }
+.tone-trigger {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 7px 0 8px;
+  border-radius: 7px; font-size: 12px; font-weight: 600; color: var(--ink); white-space: nowrap;
+  transition: background .12s ease, color .12s ease;
+}
+.inline-toolbar .tone-trigger { height: 28px; padding: 0 6px 0 7px; border-radius: 6px; }
+.tone-trigger:hover, .tone-trigger[aria-expanded="true"] { background: var(--glass-hover); }
+.tone-trigger[aria-expanded="true"] { background: var(--green-light); color: var(--board-accent, var(--green)); }
+.tone-trigger .chevron { width: 12px; height: 12px; color: var(--muted); transition: transform .14s ease; }
+.tone-trigger[aria-expanded="true"] .chevron { transform: rotate(180deg); color: currentColor; }
 
 .context-menu {
   position: fixed; z-index: 30; min-width: 222px; max-width: 276px; max-height: calc(100dvh - 20px); overflow-y: auto; overscroll-behavior: contain; padding: 6px;
@@ -1288,9 +1319,16 @@ button.card-chip:hover, .card-chip.is-sources[aria-expanded="true"], .card-fold:
 }
 .context-menu .menu-item { min-height: 32px; padding: 5px 9px; font-size: 12.5px; }
 .context-menu .menu-item kbd { margin-left: auto; }
-.context-tones { display: flex; align-items: center; justify-content: space-between; padding: 5px 9px; gap: 6px; }
-.context-tones-label { font-size: 12px; color: var(--muted); }
-.context-tone-dots { display: flex; align-items: center; gap: 6px; }
+.context-tone-grid { display: flex; flex-wrap: wrap; gap: 5px; padding: 3px 8px 6px; }
+.context-tone-pill {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 2px 8px;
+  border-radius: 999px; border: 1px solid var(--line); background: var(--paper); color: var(--ink);
+  font-size: 11.5px; font-weight: 550; transition: background .1s ease, border-color .1s ease;
+}
+.context-tone-pill:hover, .context-tone-pill[aria-pressed="true"] {
+  background: var(--green-light); border-color: var(--board-accent, var(--green)); color: var(--ink);
+}
+.context-tone-pill[aria-pressed="true"] { font-weight: 640; }
 
 .card-source-popover {
   position: fixed; z-index: 38; width: min(360px, calc(100vw - 32px)); max-height: min(340px, 52dvh);
@@ -1302,15 +1340,45 @@ button.card-chip:hover, .card-chip.is-sources[aria-expanded="true"], .card-fold:
   position: fixed; z-index: 28; width: 224px; padding: 6px;
 }
 .selection-subpopover .menu-item { min-height: 32px; padding: 5px 9px; font-size: 12.5px; }
+.tone-popover { width: 244px; }
+.tone-option {
+  display: flex; align-items: center; gap: 9px; width: 100%; padding: 6px 8px; border-radius: 8px;
+  text-align: left; color: var(--ink); transition: background .1s ease;
+}
+.tone-option:hover { background: var(--glass-hover); }
+.tone-option[aria-checked="true"] { background: var(--green-light); }
+.tone-option-copy { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.tone-option-title { font-size: 12.5px; font-weight: 620; line-height: 1.25; color: var(--ink); }
+.tone-option-desc {
+  font-size: 11px; line-height: 1.25; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tone-option kbd { flex: none; font-size: 10.5px; padding: 1px 5px; }
+.tone-option-check { width: 14px; height: 14px; flex: none; color: var(--board-accent, var(--green)); opacity: 0; }
+.tone-option[aria-checked="true"] .tone-option-check { opacity: 1; }
+.inline-tone-wrap { position: relative; display: inline-flex; align-items: center; }
+.inline-tone-popover {
+  position: absolute; left: 0; bottom: calc(100% + 7px); z-index: 9; width: 236px; padding: 6px;
+  border-radius: 13px; background: var(--glass); backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%); border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-island);
+}
+.inline-tone-popover.is-below { bottom: auto; top: calc(100% + 7px); }
 .align-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
 .align-grid .menu-item { justify-content: flex-start; min-height: 30px; padding: 4px 8px; font-size: 12px; gap: 7px; }
 .align-grid .menu-item .icon { width: 14px; height: 14px; }
 @media (prefers-reduced-motion: no-preference) {
-  .popover:not([hidden]), .context-menu:not([hidden]), .card-source-popover:not([hidden]), .selection-tools:not([hidden]), .selection-subpopover:not([hidden]) {
+  .popover:not([hidden]), .context-menu:not([hidden]), .card-source-popover:not([hidden]), .selection-tools:not([hidden]), .selection-subpopover:not([hidden]), .inline-tone-popover:not([hidden]) {
     transition: opacity .14s cubic-bezier(.16, 1, .3, 1), scale .14s cubic-bezier(.16, 1, .3, 1), translate .14s cubic-bezier(.16, 1, .3, 1);
   }
   @starting-style {
     .popover:not([hidden]), .context-menu:not([hidden]), .card-source-popover:not([hidden]), .selection-tools:not([hidden]), .selection-subpopover:not([hidden]) {
+      opacity: 0; scale: .97; translate: 0 -4px;
+    }
+    .inline-tone-popover:not([hidden]) {
+      opacity: 0; scale: .97; translate: 0 4px;
+    }
+    .inline-tone-popover.is-below:not([hidden]) {
       opacity: 0; scale: .97; translate: 0 -4px;
     }
   }
@@ -1565,8 +1633,12 @@ a.source-popover-link:hover .source-popover-label { color: var(--board-accent, v
   <section class="popover card-source-popover" id="card-source-popover" role="dialog" aria-label="来源与补充说明" hidden></section>
   <div class="selection-tools" id="selection-tools" role="toolbar" aria-label="所选项目操作" hidden>
     <span class="selected-count" id="selected-count" hidden></span>
-    <div class="selection-tones" id="selection-tones" role="group" aria-label="快速切换卡片类型"></div>
-    <span class="selection-divider" aria-hidden="true"></span>
+    <button type="button" class="tone-trigger" id="tone-menu-btn" data-action="tone-menu" title="切换卡片类型 (1–5)" aria-label="切换卡片类型" aria-haspopup="menu" aria-expanded="false" aria-controls="tone-popover">
+      <span class="tone-swatch" aria-hidden="true"></span>
+      <span class="tone-trigger-label">主题</span>
+      <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+    </button>
+    <span class="selection-divider" id="selection-tone-divider" aria-hidden="true"></span>
     <button type="button" class="icon-btn" data-action="edit-selected" title="编辑 (E)" aria-label="编辑"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg></button>
     <button type="button" class="icon-btn" data-action="branch-selected" title="添加分支 (Tab)" aria-label="添加分支"><svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg></button>
     <button type="button" class="icon-btn" data-action="focus-branch" title="只看这个分支" aria-label="只看这个分支"><svg class="icon" aria-hidden="true"><use href="#i-target"/></svg></button>
@@ -1574,6 +1646,7 @@ a.source-popover-link:hover .source-popover-label { color: var(--board-accent, v
     <button type="button" class="icon-btn" id="selection-more-btn" data-action="selection-more" title="更多操作" aria-label="更多操作" aria-expanded="false" aria-controls="selection-more-popover"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button>
     <button type="button" class="icon-btn btn-danger" data-action="remove" title="删除选中项目 (Delete)" aria-label="删除选中项目"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
   </div>
+  <section class="popover selection-subpopover tone-popover" id="tone-popover" role="menu" aria-label="切换卡片类型" hidden></section>
   <section class="popover selection-subpopover" id="align-popover" role="menu" aria-label="对齐和分布" hidden>
     <div class="menu-title">对齐所选卡片</div>
     <div class="align-grid">
@@ -1817,6 +1890,7 @@ a.source-popover-link:hover .source-popover-label { color: var(--board-accent, v
           <div><dt>添加分支或同级</dt><dd><kbd>Tab</kbd> / <kbd>Enter</kbd></dd></div>
           <div><dt>待办清单</dt><dd>输入 <code>- [ ] </code> 转换</dd></div>
           <div><dt>自由连线</dt><dd>拖出四边圆点 / <kbd>C</kbd></dd></div>
+          <div><dt>切换卡片类型</dt><dd><kbd>1</kbd>–<kbd>5</kbd></dd></div>
         </dl>
       </section>
       <section class="help-group">
@@ -2515,6 +2589,14 @@ const searchInput = $('#search-input');
 const searchResults = $('#search-results');
 const svgNS = 'http://www.w3.org/2000/svg';
 const colors = { topic: '#1f4238', idea: '#0f766e', question: '#7c3aed', action: '#b45309', reference: '#2563eb' };
+const toneSpecs = [
+  { id: 'topic', label: '主题', desc: '深色章节主节点', key: '1' },
+  { id: 'idea', label: '想法', desc: '普通观点与笔记', key: '2' },
+  { id: 'question', label: '问题', desc: '待验证的疑问', key: '3' },
+  { id: 'action', label: '行动', desc: '待办与下一步', key: '4' },
+  { id: 'reference', label: '素材', desc: '引用与参考资料', key: '5' },
+];
+const toneSpecBy = new Map(toneSpecs.map(spec => [spec.id, spec]));
 const modKey = /Mac|iP(ad|hone|od)/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 const cardIndex = new Map();
 const edgeIndex = new Map();
@@ -2547,6 +2629,40 @@ const history = new Map();
 const touches = new Map();
 const noSelection = () => ({ kind: 'cards', ids: new Set() });
 const icon = name => '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+function createToneSwatch(toneId, large = false) {
+  const swatch = document.createElement('span');
+  swatch.className = large ? 'tone-swatch is-lg' : 'tone-swatch';
+  swatch.dataset.tone = toneId;
+  swatch.setAttribute('aria-hidden', 'true');
+  return swatch;
+}
+function createToneOption(spec, { showShortcut = true, checked = false } = {}) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'tone-option';
+  btn.dataset.toneOption = spec.id;
+  btn.setAttribute('role', 'menuitemradio');
+  btn.setAttribute('aria-checked', String(checked));
+  const copy = document.createElement('span');
+  copy.className = 'tone-option-copy';
+  const title = document.createElement('span');
+  title.className = 'tone-option-title';
+  title.textContent = spec.label;
+  const desc = document.createElement('span');
+  desc.className = 'tone-option-desc';
+  desc.textContent = spec.desc;
+  copy.append(title, desc);
+  btn.append(createToneSwatch(spec.id, true), copy);
+  if (showShortcut && spec.key) {
+    const kbd = document.createElement('kbd');
+    kbd.textContent = spec.key;
+    btn.append(kbd);
+  }
+  const checkWrap = document.createElement('span');
+  checkWrap.innerHTML = '<svg class="icon tone-option-check" aria-hidden="true"><use href="#i-check"/></svg>';
+  btn.append(checkWrap.firstElementChild);
+  return btn;
+}
 const clamp = (number, low, high) => Math.max(low, Math.min(high, number));
 const coordinate = value => clamp(value, -1e9, 1e9);
 const titleOf = node => node.title.trim() || '未命名卡片';
@@ -6131,7 +6247,7 @@ const CanvasViews = (() => {
     const oldParent = tree.parent.get(source);
     if (oldParent && oldParent !== newParent) {
       current.edges = current.edges.filter(edge =>
-        !(edge.from === oldParent && edge.to === source && (edge.kind === 'branch' || !newParent)));
+        !(edge.from === oldParent && edge.to === source && (edge.kind === 'branch' || edge.kind === 'link')));
     }
     if (newParent && oldParent !== newParent) {
       const existing = current.edges.find(edge =>
@@ -7906,6 +8022,7 @@ function openSourcePopover(cardId) {
 }
 
 const selectionSubPopovers = {
+  tone: { panel: $('#tone-popover'), toggle: $('#tone-menu-btn') },
   align: { panel: $('#align-popover'), toggle: $('#align-menu-btn') },
   more: { panel: $('#selection-more-popover'), toggle: $('#selection-more-btn') },
 };
@@ -7918,15 +8035,10 @@ function closeSelectionSubPopovers() {
   openSelectionSubPopover = null;
 }
 
-function toggleSelectionSubPopover(key) {
-  const prev = openSelectionSubPopover;
-  closeSelectionSubPopovers();
-  if (prev === key) return;
-  const entry = selectionSubPopovers[key];
-  if (!entry || $('#selection-tools').hidden) return;
-  openSelectionSubPopover = key;
-  entry.panel.hidden = false;
-  entry.toggle?.setAttribute('aria-expanded', 'true');
+function positionSelectionSubPopover() {
+  if (!openSelectionSubPopover) return;
+  const entry = selectionSubPopovers[openSelectionSubPopover];
+  if (!entry || entry.panel.hidden || $('#selection-tools').hidden) return;
   const anchorRect = entry.toggle.getBoundingClientRect();
   const popW = entry.panel.offsetWidth || 224;
   const popH = entry.panel.offsetHeight || 180;
@@ -7937,6 +8049,18 @@ function toggleSelectionSubPopover(key) {
   const top = above >= topMin ? above : clamp(below, topMin, Math.max(topMin, window.innerHeight - popH - 16));
   entry.panel.style.left = Math.round(left) + 'px';
   entry.panel.style.top = Math.round(top) + 'px';
+}
+
+function toggleSelectionSubPopover(key) {
+  const prev = openSelectionSubPopover;
+  closeSelectionSubPopovers();
+  if (prev === key) return;
+  const entry = selectionSubPopovers[key];
+  if (!entry || $('#selection-tools').hidden || entry.toggle?.hidden) return;
+  openSelectionSubPopover = key;
+  entry.panel.hidden = false;
+  entry.toggle?.setAttribute('aria-expanded', 'true');
+  positionSelectionSubPopover();
 }
 
 function positionSelectionBar() {
@@ -8018,6 +8142,7 @@ function positionSelectionBar() {
   }
   bar.style.left = Math.round(left) + 'px';
   bar.style.top = Math.round(top) + 'px';
+  if (openSelectionSubPopover) positionSelectionSubPopover();
 }
 
 function renderSelection() {
@@ -8039,12 +8164,22 @@ function renderSelection() {
   controls['edit-selected'].title = editTitle;
   controls['edit-selected'].setAttribute('aria-label', editTitle);
   controls['branch-selected'].hidden = ids.size !== 1;
-  $('#selection-tones').hidden = !ids.size;
+  const toneBtn = $('#tone-menu-btn');
+  toneBtn.hidden = !ids.size;
+  $('#selection-tone-divider').hidden = !ids.size;
   if (ids.size) {
     const selectedNodes = [...ids].map(nodeBy).filter(Boolean);
     const commonTone = selectedNodes.length && selectedNodes.every(n => n.tone === selectedNodes[0].tone) ? selectedNodes[0].tone : '';
-    for (const dot of $('#selection-tones').children) {
-      dot.setAttribute('aria-pressed', String(dot.dataset.quickTone === commonTone));
+    const toneKey = commonTone || 'mixed';
+    const toneLabel = commonTone ? (toneSpecBy.get(commonTone)?.label || '想法') : '混合类型';
+    toneBtn.dataset.tone = toneKey;
+    const swatch = toneBtn.querySelector('.tone-swatch');
+    if (swatch) swatch.dataset.tone = toneKey;
+    const labelEl = toneBtn.querySelector('.tone-trigger-label');
+    if (labelEl) labelEl.textContent = toneLabel;
+    toneBtn.setAttribute('aria-label', '切换卡片类型 · 当前：' + toneLabel);
+    for (const opt of $('#tone-popover').querySelectorAll('[data-tone-option]')) {
+      opt.setAttribute('aria-checked', String(opt.dataset.toneOption === commonTone));
     }
   }
   controls.duplicate.hidden = !ids.size;
@@ -9167,6 +9302,7 @@ function finishInline(options = {}) {
   const active = inlineEdit;
   if (!active) return;
   active.clearSuppress?.();
+  active.cleanupTonePopover?.();
   syncInline();
   inlineEdit = null;
   active.element.classList.remove('is-editing');
@@ -9197,6 +9333,7 @@ function cancelInline() {
   if (!active) return;
   active.clearSuppress?.();
   if (active.isNew) {
+    active.cleanupTonePopover?.();
     inlineEdit = null;
     cardSizes.unobserve(active.element);
     active.element.remove();
@@ -9254,24 +9391,84 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
 
   const toolbar = document.createElement('div');
   toolbar.className = 'inline-toolbar';
-  const toneDots = Object.entries(CanvasData.tone).map(([key, info]) => {
-    const dot = document.createElement('button');
-    dot.type = 'button';
-    dot.className = 'inline-tone-dot';
-    dot.title = '类型：' + info.label;
-    dot.setAttribute('aria-label', info.label);
-    dot.setAttribute('aria-pressed', String(key === node.tone));
-    dot.style.background = colors[key];
-    dot.addEventListener('mousedown', e => e.preventDefault());
-    dot.addEventListener('click', () => {
+  const toneWrap = document.createElement('div');
+  toneWrap.className = 'inline-tone-wrap';
+  const toneBtn = document.createElement('button');
+  toneBtn.type = 'button';
+  toneBtn.className = 'tone-trigger';
+  toneBtn.title = '切换卡片类型';
+  toneBtn.setAttribute('aria-haspopup', 'menu');
+  toneBtn.setAttribute('aria-expanded', 'false');
+  const toneSwatch = createToneSwatch(node.tone);
+  const toneLabel = document.createElement('span');
+  toneLabel.className = 'tone-trigger-label';
+  const toneChevron = document.createElement('span');
+  toneChevron.innerHTML = '<svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>';
+  toneBtn.append(toneSwatch, toneLabel, toneChevron.firstElementChild);
+
+  const inlineTonePopover = document.createElement('div');
+  inlineTonePopover.className = 'inline-tone-popover';
+  inlineTonePopover.setAttribute('role', 'menu');
+  inlineTonePopover.setAttribute('aria-label', '切换卡片类型');
+  inlineTonePopover.hidden = true;
+  const inlineToneTitle = document.createElement('div');
+  inlineToneTitle.className = 'menu-title';
+  inlineToneTitle.textContent = '卡片类型';
+
+  const paintInlineTone = toneId => {
+    const label = toneSpecBy.get(toneId)?.label || '想法';
+    toneSwatch.dataset.tone = toneId;
+    toneLabel.textContent = label;
+    toneBtn.dataset.tone = toneId;
+    toneBtn.setAttribute('aria-label', '切换卡片类型 · 当前：' + label);
+    for (const opt of inlineTonePopover.querySelectorAll('[data-tone-option]')) {
+      opt.setAttribute('aria-checked', String(opt.dataset.toneOption === toneId));
+    }
+  };
+
+  const closeTonePopover = () => {
+    if (inlineTonePopover.hidden) return;
+    const hadFocus = inlineTonePopover.contains(document.activeElement);
+    inlineTonePopover.hidden = true;
+    inlineTonePopover.classList.remove('is-below');
+    toneBtn.setAttribute('aria-expanded', 'false');
+    if (hadFocus) toneBtn.focus({ preventScroll: true });
+  };
+
+  const inlineToneOptions = toneSpecs.map(spec => {
+    const opt = createToneOption(spec, { showShortcut: false, checked: spec.id === node.tone });
+    opt.addEventListener('click', () => {
       if (!inlineEdit) return;
-      inlineEdit.tone = key;
-      view.element.dataset.tone = key;
-      for (const btn of toneDots) btn.setAttribute('aria-pressed', String(btn === dot));
+      inlineEdit.tone = spec.id;
+      view.element.dataset.tone = spec.id;
+      paintInlineTone(spec.id);
+      closeTonePopover();
       syncInline();
     });
-    return dot;
+    return opt;
   });
+  inlineTonePopover.append(inlineToneTitle, ...inlineToneOptions);
+  paintInlineTone(node.tone);
+
+  toneBtn.addEventListener('mousedown', e => e.preventDefault());
+  inlineTonePopover.addEventListener('mousedown', e => e.preventDefault());
+  toneBtn.addEventListener('click', () => {
+    if (!inlineTonePopover.hidden) {
+      closeTonePopover();
+      return;
+    }
+    inlineTonePopover.classList.toggle('is-below', toolbar.getBoundingClientRect().top < 260);
+    inlineTonePopover.hidden = false;
+    toneBtn.setAttribute('aria-expanded', 'true');
+  });
+  toneWrap.append(toneBtn, inlineTonePopover);
+
+  const onElementInteract = e => {
+    if (!toneWrap.contains(e.target)) closeTonePopover();
+  };
+  view.element.addEventListener('pointerdown', onElementInteract);
+  view.element.addEventListener('click', onElementInteract);
+
   const mkFmtBtn = (label, title, onClick, inner) => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -9307,7 +9504,7 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
   };
 
   toolbar.append(
-    ...toneDots,
+    toneWrap,
     Object.assign(document.createElement('span'), { className: 'separator' }),
     mkFmtBtn('B', '加粗', () => { bodyEditor.focus(); document.execCommand('bold'); editInlineBody(); }, '<strong>B</strong>'),
     mkFmtBtn('列表', '项目符号', () => { bodyEditor.focus(); document.execCommand('insertUnorderedList'); editInlineBody(); }, icon('bullets')),
@@ -9333,6 +9530,13 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
     node, isNew, parent, tone: node.tone, element: view.element,
     toolbar, titleInput, bodyEditor, hint, checkpointed: false, bodyChanged: false,
     clearSuppress: null,
+    toneMenuOpen: () => !inlineTonePopover.hidden,
+    closeTonePopover,
+    cleanupTonePopover: () => {
+      closeTonePopover();
+      view.element.removeEventListener('pointerdown', onElementInteract);
+      view.element.removeEventListener('click', onElementInteract);
+    },
   };
   renderSelection();
 
@@ -9391,6 +9595,10 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
       finishInline();
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      if (!inlineTonePopover.hidden) {
+        closeTonePopover();
+        return;
+      }
       cancelInline();
     }
   });
@@ -9413,6 +9621,10 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
       finishInline();
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      if (!inlineTonePopover.hidden) {
+        closeTonePopover();
+        return;
+      }
       cancelInline();
     } else if (e.key === 'Tab' && !e.shiftKey) {
       e.preventDefault();
@@ -11508,13 +11720,38 @@ function movePointer(event) {
 }
 
 function dropParentCandidate(active, event) {
-  active.blockedParents ??= new Set([...active.nodes.keys()].flatMap(id => CanvasLayout.subtree(hierarchy, id)));
+  if (!active.blockedParents) {
+    const draggedIds = [...active.nodes.keys()];
+    active.blockedParents = new Set(draggedIds.flatMap(id => CanvasLayout.subtree(hierarchy, id)));
+    active.dragRoots = draggedIds.filter(id => !active.nodes.has(hierarchy.parent.get(id)));
+  }
+  const eligible = id => !!id
+    && !active.nodes.has(id)
+    && !active.blockedParents.has(id)
+    && !active.dragRoots.every(rootId => hierarchy.parent.get(rootId) === id);
   for (const element of document.elementsFromPoint(event.clientX, event.clientY)) {
     const id = element.closest?.('[data-card]')?.dataset.card;
     if (!id || active.nodes.has(id)) continue;
-    return active.blockedParents.has(id) ? null : id;
+    return eligible(id) ? id : null;
   }
-  return null;
+  const worldPt = worldPoint(point(event));
+  const pad = Math.min(14, 10 / Math.max(camera.scale, 0.25));
+  let bestId = null;
+  let bestDist = Infinity;
+  for (const [id, view] of cardIndex) {
+    if (!eligible(id) || view.element.hidden) continue;
+    const node = nodeBy(id);
+    if (!node || visibility.hidden.has(id)) continue;
+    const rect = cardRect(node);
+    if (worldPt.x < rect.x - pad || worldPt.x > rect.x + rect.w + pad
+      || worldPt.y < rect.y - pad || worldPt.y > rect.y + rect.h + pad) continue;
+    const dist = Math.hypot(worldPt.x - (rect.x + rect.w / 2), worldPt.y - (rect.y + rect.h / 2));
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestId = id;
+    }
+  }
+  return bestId;
 }
 
 function setDropParent(active, id) {
@@ -11532,7 +11769,7 @@ function trackDropParent(active, event) {
   setDropParent(active, null);
   if (id) active.hoverTimer = setTimeout(() => {
     if (gesture === active && active.hoverParent === id) setDropParent(active, id);
-  }, 350);
+  }, 120);
 }
 
 function clearDropParent(active) {
@@ -11793,6 +12030,7 @@ const action = {
   boards: () => togglePopover('boards'),
   files: () => togglePopover('files'),
   search: () => togglePopover('search'),
+  'tone-menu': () => toggleSelectionSubPopover('tone'),
   'align-menu': () => toggleSelectionSubPopover('align'),
   'selection-more': () => toggleSelectionSubPopover('more'),
   'new-card': () => { dismissIdleTip(); openInline(blankCard(), { isNew: true }); },
@@ -11905,8 +12143,14 @@ function runAction(name, run = action[name]) {
   if (inlineEdit && name !== 'undo' && name !== 'redo' && name !== 'new-card') finishInline({ keepFocus: true });
   if (layoutDraft && !layoutSafeActions.has(name)) cancelLayout();
   if (openPopover && !['boards', 'files', 'search'].includes(name)) closePopover();
-  if (openSelectionSubPopover && !['align-menu', 'selection-more'].includes(name)) closeSelectionSubPopovers();
+  if (openSelectionSubPopover && !['tone-menu', 'align-menu', 'selection-more'].includes(name)) closeSelectionSubPopovers();
   run();
+}
+
+function setNodesTone(nodes, toneId) {
+  if (!nodes.length || nodes.every(n => n.tone === toneId)) return false;
+  applyChange(() => { for (const n of nodes) n.tone = toneId; });
+  return true;
 }
 
 function closeContextMenu() {
@@ -11945,6 +12189,7 @@ function openContextMenu(event) {
   if (modalOpen() || layoutDraft || inlineEdit) return;
   event.preventDefault();
   closePopover();
+  closeSelectionSubPopovers();
   closeContextMenu();
   const cardId = event.target.closest('[data-card]')?.dataset.card;
   const edgeId = event.target.closest('[data-edge]')?.dataset.edge;
@@ -11968,30 +12213,32 @@ function openContextMenu(event) {
       addContextItem('添加同级卡片', () => addBranch(true), { shortcut: 'Enter' });
       addContextDivider();
     }
-    const toneRow = document.createElement('div');
-    toneRow.className = 'context-tones';
-    const toneLabel = document.createElement('span');
-    toneLabel.className = 'context-tones-label';
-    toneLabel.textContent = '卡片类型';
-    const dots = document.createElement('div');
-    dots.className = 'context-tone-dots';
-    const commonTone = selectedNodes.every(n => n.tone === selectedNodes[0].tone) ? selectedNodes[0].tone : '';
-    for (const [key, info] of Object.entries(CanvasData.tone)) {
-      const dot = document.createElement('button');
-      dot.type = 'button';
-      dot.className = 'context-tone-dot';
-      dot.title = info.label;
-      dot.setAttribute('aria-label', info.label);
-      dot.setAttribute('aria-pressed', String(key === commonTone));
-      dot.style.background = colors[key];
-      dot.addEventListener('click', () => {
+    const toneTitle = document.createElement('div');
+    toneTitle.className = 'menu-title';
+    toneTitle.textContent = '卡片类型';
+    const toneGrid = document.createElement('div');
+    toneGrid.className = 'context-tone-grid';
+    toneGrid.setAttribute('role', 'group');
+    toneGrid.setAttribute('aria-label', '卡片类型');
+    const commonTone = selectedNodes.length && selectedNodes.every(n => n.tone === selectedNodes[0].tone) ? selectedNodes[0].tone : '';
+    for (const spec of toneSpecs) {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'context-tone-pill';
+      pill.dataset.contextTone = spec.id;
+      pill.title = `${spec.label} · ${spec.desc} (${spec.key})`;
+      pill.setAttribute('aria-pressed', String(spec.id === commonTone));
+      const label = document.createElement('span');
+      label.textContent = spec.label;
+      pill.append(createToneSwatch(spec.id), label);
+      pill.addEventListener('click', () => {
         closeContextMenu();
-        applyChange(() => { for (const n of selectedNodes) n.tone = key; });
+        setNodesTone(selectedNodes, spec.id);
+        focusCanvas();
       });
-      dots.append(dot);
+      toneGrid.append(pill);
     }
-    toneRow.append(toneLabel, dots);
-    contextMenu.append(toneRow);
+    contextMenu.append(toneTitle, toneGrid);
     addContextDivider();
     if (!hasSubBoard) addContextItem('提取为子画布', extractToSubBoard);
     addContextItem('复制为 Markdown（给 AI）', copySelectionAsMarkdown, { shortcut: modKey + '⇧C' });
@@ -12249,6 +12496,7 @@ for (const type of ['pointerup', 'pointercancel']) {
 
 const isTextInputEl = el => !!el?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
 const hasSelectedText = () => !!window.getSelection()?.toString();
+const toneByKey = new Map(toneSpecs.map(spec => [spec.key, spec.id]));
 
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.keyCode === 229) return;
@@ -12278,6 +12526,10 @@ document.addEventListener('keydown', event => {
   if (inlineEdit) {
     if (key === 'escape') {
       event.preventDefault();
+      if (inlineEdit.toneMenuOpen?.()) {
+        inlineEdit.closeTonePopover();
+        return;
+      }
       cancelInline();
     }
     return;
@@ -12352,6 +12604,15 @@ document.addEventListener('keydown', event => {
       event.preventDefault();
       lastKeyClip = { name: 'select-all', at: performance.now() };
       setSelected(board().nodes.filter(node => !visibility.hidden.has(node.id)).map(node => node.id));
+    }
+    return;
+  }
+  if (!event.altKey && !event.repeat && !openPopover && contextMenu.hidden && toneByKey.has(event.key) && noteIds().length > 0) {
+    event.preventDefault();
+    setNodesTone(noteIds().map(nodeBy).filter(Boolean), toneByKey.get(event.key));
+    if (openSelectionSubPopover === 'tone') {
+      closeSelectionSubPopovers();
+      focusCanvas();
     }
     return;
   }
@@ -12474,23 +12735,20 @@ const toneButtons = Object.entries(CanvasData.tone).map(([id, { label }]) => {
   return tone;
 });
 $('#tone-options').append(...toneButtons);
-const quickToneButtons = Object.entries(CanvasData.tone).map(([id, { label }]) => {
-  const dot = document.createElement('button');
-  dot.type = 'button';
-  dot.className = 'selection-tone-dot';
-  dot.dataset.quickTone = id;
-  dot.title = '切换为' + label;
-  dot.setAttribute('aria-label', '切换为' + label);
-  dot.style.background = colors[id];
-  dot.addEventListener('click', () => {
+const tonePopoverTitle = document.createElement('div');
+tonePopoverTitle.className = 'menu-title';
+tonePopoverTitle.textContent = '卡片类型';
+const tonePopoverOptions = toneSpecs.map(spec => {
+  const opt = createToneOption(spec, { showShortcut: true });
+  opt.addEventListener('click', () => {
     const selectedNodes = noteIds().map(nodeBy).filter(Boolean);
-    if (!selectedNodes.length) return;
-    applyChange(() => { for (const n of selectedNodes) n.tone = id; });
+    setNodesTone(selectedNodes, spec.id);
+    closeSelectionSubPopovers();
     focusCanvas();
   });
-  return dot;
+  return opt;
 });
-$('#selection-tones').append(...quickToneButtons);
+$('#tone-popover').append(tonePopoverTitle, ...tonePopoverOptions);
 
 document.addEventListener('copy', event => {
   if (modalOpen() || inlineEdit || layoutDraft) return;

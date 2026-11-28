@@ -1123,6 +1123,7 @@ function openSourcePopover(cardId) {
 }
 
 const selectionSubPopovers = {
+  tone: { panel: $('#tone-popover'), toggle: $('#tone-menu-btn') },
   align: { panel: $('#align-popover'), toggle: $('#align-menu-btn') },
   more: { panel: $('#selection-more-popover'), toggle: $('#selection-more-btn') },
 };
@@ -1135,15 +1136,10 @@ function closeSelectionSubPopovers() {
   openSelectionSubPopover = null;
 }
 
-function toggleSelectionSubPopover(key) {
-  const prev = openSelectionSubPopover;
-  closeSelectionSubPopovers();
-  if (prev === key) return;
-  const entry = selectionSubPopovers[key];
-  if (!entry || $('#selection-tools').hidden) return;
-  openSelectionSubPopover = key;
-  entry.panel.hidden = false;
-  entry.toggle?.setAttribute('aria-expanded', 'true');
+function positionSelectionSubPopover() {
+  if (!openSelectionSubPopover) return;
+  const entry = selectionSubPopovers[openSelectionSubPopover];
+  if (!entry || entry.panel.hidden || $('#selection-tools').hidden) return;
   const anchorRect = entry.toggle.getBoundingClientRect();
   const popW = entry.panel.offsetWidth || 224;
   const popH = entry.panel.offsetHeight || 180;
@@ -1154,6 +1150,18 @@ function toggleSelectionSubPopover(key) {
   const top = above >= topMin ? above : clamp(below, topMin, Math.max(topMin, window.innerHeight - popH - 16));
   entry.panel.style.left = Math.round(left) + 'px';
   entry.panel.style.top = Math.round(top) + 'px';
+}
+
+function toggleSelectionSubPopover(key) {
+  const prev = openSelectionSubPopover;
+  closeSelectionSubPopovers();
+  if (prev === key) return;
+  const entry = selectionSubPopovers[key];
+  if (!entry || $('#selection-tools').hidden || entry.toggle?.hidden) return;
+  openSelectionSubPopover = key;
+  entry.panel.hidden = false;
+  entry.toggle?.setAttribute('aria-expanded', 'true');
+  positionSelectionSubPopover();
 }
 
 function positionSelectionBar() {
@@ -1235,6 +1243,7 @@ function positionSelectionBar() {
   }
   bar.style.left = Math.round(left) + 'px';
   bar.style.top = Math.round(top) + 'px';
+  if (openSelectionSubPopover) positionSelectionSubPopover();
 }
 
 function renderSelection() {
@@ -1256,12 +1265,22 @@ function renderSelection() {
   controls['edit-selected'].title = editTitle;
   controls['edit-selected'].setAttribute('aria-label', editTitle);
   controls['branch-selected'].hidden = ids.size !== 1;
-  $('#selection-tones').hidden = !ids.size;
+  const toneBtn = $('#tone-menu-btn');
+  toneBtn.hidden = !ids.size;
+  $('#selection-tone-divider').hidden = !ids.size;
   if (ids.size) {
     const selectedNodes = [...ids].map(nodeBy).filter(Boolean);
     const commonTone = selectedNodes.length && selectedNodes.every(n => n.tone === selectedNodes[0].tone) ? selectedNodes[0].tone : '';
-    for (const dot of $('#selection-tones').children) {
-      dot.setAttribute('aria-pressed', String(dot.dataset.quickTone === commonTone));
+    const toneKey = commonTone || 'mixed';
+    const toneLabel = commonTone ? (toneSpecBy.get(commonTone)?.label || '想法') : '混合类型';
+    toneBtn.dataset.tone = toneKey;
+    const swatch = toneBtn.querySelector('.tone-swatch');
+    if (swatch) swatch.dataset.tone = toneKey;
+    const labelEl = toneBtn.querySelector('.tone-trigger-label');
+    if (labelEl) labelEl.textContent = toneLabel;
+    toneBtn.setAttribute('aria-label', '切换卡片类型 · 当前：' + toneLabel);
+    for (const opt of $('#tone-popover').querySelectorAll('[data-tone-option]')) {
+      opt.setAttribute('aria-checked', String(opt.dataset.toneOption === commonTone));
     }
   }
   controls.duplicate.hidden = !ids.size;

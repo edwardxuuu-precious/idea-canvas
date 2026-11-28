@@ -197,8 +197,12 @@
   <section class="popover card-source-popover" id="card-source-popover" role="dialog" aria-label="来源与补充说明" hidden></section>
   <div class="selection-tools" id="selection-tools" role="toolbar" aria-label="所选项目操作" hidden>
     <span class="selected-count" id="selected-count" hidden></span>
-    <div class="selection-tones" id="selection-tones" role="group" aria-label="快速切换卡片类型"></div>
-    <span class="selection-divider" aria-hidden="true"></span>
+    <button type="button" class="tone-trigger" id="tone-menu-btn" data-action="tone-menu" title="切换卡片类型 (1–5)" aria-label="切换卡片类型" aria-haspopup="menu" aria-expanded="false" aria-controls="tone-popover">
+      <span class="tone-swatch" aria-hidden="true"></span>
+      <span class="tone-trigger-label">主题</span>
+      <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+    </button>
+    <span class="selection-divider" id="selection-tone-divider" aria-hidden="true"></span>
     <button type="button" class="icon-btn" data-action="edit-selected" title="编辑 (E)" aria-label="编辑"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg></button>
     <button type="button" class="icon-btn" data-action="branch-selected" title="添加分支 (Tab)" aria-label="添加分支"><svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg></button>
     <button type="button" class="icon-btn" data-action="focus-branch" title="只看这个分支" aria-label="只看这个分支"><svg class="icon" aria-hidden="true"><use href="#i-target"/></svg></button>
@@ -206,6 +210,7 @@
     <button type="button" class="icon-btn" id="selection-more-btn" data-action="selection-more" title="更多操作" aria-label="更多操作" aria-expanded="false" aria-controls="selection-more-popover"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button>
     <button type="button" class="icon-btn btn-danger" data-action="remove" title="删除选中项目 (Delete)" aria-label="删除选中项目"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
   </div>
+  <section class="popover selection-subpopover tone-popover" id="tone-popover" role="menu" aria-label="切换卡片类型" hidden></section>
   <section class="popover selection-subpopover" id="align-popover" role="menu" aria-label="对齐和分布" hidden>
     <div class="menu-title">对齐所选卡片</div>
     <div class="align-grid">
@@ -449,6 +454,7 @@
           <div><dt>添加分支或同级</dt><dd><kbd>Tab</kbd> / <kbd>Enter</kbd></dd></div>
           <div><dt>待办清单</dt><dd>输入 <code>- [ ] </code> 转换</dd></div>
           <div><dt>自由连线</dt><dd>拖出四边圆点 / <kbd>C</kbd></dd></div>
+          <div><dt>切换卡片类型</dt><dd><kbd>1</kbd>–<kbd>5</kbd></dd></div>
         </dl>
       </section>
       <section class="help-group">

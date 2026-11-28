@@ -39,10 +39,11 @@
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06), 0 14px 26px -4px rgba(15, 23, 42, 0.09);
 }
 .card.is-dragging {
-  z-index: 5; cursor: grabbing; will-change: transform;
+  z-index: 5; cursor: grabbing; will-change: transform; opacity: 0.78;
   box-shadow: 0 16px 36px -6px rgba(15, 23, 42, 0.18), 0 4px 12px rgba(15, 23, 42, 0.08);
 }
 .card.is-drop-parent {
+  z-index: 6;
   border-color: var(--board-accent, var(--green));
   box-shadow: 0 0 0 2px var(--board-accent, var(--green)), 0 0 0 7px color-mix(in srgb, var(--board-accent, var(--green)) 18%, transparent), 0 14px 30px -6px rgba(15, 23, 42, 0.16);
 }

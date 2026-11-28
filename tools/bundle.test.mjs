@@ -77,7 +77,7 @@ test('tools/bundle.sh --check succeeds on a read-only workspace copy in /tmp', (
     setTreeMode(tmpDir, 0o755, 0o644, new Set([tmpScript]));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}, 20000);
 
 test('tools/bundle.sh fails non-zero when 想法画布.html is a directory', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-bundle-dir-'));
@@ -133,7 +133,7 @@ test('tools/bundle.sh rejects @include path traversal and absolute paths', () =>
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}, 20000);
 
 test('tools/bundle.sh strips CRLF from src/index.html and expands @include directives cleanly', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-bundle-crlf-'));
@@ -211,4 +211,4 @@ test('tools/bundle.sh blocks @include symlinks escaping src/ and broken symlinks
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}, 20000);

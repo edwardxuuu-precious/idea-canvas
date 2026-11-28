@@ -524,6 +524,7 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
     'https://[::1]#\u0301foo',
     'http://\u034F.com',
     'https://user@\u034Fexample.com',
+    'https://user*pass@example.com/a*b?q=*#s*',
     'docs/调研/访谈.md',
     'docs/foo:bar.md',
   ]) {
@@ -534,6 +535,29 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
       expect(Buffer.byteLength(goodUrl, 'utf8')).toBeLessThanOrEqual(4096);
       expect(() => new URL(goodUrl)).not.toThrow();
     }
+  }
+
+  // 4d. R14 3-way host '*' / '%2A' / U+FF0A parity: rejected consistently across JS, MCP, and Swift
+  for (const badHostStarUrl of [
+    'https://a*b.example/',
+    'https://a%2Ab.example/',
+    'https://a\uFF0Ab.example/',
+    'https://*bücher.example/',
+    'https://foo*bücher.example/',
+    'https://bücher*foo.example/',
+    'https://xn--%2Abcher-95a.example/',
+    'https://xn--*bcher-4ya.example/',
+    'https://مثال*مثال.example/',
+    'https://xn--*-ymcbnc2mdbe.example/',
+  ]) {
+    const wsStar = makeBaseWorkspace();
+    wsStar.boards[0].nodes[0].sources = [{ label: '来源', url: badHostStarUrl }];
+    const rawStar = JSON.stringify(wsStar);
+    expect(() => validateWorkspace(wsStar)).toThrow();
+    const swiftStar = runSwiftValidate(rawStar);
+    expect(swiftStar.ok).toBe(false);
+    expect(swiftStar.code).toBe(10);
+    expect(CanvasData.parse(rawStar).boards[0].nodes[0].sources[0].url).toBeUndefined();
   }
 
   // 5. Missing main file while backup JSON exists is rejected by BOTH Swift DiskWorkspace and MCP
@@ -551,7 +575,7 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
   } finally {
     fs.rmSync(bakDir, { recursive: true, force: true });
   }
-});
+}, 30000);
 
 test('Real Swift CanvasLoopback handles UTF-8 cookies, returns 400 on validation error, and returns 401 on disabled local API', async () => {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-loopback-'));

@@ -146,88 +146,26 @@ function decodePunycodeLabel(encoded) {
   return String.fromCodePoint(...output);
 }
 
-function encodePunycodeLabel(input) {
-  const cps = [...input].map(ch => ch.codePointAt(0));
-  const out = [];
-  for (const cp of cps) {
-    if (cp < 0x80) out.push(String.fromCharCode(cp));
-  }
-  const basicLen = out.length;
-  let handled = basicLen;
-  if (basicLen > 0) out.push('-');
-  let n = 128;
-  let delta = 0;
-  let bias = 72;
-  const encodeDigit = d => String.fromCharCode(d < 26 ? d + 97 : d + 22);
-  while (handled < cps.length) {
-    let m = 0x110000;
-    for (const cp of cps) if (cp >= n && cp < m) m = cp;
-    delta += (m - n) * (handled + 1);
-    n = m;
-    for (const cp of cps) {
-      if (cp < n) delta++;
-      else if (cp === n) {
-        let q = delta;
-        for (let k = 36; ; k += 36) {
-          const t = k <= bias ? 1 : (k >= bias + 26 ? 26 : k - bias);
-          if (q < t) break;
-          out.push(encodeDigit(t + ((q - t) % (36 - t))));
-          q = Math.floor((q - t) / (36 - t));
-        }
-        out.push(encodeDigit(q));
-        let d = handled === basicLen ? Math.floor(delta / 700) : delta >> 1;
-        d += Math.floor(d / (handled + 1));
-        let k = 0;
-        while (d > 455) { d = Math.floor(d / 35); k += 36; }
-        bias = k + Math.floor((36 * d) / (d + 38));
-        delta = 0;
-        handled++;
-      }
-    }
-    delta++;
-    n++;
-  }
-  return out.join('');
-}
-
 function hasValidIdnaHost(asciiHost) {
+  if (asciiHost.includes('%') || asciiHost.includes('*')) return false;
   if (!/xn--/i.test(asciiHost)) return true;
   const classified = [];
   let isBidi = false;
   for (const rawLabel of asciiHost.split('.')) {
     if (!rawLabel) continue;
-    let label = rawLabel.replace(/%2a/gi, '*');
+    let label = rawLabel;
     if (/^xn--/i.test(rawLabel)) {
-      const hasEscapedStar = /%2a/i.test(rawLabel);
-      const unescapedRaw = label;
-      const tryDecode = candidate => {
-        const encoded = candidate.slice(4);
-        if (!encoded || encoded.lastIndexOf('-') === 0 || encoded.endsWith('-')) return null;
-        return decodePunycodeLabel(encoded);
-      };
-      const validateLabel = (cand, blinkEscaped) => {
-        if (!cand || !/[^\x00-\x7f]/.test(cand) || cand.normalize('NFC') !== cand) return false;
-        if (/[\u0000-\u0020\u007f-\u009f#%/:<>?@[\\\]^|.\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(cand)) return false;
-        try {
-          const rt = new URL(`https://${cand}.example/`).hostname.toLowerCase();
-          if (rt === `${rawLabel.toLowerCase()}.example`) return true;
-          return !blinkEscaped && cand.includes('*') &&
-            encodePunycodeLabel(cand) === unescapedRaw.slice(4).toLowerCase() &&
-            rt === `xn--${encodePunycodeLabel(cand.replaceAll('*', '%2A'))}.example`.toLowerCase();
-        } catch {
-          return false;
-        }
-      };
-      const blinkCand = hasEscapedStar ? tryDecode(rawLabel) : null;
-      const blinkUnescaped = blinkCand && /%2a/i.test(blinkCand) ? blinkCand.replace(/%2a/gi, '*') : null;
-      const plainCand = tryDecode(unescapedRaw);
-      if (blinkUnescaped && validateLabel(blinkUnescaped, true)) {
-        label = blinkUnescaped;
-      } else if (plainCand && validateLabel(plainCand, false)) {
-        label = plainCand;
-      } else {
+      const encoded = rawLabel.slice(4);
+      if (!encoded || encoded.lastIndexOf('-') === 0 || encoded.endsWith('-')) return false;
+      const decoded = decodePunycodeLabel(encoded);
+      if (!decoded || !/[^\x00-\x7f]/.test(decoded) || decoded.normalize('NFC') !== decoded) return false;
+      if (/[\u0000-\u0020\u007f-\u009f#%*/:<>?@[\\\]^|.\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(decoded)) return false;
+      try {
+        if (new URL(`https://${decoded}.example/`).hostname.toLowerCase() !== `${rawLabel.toLowerCase()}.example`) return false;
+      } catch {
         return false;
       }
+      label = decoded;
     }
     if (/^\p{M}/u.test(label) || /\u0674\u200c/.test(label)) return false;
     const classes = [];
@@ -278,7 +216,7 @@ function safeExternalUrl(value) {
   }
   try {
     const parsed = new URL(trimmed);
-    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || parsed.hostname.replace(/%2a/gi, '*').includes('%')) return null;
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || parsed.hostname.includes('%') || parsed.hostname.includes('*')) return null;
     if (!hasValidIdnaHost(parsed.hostname)) return null;
     return parsed.href;
   } catch {

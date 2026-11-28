@@ -4707,14 +4707,13 @@ test('Round-12 (R12-F1..F5, R12-M1): leading-hyphen IDNs, Blink * (%2A) & IPv4-i
   // R12-F5: openText clears stale customValidity on rapid reopen
   expect(editSrc).toContain("textField.required = kind !== 'edge';\n  textField.setCustomValidity('');");
 
-  // R12-M1, R12-F1, R12-F2: leading-hyphen IDNs allowed, xn---tda rejected, Blink %2A allowed while %20 rejected, IPv4-in-IPv6 leading-zero rejected
+  // R12-M1, R12-F2, R14: leading-hyphen IDNs and '*' in userinfo/path/query/hash stay valid; '*'/'%2A'/'＊' in hostname and invalid IPv6 are rejected consistently across engines
   const { safeExternalUrl, cleanSourceUrl } = new Function(`${richSrc}\nreturn { safeExternalUrl, cleanSourceUrl };`)();
   for (const good of [
     'https://-bücher.example/',
     'https://xn---bcher-4ya.example/',
     'https://xn---bcher-kva.example/',
-    'https://foo*bar.example/',
-    'https://foo%2abar.example/',
+    'https://user*pass@example.com/a*b?q=*#s*',
     'https://[::ffff:192.0.2.1]/',
     'https://[0001::1]/',
   ]) {
@@ -4730,20 +4729,27 @@ test('Round-12 (R12-F1..F5, R12-M1): leading-hyphen IDNs, Blink * (%2A) & IPv4-i
     'https://a@b@[::ffff:192.0.2.01]/',
     'https://[::1:]/',
     'https://[1::2:]/',
+    'https://[:1]/',
+    'https://foo*bar.example/',
+    'https://foo%2abar.example/',
+    'https://a\uFF0Ab.example/',
+    'https://*bücher.example/',
+    'https://foo*bücher.example/',
+    'https://bücher*foo.example/',
+    'https://bücher%2Afoo.example/',
+    'https://xn--%2Abcher-95a.example/',
+    'https://xn--foo%2Abcher-zhb.example/',
+    'https://xn---bcher%2a-4ya.example/',
+    'https://xn--bcher*foo-q9a.example/',
     'https://foo*.xn--mgbh0fb.example/',
     'https://foo%2A.xn--mgbh0fb.example/',
+    'https://مثال*مثال.example/',
+    'https://مثال%2Aمثال.example/',
+    'https://xn--*-ymcbnc2mdbe.example/',
+    'https://xn--%2A-ymcbnc2mdbe.example/',
   ]) {
     expect(safeExternalUrl(bad)).toBeNull();
     expect(cleanSourceUrl(bad)).toBe('');
-  }
-  for (const goodStar of [
-    'https://bücher*foo.example/',
-    'https://bücher%2Afoo.example/',
-    'https://xn---bcher%2a-4ya.example/',
-    'https://xn--bcher*foo-q9a.example/',
-  ]) {
-    expect(safeExternalUrl(goodStar)).not.toBeNull();
-    expect(cleanSourceUrl(goodStar)).toBe(goodStar);
   }
   // Simulate Blink encoding '*' to '%2A' and accepting '%20' in hostname
   const blinkUrl = function (raw) {
@@ -4751,8 +4757,8 @@ test('Round-12 (R12-F1..F5, R12-M1): leading-hyphen IDNs, Blink * (%2A) & IPv4-i
     return { protocol: 'https:', hostname: host, href: raw };
   };
   const { safeExternalUrl: blinkSafe } = new Function('URL', `${richSrc}\nreturn { safeExternalUrl };`)(blinkUrl);
-  expect(blinkSafe('https://foo*bar.example/')).not.toBeNull();
-  expect(blinkSafe('https://foo%2abar.example/')).not.toBeNull();
+  expect(blinkSafe('https://foo*bar.example/')).toBeNull();
+  expect(blinkSafe('https://foo%2abar.example/')).toBeNull();
   expect(blinkSafe('https://foo%20bar.example/')).toBeNull();
 
   // R12-F3 & R12-F4: CanvasExport wrap keeps keycap 1️⃣ intact and does not truncate full-mode body text

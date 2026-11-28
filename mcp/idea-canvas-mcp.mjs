@@ -123,7 +123,7 @@ function rfc5893BidiClass(cp) {
 }
 
 function hasValidIdnaHost(asciiHost) {
-  if (asciiHost.includes('%')) return false;
+  if (asciiHost.includes('%') || asciiHost.includes('*')) return false;
   if (!/xn--/i.test(asciiHost)) return true;
   const classified = [];
   let isBidi = false;
@@ -187,7 +187,7 @@ function safeLinkHref(url) {
   }
   try {
     const parsed = new URL(trimmed);
-    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || parsed.hostname.includes('%')) return null;
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || parsed.hostname.includes('%') || parsed.hostname.includes('*')) return null;
     if (!hasValidIdnaHost(parsed.hostname)) return null;
     return parsed.toString();
   } catch {

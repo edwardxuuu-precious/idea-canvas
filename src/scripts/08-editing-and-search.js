@@ -1766,6 +1766,7 @@ function togglePopover(key, forceOpen = false) {
   if (key === 'search') {
     activeMatch = 0;
     renderResults();
+    searchResults.scrollTop = 0;
     searchInput.focus();
     searchInput.select();
   }
@@ -1961,6 +1962,7 @@ function renderResults() {
     empty.className = 'search-empty';
     empty.textContent = commandOnly ? '没有匹配的命令' : hasQuery ? '没有找到匹配的画布、卡片或命令' : '当前画布还没有卡片';
     searchResults.replaceChildren(empty);
+    searchResults.scrollTop = 0;
     selectMatch(-1);
     return;
   }
@@ -2016,6 +2018,7 @@ function renderResults() {
     children.push(row);
   });
   searchResults.replaceChildren(...children);
+  searchResults.scrollTop = 0;
   selectMatch(0);
 }
 

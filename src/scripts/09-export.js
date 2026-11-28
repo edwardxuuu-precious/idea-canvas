@@ -9,9 +9,29 @@ function dateStamp() {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(part => String(part).padStart(2, '0')).join('');
 }
 
+const graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null;
+
+function sliceGraphemes(value, maxClusters) {
+  const raw = String(value ?? '');
+  const clean = typeof raw.toWellFormed === 'function'
+    ? raw.toWellFormed()
+    : raw.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+  if (!graphemeSegmenter) return sliceChars(clean, maxClusters);
+  let count = 0;
+  let end = 0;
+  for (const { segment } of graphemeSegmenter.segment(clean)) {
+    if (count >= maxClusters) break;
+    end += segment.length;
+    count++;
+  }
+  return clean.slice(0, end);
+}
+
 function fileSafe(name) {
   const cleaned = trimUnicode(String(name ?? '').replace(/[\\/:*?"<>|\r\n]+/g, ' ').replace(/[\u0000-\u001f\u007f]+/g, ''));
-  return trimUnicode(sliceChars(cleaned, 60)) || '想法画布';
+  return trimUnicode(sliceGraphemes(cleaned, 60)) || '想法画布';
 }
 
 async function saveFile(kind, filename, contents) {

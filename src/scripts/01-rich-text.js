@@ -190,7 +190,8 @@ function appendChecklistLi(list, sourceEl, match) {
   list.append(li);
 }
 
-const inlineFormatTags = new Set(['STRONG', 'EM', 'U', 'S']);
+const inlineFormatTags = new Set(['STRONG', 'EM', 'B', 'I', 'U', 'S']);
+const inlineSplitTags = new Set(['STRONG', 'EM', 'B', 'I', 'U', 'S', 'CODE', 'SPAN', 'A']);
 
 function normalizeChecklistBlocks(root) {
   root.normalize?.();
@@ -200,12 +201,41 @@ function normalizeChecklistBlocks(root) {
     return !prev || (prev.nodeType === Node.ELEMENT_NODE && (prev.tagName === 'BR' || blockTags.has(prev.tagName)));
   };
 
-  function splitChecklistAtImg(el) {
-    const kids = [...el.childNodes];
+  function splitChildrenAtImg(container) {
+    const kids = [...container.childNodes];
     const imgIdx = kids.findIndex(hasImg);
-    if (imgIdx <= 0) return null;
-    const prefixNodes = kids.slice(0, imgIdx);
-    const prefixText = prefixNodes.map(node => node.textContent).join('').replace(/\r?\n+$/g, '');
+    if (imgIdx < 0) return null;
+    const beforeNodes = kids.slice(0, imgIdx).map(node => node.cloneNode(true));
+    const target = kids[imgIdx];
+    const trailing = kids.slice(imgIdx + 1).map(node => node.cloneNode(true));
+    if (target.nodeType === Node.ELEMENT_NODE && target.tagName === 'IMG') {
+      return { beforeNodes, afterNodes: [target.cloneNode(true), ...trailing] };
+    }
+    if (target.nodeType === Node.ELEMENT_NODE && inlineSplitTags.has(target.tagName)) {
+      const inner = splitChildrenAtImg(target);
+      if (!inner) return null;
+      if (inner.beforeNodes.length) {
+        const beforeWrap = target.cloneNode(false);
+        beforeWrap.append(...inner.beforeNodes);
+        beforeNodes.push(beforeWrap);
+      }
+      const afterNodes = [inner.afterNodes[0]];
+      const innerTail = inner.afterNodes.slice(1);
+      if (innerTail.length) {
+        const afterWrap = target.cloneNode(false);
+        afterWrap.append(...innerTail);
+        afterNodes.push(afterWrap);
+      }
+      afterNodes.push(...trailing);
+      return { beforeNodes, afterNodes };
+    }
+    return null;
+  }
+
+  function splitChecklistAtImg(el) {
+    const split = splitChildrenAtImg(el);
+    if (!split) return null;
+    const prefixText = split.beforeNodes.map(node => node.textContent).join('').replace(/\r?\n+$/g, '');
     const match = prefixText.match(checklistLineRe);
     if (!match) return null;
     const taskText = prefixText.replace(/^\s*(?:[-*]\s*)?\[[ xX✓]\]\s+/, '');
@@ -213,24 +243,34 @@ function normalizeChecklistBlocks(root) {
     const holder = document.createElement('div');
     if (inlineFormatTags.has(el.tagName)) {
       const styled = el.cloneNode(false);
-      styled.append(...prefixNodes);
+      styled.append(...split.beforeNodes);
       holder.append(styled);
     } else {
-      holder.append(...prefixNodes);
+      holder.append(...split.beforeNodes);
     }
     const rest = document.createElement(el.tagName.toLowerCase());
-    rest.append(...kids.slice(imgIdx));
+    rest.append(...split.afterNodes);
     const onlyImages = !rest.textContent.trim() && [...rest.childNodes].every(node =>
       node.nodeType === Node.ELEMENT_NODE && node.tagName === 'IMG'
     );
-    return { match, holder, tailNodes: onlyImages ? [...rest.childNodes] : [rest] };
+    return {
+      match,
+      holder,
+      beforeNodes: split.beforeNodes,
+      afterNodes: split.afterNodes,
+      tailNodes: onlyImages ? [...rest.childNodes] : [rest],
+    };
   }
 
   function collectTrailingInline(startNode, targetEl) {
     let sib = startNode;
     while (sib) {
       const sibAfter = sib.nextSibling;
-      if (sib.nodeType === Node.ELEMENT_NODE && (sib.tagName === 'BR' || blockTags.has(sib.tagName))) break;
+      if (sib.nodeType === Node.ELEMENT_NODE && sib.tagName === 'BR') {
+        if (targetEl.childNodes.length) sib.remove();
+        break;
+      }
+      if (sib.nodeType === Node.ELEMENT_NODE && blockTags.has(sib.tagName)) break;
       if (sib.nodeType === Node.TEXT_NODE && /[\r\n]/.test(sib.textContent)) {
         const nlIdx = sib.textContent.search(/\r?\n/);
         const head = sib.textContent.slice(0, nlIdx);
@@ -385,6 +425,7 @@ function normalizeChecklistBlocks(root) {
         let list = activeList;
         let lastLi = null;
         let lastOrig = null;
+        let tailDiv = null;
         for (let i = 0; i < lineItems.length; i++) {
           const item = lineItems[i];
           if (item.match) {
@@ -402,18 +443,20 @@ function normalizeChecklistBlocks(root) {
             lastOrig = null;
             frag.append(...item.imgSplit.tailNodes);
           } else {
-            list = null;
             lastLi = null;
             lastOrig = null;
             if (item.nodes.length) {
+              list = null;
               if (!startsLine && i === 0) {
                 frag.append(item.wrapper);
               } else {
                 const div = document.createElement('div');
                 div.append(item.wrapper);
                 frag.append(div);
+                if (i === lineItems.length - 1) tailDiv = div;
               }
             } else if (i < lineItems.length - 1) {
+              list = null;
               const div = document.createElement('div');
               div.append(document.createElement('br'));
               frag.append(div);
@@ -428,12 +471,17 @@ function normalizeChecklistBlocks(root) {
             frag.append(lastOrig);
             list = null;
           }
-        } else if (lineItems.length > 1 && !lineItems.at(-1).nodes.length) {
-          const tailDiv = document.createElement('div');
+        } else if (tailDiv) {
           collectTrailingInline(child.nextSibling, tailDiv);
-          if (tailDiv.childNodes.length) frag.append(tailDiv);
+        } else if (lineItems.length > 1 && !lineItems.at(-1).nodes.length) {
+          const collected = document.createElement('div');
+          collectTrailingInline(child.nextSibling, collected);
+          if (collected.childNodes.length) {
+            frag.append(collected);
+            tailDiv = collected;
+          }
         }
-        nextChild = child.nextSibling;
+        nextChild = tailDiv || child.nextSibling;
         child.replaceWith(frag);
         activeList = list;
         child = nextChild;

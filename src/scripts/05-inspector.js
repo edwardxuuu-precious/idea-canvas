@@ -46,7 +46,10 @@ const CanvasInspector = (() => {
   let inlineDeferredPointer = false;
   let deferredInlineFocus = false;
   let refreshPending = false;
+  let pendingTab = null;
+  let pendingTabTimer = 0;
   let livePatches = [];
+  const draftInputKeys = ['status:new', 'tag:new', 'board:theme:new'];
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -159,7 +162,7 @@ const CanvasInspector = (() => {
     topic: '#1f4238', idea: '#0f766e', question: '#7c3aed', action: '#b45309', reference: '#2563eb',
   };
 
-  function colorFieldControl(value, label, swatches, onChange, focusKey = '') {
+  function colorFieldControl(value, label, swatches, onChange, focusKey = '', mixed = false) {
     const wrap = el('div', 'inspector-swatches');
     const current = (value || '').toLowerCase();
     for (const hex of swatches) {
@@ -170,7 +173,7 @@ const CanvasInspector = (() => {
       btn.dataset.swatch = hex;
       if (focusKey) btn.dataset.focusKey = focusKey + ':swatch:' + hex.toLowerCase();
       btn.setAttribute('aria-label', label + ' ' + hex.toUpperCase());
-      btn.setAttribute('aria-pressed', String(current === hex.toLowerCase()));
+      btn.setAttribute('aria-pressed', String(!mixed && current === hex.toLowerCase()));
       btn.addEventListener('click', () => onChange(hex));
       wrap.append(btn);
     }
@@ -342,6 +345,7 @@ const CanvasInspector = (() => {
         toast('已有同名主题', 'error');
         return;
       }
+      input.value = '';
       input.blur();
       applyChange(() => {
         chosenTheme = CanvasData.uid();
@@ -469,7 +473,7 @@ const CanvasInspector = (() => {
       input.dataset.focusKey = focusKey;
     } else if (kind === 'color' && swatchPool) {
       isFull = true;
-      input = colorFieldControl(state.effective, label, swatchPool, next => target.write(key, next), focusKey);
+      input = colorFieldControl(state.effective, label, swatchPool, next => target.write(key, next), focusKey, state.mixed);
     } else {
       input = inputField(kind, state.effective, label, event => {
         const value = kind === 'number' ? number(event.target.value, state.effective, choices) : event.target.value;
@@ -884,6 +888,7 @@ const CanvasInspector = (() => {
         toast('已有同名' + kind, 'error');
         return;
       }
+      input.value = '';
       input.blur();
       applyChange(() => {
         items.push({ id: CanvasData.uid(), name, color: colors[items.length % colors.length], icon: '●' });
@@ -930,6 +935,68 @@ const CanvasInspector = (() => {
     return !!active && !!panel && panel.contains(active) && (active.tagName === 'SELECT' || isColorInput(active));
   }
 
+  function clearPendingTab() {
+    pendingTab = null;
+    if (pendingTabTimer) {
+      clearTimeout(pendingTabTimer);
+      pendingTabTimer = 0;
+    }
+  }
+
+  function controlKey(node) {
+    if (!node || !panel?.contains(node)) return '';
+    if (node.dataset?.focusKey) return 'k:' + node.dataset.focusKey;
+    const label = node.getAttribute?.('aria-label') || '';
+    if (label) return 'a:' + node.tagName + ':' + label;
+    if (node.tagName === 'SUMMARY') return 's:' + node.textContent;
+    return '';
+  }
+
+  function findControlByKey(key, pool) {
+    if (!key) return null;
+    if (key.startsWith('k:')) {
+      const fk = key.slice(2);
+      return pool.find(item => item.dataset?.focusKey === fk) || null;
+    }
+    if (key.startsWith('a:')) {
+      const rest = key.slice(2);
+      const sep = rest.indexOf(':');
+      const tag = rest.slice(0, sep);
+      const label = rest.slice(sep + 1);
+      return pool.find(item => item.tagName === tag && (item.getAttribute?.('aria-label') || '') === label) || null;
+    }
+    if (key.startsWith('s:')) {
+      const text = key.slice(2);
+      return pool.find(item => item.tagName === 'SUMMARY' && item.textContent === text) || null;
+    }
+    return null;
+  }
+
+  function isVisibleTabbable(node) {
+    if (!node || node.disabled || node.type === 'hidden' || node.tabIndex === -1) return false;
+    if (typeof node.getClientRects === 'function' && node.getClientRects().length === 0) return false;
+    let cur = node;
+    let prev = null;
+    while (cur && cur !== panel) {
+      if (cur.hidden) return false;
+      if (cur.tagName === 'DETAILS' && !cur.open && prev?.tagName !== 'SUMMARY') return false;
+      prev = cur;
+      cur = cur.parentNode;
+    }
+    return cur === panel;
+  }
+
+  function visibleTabbables() {
+    if (!panel) return [];
+    return [...panel.querySelectorAll('button, input, select, textarea, summary')].filter(isVisibleTabbable);
+  }
+
+  function bindingFor(force = false) {
+    const nextSelection = selectionKey();
+    const nextTab = !force && selection !== nextSelection && followSelection ? contextTab() : tab;
+    return { nextSelection, nextTab, nextBinding: nextTab + ':' + nextSelection };
+  }
+
   function patchDeferredInspector() {
     $('#inspector-scope').textContent = scopeLabel();
     for (const patch of livePatches) patch();
@@ -937,13 +1004,12 @@ const CanvasInspector = (() => {
 
   function refresh(force = false, preserveFocused = false) {
     if (!panel || panel.hidden) return;
+    const { nextSelection, nextTab, nextBinding } = bindingFor(force);
     if (!force && activePointer !== null) {
       refreshPending = true;
+      if (nextBinding === renderedBinding) patchDeferredInspector();
       return;
     }
-    const nextSelection = selectionKey();
-    const nextTab = !force && selection !== nextSelection && followSelection ? contextTab() : tab;
-    const nextBinding = nextTab + ':' + nextSelection;
     const keepPopup = isColorInput() || (preserveFocused && isPopupControl());
     const keepInline = preserveFocused && isFocusedFormControl();
     if (!force && (keepPopup || keepInline) && nextBinding === renderedBinding) {
@@ -958,6 +1024,17 @@ const CanvasInspector = (() => {
     const focusKey = activeControl?.dataset?.focusKey || '';
     const focusLabel = !focusKey ? activeControl?.getAttribute?.('aria-label') || '' : '';
     const focusTag = activeControl?.tagName || '';
+    const tabTarget = !force && nextBinding === renderedBinding && !activeControl &&
+      (!document.activeElement || document.activeElement === document.body || !panel.contains(document.activeElement))
+      ? pendingTab
+      : null;
+    clearPendingTab();
+    const savedDrafts = nextBinding === renderedBinding
+      ? draftInputKeys.map(fk => {
+          const input = [...body.querySelectorAll('input')].find(item => item.dataset?.focusKey === fk);
+          return input && input.value ? [fk, input.value] : null;
+        }).filter(Boolean)
+      : [];
 
     refreshPending = false;
     deferredInlineFocus = false;
@@ -980,8 +1057,23 @@ const CanvasInspector = (() => {
     for (const block of body.querySelectorAll('details[data-inspector-section]')) {
       if (openSections.has(block.dataset.inspectorSection)) block.open = true;
     }
+    if (savedDrafts.length) {
+      const inputs = [...body.querySelectorAll('input')];
+      for (const [fk, val] of savedDrafts) {
+        const rebuiltInput = inputs.find(item => item.dataset?.focusKey === fk);
+        if (rebuiltInput) rebuiltInput.value = val;
+      }
+    }
     body.scrollTop = force ? 0 : scroll;
-    if ((focusKey || focusLabel) && (!document.activeElement || document.activeElement === document.body || document.activeElement === activeControl)) {
+    if (tabTarget) {
+      const rebuilt = visibleTabbables();
+      const fromIdx = tabTarget.fromKey
+        ? rebuilt.findIndex(item => controlKey(item) === tabTarget.fromKey)
+        : -1;
+      const neighbor = fromIdx >= 0 ? rebuilt[fromIdx + (tabTarget.shift ? -1 : 1)] || null : null;
+      const restored = neighbor || findControlByKey(tabTarget.targetKey, rebuilt);
+      restored?.focus?.({ preventScroll: true });
+    } else if ((focusKey || focusLabel) && (!document.activeElement || document.activeElement === document.body || document.activeElement === activeControl)) {
       let restored = null;
       if (focusKey) {
         restored = [...body.querySelectorAll('input, textarea, select, button')].find(item => item.dataset?.focusKey === focusKey) || null;
@@ -1014,6 +1106,7 @@ const CanvasInspector = (() => {
     inlineDeferredPointer = false;
     deferredInlineFocus = false;
     refreshPending = false;
+    clearPendingTab();
     livePatches = [];
     renderedBinding = '';
     panel.hidden = true;
@@ -1058,11 +1151,16 @@ const CanvasInspector = (() => {
     panel.addEventListener('pointerdown', () => {
       if (inlineEdit) finishInline({ keepFocus: true });
     }, true);
+    panel.addEventListener('focusin', () => {
+      clearPendingTab();
+    });
     panel.addEventListener('focusout', () => {
       if (!refreshPending) return;
       setTimeout(() => {
         if (!refreshPending || panel.hidden || activePointer !== null) return;
-        const blocked = deferredInlineFocus ? isFocusedFormControl() : isPopupControl();
+        const blocked = deferredInlineFocus && bindingFor(false).nextBinding === renderedBinding
+          ? isFocusableControl()
+          : isPopupControl();
         if (!blocked) refresh();
       }, 0);
     });
@@ -1077,6 +1175,18 @@ const CanvasInspector = (() => {
     });
     panel.addEventListener('keydown', event => {
       if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Tab') {
+        const active = document.activeElement;
+        const fromKey = controlKey(active);
+        if (fromKey) {
+          const tabbables = visibleTabbables();
+          const idx = tabbables.indexOf(active);
+          const nextNode = idx >= 0 ? tabbables[idx + (event.shiftKey ? -1 : 1)] || null : null;
+          clearPendingTab();
+          pendingTab = { fromKey, targetKey: controlKey(nextNode), shift: event.shiftKey };
+          pendingTabTimer = setTimeout(clearPendingTab, 0);
+        }
+      }
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
       if (mod && key === 'k') return;

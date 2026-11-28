@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { canonicalJSON, estimateCardHeight, handleRpcMessage, readLocalApiToken, runTool, validateWorkspace } from './idea-canvas-mcp.mjs';
+import { canonicalJSON, estimateCardHeight, handleRpcMessage, makeRichBody, readLocalApiToken, runTool, validateWorkspace } from './idea-canvas-mcp.mjs';
 
 const mcpEntry = fileURLToPath(new URL('./idea-canvas-mcp.mjs', import.meta.url));
 
@@ -1325,7 +1325,8 @@ test('R1-6: estimateCardHeight matches v2.2.6 CSS intrinsic pill and data-intrin
     note: '注',
   });
   expect(fiveChips).toBeGreaterThan(oneChip + 20);
-  expect(longWrappedWithChip).toBeGreaterThan(oneChip + 30);
+  expect(longWrappedWithChip).toBeGreaterThan(oneChip + 15);
+  expect(longWrappedWithChip).toBeLessThanOrEqual(105);
 });
 
 test('R1-7 & R1-8: canvas_delete_cards guards null frames, findRootIds honors explicit root order, and stdio handles >64 leading spaces', async () => {
@@ -1385,6 +1386,227 @@ test('R1-7 & R1-8: canvas_delete_cards guards null frames, findRootIds honors ex
     const lspOut = await runStdioProbe(' '.repeat(120) + '\r\n\t' + lspMsg);
     expect(lspOut).toContain('Content-Length:');
     expect(JSON.parse(lspOut.slice(lspOut.indexOf('\r\n\r\n') + 4)).result.protocolVersion).toBe('2025-03-26');
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('R2-1 & R2-2: U+200B trimming parity and sources[].url validation across validateWorkspace, mirror push, and upsert', async () => {
+  const cfg = makeTempEnv();
+  try {
+    await runTool('canvas_create_board', { name: '二轮契约', boardId: 'r2-board', rootTitle: '根' }, cfg);
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    const baseWs = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+
+    // R2-1: U+200B-only sources[].label rejected by validateWorkspace and stripped/trimmed by canvas_upsert_cards
+    for (const badLabel of ['\u200B', ' \u200B\u0085\uFEFF\t ']) {
+      const copy = structuredClone(baseWs);
+      copy.boards[0].nodes[0].sources = [{ label: badLabel }];
+      expect(() => validateWorkspace(copy, '测试')).toThrow(/来源项无效/);
+    }
+    await runTool(
+      'canvas_upsert_cards',
+      {
+        boardId: 'r2-board',
+        cards: [
+          {
+            id: 'zwsp-card',
+            parentId: 'home',
+            title: '零宽空格测试',
+            sources: [{ label: '\u200B' }, { label: '\u200B有效来源\u200B' }],
+          },
+        ],
+      },
+      cfg,
+    );
+    const zwspCard = await runTool('canvas_get_cards', { boardId: 'r2-board', cardIds: ['zwsp-card'] }, cfg);
+    expect(zwspCard.cards[0].sources).toEqual([{ label: '有效来源' }]);
+
+    // R2-2: validateWorkspace rejects control-char, unsafe-scheme, empty/whitespace, and space-containing http(s) source URLs
+    const latestWs = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    const invalidUrls = [
+      '\n',
+      'https://example.com/\nfoo',
+      'https://example.com\n',
+      'docs/a\nb.md',
+      '\0',
+      'docs/a\0b.md',
+      '\x7f',
+      'docs/a\x7fb.md',
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'data:text/html,<script>alert(1)</script>',
+      '',
+      '   ',
+      '\u200B',
+      'https://example.com/a b',
+    ];
+    for (const badUrl of invalidUrls) {
+      const copy = structuredClone(latestWs);
+      copy.boards[0].nodes[0].sources = [{ label: '来源', url: badUrl }];
+      expect(() => validateWorkspace(copy, '测试')).toThrow(/来源项无效/);
+    }
+
+    // Valid http(s) and relative path source URLs pass validateWorkspace
+    for (const okUrl of ['https://example.com/doc', 'https://en.wikipedia.org/wiki/Foo_(bar)', 'docs/design.md']) {
+      const copy = structuredClone(latestWs);
+      copy.boards[0].nodes[0].sources = [{ label: '来源', url: okUrl }];
+      expect(() => validateWorkspace(copy, '测试')).not.toThrow();
+    }
+
+    // canvas_sync_mirror push refuses mirrors carrying any invalid source URL
+    const mirrorPath = path.join(cfg.dataDir, 'r2-mirror.json');
+    fs.writeFileSync(
+      mirrorPath,
+      JSON.stringify({ version: 3, activeId: 'r2-board', boards: [latestWs.boards[0]], themes: [] }, null, 2),
+    );
+    await runTool('canvas_sync_mirror', { mirrorPath, direction: 'pull' }, cfg);
+    for (const badUrl of [
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'data:text/html,x',
+      '',
+      '   ',
+      '\n',
+      '\0',
+      '\x7f',
+      'https://example.com/a b',
+    ]) {
+      const mirrorObj = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
+      mirrorObj.boards[0].nodes[0].sources = [{ label: '坏来源', url: badUrl }];
+      fs.writeFileSync(mirrorPath, JSON.stringify(mirrorObj, null, 2));
+      await expect(runTool('canvas_sync_mirror', { mirrorPath, direction: 'push' }, cfg)).rejects.toThrow(/来源项无效/);
+    }
+
+    // canvas_upsert_cards rejects unsafe/control/whitespace-in-http(s) URLs and omits empty/whitespace-only URLs
+    for (const rejectedUrl of [
+      'https://example.com/\nfoo',
+      'docs/a\nb.md',
+      '\0',
+      'docs/a\0b.md',
+      '\x7f',
+      'docs/a\x7fb.md',
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'data:text/html,x',
+      'https://example.com/a b',
+    ]) {
+      await expect(
+        runTool('canvas_upsert_cards', { boardId: 'r2-board', cards: [{ id: 'zwsp-card', sources: [{ label: '坏', url: rejectedUrl }] }] }, cfg),
+      ).rejects.toThrow(/来源链接无效/);
+    }
+
+    await runTool(
+      'canvas_upsert_cards',
+      {
+        boardId: 'r2-board',
+        cards: [
+          {
+            id: 'zwsp-card',
+            sources: [
+              { label: '空链接', url: '' },
+              { label: '空格链接', url: '   ' },
+              { label: '零宽链接', url: '\u200B' },
+              { label: '换行链接', url: '\n' },
+              { label: '相对路径', url: 'docs/spec.md' },
+            ],
+          },
+        ],
+      },
+      cfg,
+    );
+    const sanitized = await runTool('canvas_get_cards', { boardId: 'r2-board', cardIds: ['zwsp-card'] }, cfg);
+    expect(sanitized.cards[0].sources).toEqual([
+      { label: '空链接' },
+      { label: '空格链接' },
+      { label: '零宽链接' },
+      { label: '换行链接' },
+      { label: '相对路径', url: 'docs/spec.md' },
+    ]);
+
+    // safeLinkHref also blocks ASCII control chars inside Markdown links
+    expect(makeRichBody('[坏链](https://example.com/a\x00b)')).toBe('<p>[坏链](https://example.com/a\x00b)</p>');
+    expect(makeRichBody('[坏链](https://example.com/a\x7fb)')).toBe('<p>[坏链](https://example.com/a\x7fb)</p>');
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('R2-3 & R2-4: data-intrinsic title-only 2-line clamp and balanced-parentheses Markdown link round-trip', async () => {
+  // R2-3: 7-line data-intrinsic title-only card is clamped to 2 lines (~97-103px, <= 105px)
+  const twoLineCard = estimateCardHeight({
+    title: '第一行标题\n第二行标题',
+    body: '',
+    tone: 'idea',
+    w: 200,
+    note: '注',
+  });
+  const sevenLineExplicit = estimateCardHeight({
+    title: '第一行\n第二行\n第三行\n第四行\n第五行\n第六行\n第七行',
+    body: '',
+    tone: 'idea',
+    w: 200,
+    note: '注',
+  });
+  const sevenLineWrapped = estimateCardHeight({
+    title: '一'.repeat(80),
+    body: '',
+    tone: 'idea',
+    w: 200,
+    note: '注',
+  });
+  expect(sevenLineExplicit).toBe(twoLineCard);
+  expect(sevenLineWrapped).toBe(twoLineCard);
+  expect(sevenLineWrapped).toBeLessThanOrEqual(105);
+
+  // R2-4: Markdown links with balanced parentheses round-trip cleanly through extractBodyWithLinks -> bodyToRichHtml
+  const wikiUrl = 'https://en.wikipedia.org/wiki/Foo_(bar)';
+  const rich = makeRichBody(`参考 [维基](${wikiUrl}) 结论`);
+  expect(rich).toBe(`<p>参考 <a href="${wikiUrl}" target="_blank" rel="noopener noreferrer">维基</a> 结论</p>`);
+
+  const linkH = estimateCardHeight({
+    title: '括号链接高度',
+    body: `参考 [维基](https://en.wikipedia.org/wiki/${'Foo_'.repeat(30)}(bar)) 结论`,
+    w: 310,
+  });
+  expect(linkH).toBeLessThan(120);
+
+  const cfg = makeTempEnv();
+  try {
+    await runTool('canvas_create_board', { name: '括号链接回归', boardId: 'paren-board', rootTitle: '根' }, cfg);
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    const ws = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    ws.boards[0].nodes.push({
+      id: 'wiki',
+      x: 360,
+      y: 0,
+      w: 310,
+      h: 100,
+      tone: 'reference',
+      title: '维基条目',
+      body: '参见 词条',
+      richBody: `<p>参见 <a href="${wikiUrl}">词条</a></p>`,
+      order: 1,
+    });
+    ws.boards[0].edges.push({ id: 'e-wiki', from: 'home', to: 'wiki', kind: 'branch', label: '' });
+    fs.writeFileSync(dataPath, JSON.stringify(ws), 'utf8');
+
+    const firstRead = await runTool('canvas_get_cards', { boardId: 'paren-board', cardIds: ['wiki'] }, cfg);
+    expect(firstRead.cards[0].body).toBe(`参见 [词条](${wikiUrl})`);
+
+    await runTool(
+      'canvas_upsert_cards',
+      { boardId: 'paren-board', cards: [{ id: 'wiki', body: `${firstRead.cards[0].body}\n补充一行` }] },
+      cfg,
+    );
+    const afterDisk = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    const wikiNode = afterDisk.boards[0].nodes.find((n) => n.id === 'wiki');
+    expect(wikiNode.richBody).toBe(
+      `<p>参见 <a href="${wikiUrl}" target="_blank" rel="noopener noreferrer">词条</a></p><p>补充一行</p>`,
+    );
+
+    const secondRead = await runTool('canvas_get_cards', { boardId: 'paren-board', cardIds: ['wiki'] }, cfg);
+    expect(secondRead.cards[0].body).toBe(`参见 [词条](${wikiUrl})\n补充一行`);
   } finally {
     fs.rmSync(cfg.dataDir, { recursive: true, force: true });
   }

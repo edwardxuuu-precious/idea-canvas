@@ -62,10 +62,13 @@ function escapeHtml(text) {
     .replaceAll('"', '&quot;');
 }
 
+const ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+const ASCII_URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
 function safeLinkHref(url) {
   if (typeof url !== 'string') return null;
   const trimmed = url.trim();
-  if (!/^https?:\/\//i.test(trimmed)) return null;
+  if (!/^https?:\/\//i.test(trimmed) || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
@@ -74,19 +77,30 @@ function safeLinkHref(url) {
   }
 }
 
-function cleanSourceUrl(rawUrl) {
-  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
-  if (!trimmed || Buffer.byteLength(trimmed, 'utf8') > 4096) return null;
-  const ext = safeLinkHref(trimmed);
-  if (ext) return Buffer.byteLength(ext, 'utf8') <= 4096 ? ext : null;
-  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/[\u0000-\u001f\u007f]/.test(trimmed)) {
-    return trimmed;
-  }
-  return null;
+function trimUnicode(value) {
+  return String(value).replace(/^[\s\u0085\u200B\uFEFF]+|[\s\u0085\u200B\uFEFF]+$/g, '');
 }
 
-function trimUnicode(value) {
-  return String(value).replace(/^[\s\u0085\uFEFF]+|[\s\u0085\uFEFF]+$/g, '');
+function cleanSourceUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = trimUnicode(rawUrl);
+  if (!trimmed || Buffer.byteLength(trimmed, 'utf8') > 4096 || ASCII_CONTROL_RE.test(trimmed)) return null;
+  if (ASCII_URI_SCHEME_RE.test(trimmed)) {
+    const ext = safeLinkHref(trimmed);
+    return ext && Buffer.byteLength(ext, 'utf8') <= 4096 ? ext : null;
+  }
+  return trimmed;
+}
+
+function isValidSourceUrl(value) {
+  if (typeof value !== 'string') return false;
+  if (Buffer.byteLength(value, 'utf8') > 4096 || ASCII_CONTROL_RE.test(value)) return false;
+  const trimmed = trimUnicode(value);
+  if (!trimmed) return false;
+  if (ASCII_URI_SCHEME_RE.test(trimmed)) {
+    return Boolean(safeLinkHref(trimmed));
+  }
+  return true;
 }
 
 function unescapeHtml(text) {
@@ -145,7 +159,8 @@ function extractBodyWithLinks(node) {
 }
 
 function renderInlineLinksHtml(text) {
-  const linkRe = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）/g;
+  const linkRe =
+    /\[([^\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）/g;
   let out = '';
   let last = 0;
   for (const m of text.matchAll(linkRe)) {
@@ -192,7 +207,9 @@ function bodyToRichHtml(body) {
 export function makeRichBody(body) {
   if (!body) return undefined;
   const hasInlineLink =
-    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）/.test(body);
+    /\[([^\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）/.test(
+      body,
+    );
   if (!hasInlineLink) return undefined;
   return bodyToRichHtml(body);
 }
@@ -201,7 +218,7 @@ const CHECKLIST_LINE_RE = /^\s*[-*]\s*\[([ xX✓])\]\s+(.*)$/;
 
 function stripInlineLinks(text) {
   return String(text || '')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1')
+    .replace(/\[([^\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)/g, '$1')
     .replace(/([^（()\n；·，。：]+?)（(https?:\/\/[^\s）<>"']+)）/g, '$1');
 }
 
@@ -288,7 +305,7 @@ export function estimateCardHeight(cardOrTitle, bodyArg, hasMetaArg = false) {
     if (chips > 0) {
       const innerW = Math.max(120, w - 30 - (card.status ? 16 : 0));
       const titleLineH = isHeroTopic ? titleFont * 1.3 : titleFont * 1.38;
-      const titleLines = wrappedLineCount(title, innerW, titleFont, 0.96);
+      const titleLines = Math.min(2, wrappedLineCount(title, innerW, titleFont, 0.96));
       const titleH = titleLines * titleLineH;
       const metaInnerW = Math.max(120, w - 30);
       const metaRows = Math.max(1, Math.ceil((chips * 68) / metaInnerW));
@@ -534,7 +551,7 @@ export function validateWorkspace(space, label = '画布工作区') {
             typeof src !== 'object' ||
             !trimmedLabel ||
             Buffer.byteLength(trimmedLabel, 'utf8') > 600 ||
-            (src.url !== undefined && src.url !== null && (typeof src.url !== 'string' || Buffer.byteLength(src.url, 'utf8') > 4096))
+            (src.url !== undefined && src.url !== null && !isValidSourceUrl(src.url))
           ) {
             throw new CanvasToolError(`${label}卡片来源项无效或超出长度限制：${card.id}`, 'invalid_workspace');
           }
@@ -1611,7 +1628,7 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
                 const trimmedLabel = typeof s?.label === 'string' ? trimUnicode(s.label) : '';
                 if (!s || !trimmedLabel) continue;
                 const entry = { label: trimmedLabel };
-                if (typeof s.url === 'string' && s.url.trim()) {
+                if (typeof s.url === 'string' && trimUnicode(s.url)) {
                   const safeUrl = cleanSourceUrl(s.url);
                   if (!safeUrl) throw new CanvasToolError(`来源链接无效或不安全：${s.url}`, 'invalid_args');
                   entry.url = safeUrl;

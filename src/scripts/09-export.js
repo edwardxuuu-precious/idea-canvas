@@ -558,6 +558,22 @@ const CanvasExport = (() => {
     const wanted = ids && new Set(ids);
     const nodes = current.nodes.filter(node => !visibility.hidden.has(node.id) && (!wanted || wanted.has(node.id)));
     if (!nodes.length) return null;
+    const hadOverview = viewport.classList.contains('is-overview');
+    const hadZoomedOut = viewport.classList.contains('is-zoomed-out');
+    const hadFar = viewport.classList.contains('is-far');
+    const worldEl = typeof world !== 'undefined' && world?.style ? world : null;
+    const savedZoom = worldEl ? worldEl.style.zoom : '';
+    const resetSizes = Boolean(savedZoom || hadOverview || hadZoomedOut || hadFar);
+    const savedSizes = [];
+    viewport.classList.remove('is-overview', 'is-zoomed-out', 'is-far');
+    if (worldEl && savedZoom) worldEl.style.zoom = '';
+    if (resetSizes) {
+      for (const view of cardIndex.values()) {
+        savedSizes.push([view, view.size]);
+        view.size = null;
+      }
+    }
+    try {
     const rects = new Map(nodes.map(node => [node.id, cardRect(node)]));
     const rootStyle = getComputedStyle(document.documentElement);
     const ink = color(rootStyle.getPropertyValue('--ink'), '#0f172a');
@@ -678,17 +694,7 @@ const CanvasExport = (() => {
       boxes.push(box);
     }
     shapes.push(...labels);
-    const hadOverview = viewport.classList.contains('is-overview');
-    const hadZoomedOut = viewport.classList.contains('is-zoomed-out');
-    const hadFar = viewport.classList.contains('is-far');
-    viewport.classList.remove('is-overview', 'is-zoomed-out', 'is-far');
-    try {
-      for (const node of nodes) cardShapes(node, cardIndex.get(node.id), shapes);
-    } finally {
-      viewport.classList.toggle('is-overview', hadOverview);
-      viewport.classList.toggle('is-zoomed-out', hadZoomedOut);
-      viewport.classList.toggle('is-far', hadFar);
-    }
+    for (const node of nodes) cardShapes(node, cardIndex.get(node.id), shapes);
 
     const left = Math.min(...boxes.map(box => box.x)) - padding;
     const top = Math.min(...boxes.map(box => box.y)) - padding;
@@ -698,6 +704,13 @@ const CanvasExport = (() => {
       x: left, y: top, width: Math.ceil(right - left), height: Math.ceil(bottom - top),
       background: color(current.settings.appearance.background, '#f5f6f8'), shapes,
     };
+    } finally {
+      if (worldEl && savedZoom) worldEl.style.zoom = savedZoom;
+      viewport.classList.toggle('is-overview', hadOverview);
+      viewport.classList.toggle('is-zoomed-out', hadZoomedOut);
+      viewport.classList.toggle('is-far', hadFar);
+      for (const [view, size] of savedSizes) view.size = size;
+    }
   }
 
   const wellFormedText = value => {

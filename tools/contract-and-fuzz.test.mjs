@@ -560,6 +560,13 @@ test('3-way data contract: JS CanvasData, Swift DiskWorkspace, and MCP validateW
     'https://xn--*-ymcbnc2mdbe.example/',
     'https://[:1]@[::1:]/',
     'https://[:1]@[::ffff:192.0.2.01]/',
+    'https://[::ffff:0x7f.0.0.1]/',
+    'https://[::ffff:0X7F.0.0.1]/',
+    'https://[::ffff:127.0.0.0x1]/',
+    'https://[1:2:3:4:5:6:0x7f.0.0.1]/',
+    'https://[:1]@[::ffff:0x7f.0.0.1]/',
+    'https://[%3a%3a1]/',
+    'https://[::ffff:192.0.2.%31]/',
   ]) {
     const wsStar = makeBaseWorkspace();
     wsStar.boards[0].nodes[0].sources = [{ label: '来源', url: badHostStarUrl }];

@@ -187,9 +187,9 @@ function safeLinkHref(url) {
       const ipv6Match = hostPort.match(/^\[([^\]]+)\]/);
       if (!ipv6Match) return null;
       const ipv6 = ipv6Match[1];
-      if (/^:(?!:)/.test(ipv6) || /(?:^|[^:]):$/.test(ipv6)) return null;
+      if (/[^0-9a-fA-F:.]/.test(ipv6) || /^:(?!:)/.test(ipv6) || /(?:^|[^:]):$/.test(ipv6)) return null;
       const tail = ipv6.slice(ipv6.lastIndexOf(':') + 1);
-      if (tail.includes('.') && tail.split('.').some((octet) => /^0\d+/.test(octet))) return null;
+      if (tail.includes('.') && tail.split('.').some((octet) => !/^(?:0|[1-9]\d*)$/.test(octet))) return null;
     }
     if (!hasValidIdnaHost(parsed.hostname)) return null;
     return parsed.toString();
@@ -268,8 +268,9 @@ function extractBodyWithLinks(node) {
     .replace(/\n{3,}/g, '\n\n');
 }
 
-const CN_INLINE_LINK_RE =
-  /((?:(?!https?:\/\/)[^（()\s\n；·，。：])(?:(?!https?:\/\/)[^（()\n；·，。：])*)（(https?:\/\/[^\s）<>"']+)）|(https?:\/\/[^\s<>"'，。；：！？、【】《》「」『』（）\[\]]+)/gi;
+const INLINE_URL_TOKEN_RE =
+  /（(https?:\/\/[^\s）<>"']+)）|(https?:\/\/[^\s<>"'，。；：！？、【】《》「」『』（）\[\]]+)/gi;
+const CN_LABEL_BOUNDARY_RE = /[（）()\n；·，。：]/;
 const MAX_LINK_NESTING = 32;
 
 function scanMarkdownLink(text, start) {
@@ -337,19 +338,37 @@ function findInlineLinks(text) {
   const scanCnGap = (from, to) => {
     if (to <= from) return;
     const slice = text.slice(from, to);
-    if (!slice.includes('（')) return;
-    for (const m of slice.matchAll(CN_INLINE_LINK_RE)) {
-      if (!m[1] || !m[2]) continue;
-      const label = m[1];
-      const href = safeLinkHref(m[2]);
-      if (!href || !label.trim()) continue;
-      all.push({
-        start: from + m.index,
-        end: from + m.index + m[0].length,
-        label,
-        url: m[2],
-        href,
-      });
+    if (!slice.includes('（') || !/https?:\/\//i.test(slice)) return;
+    INLINE_URL_TOKEN_RE.lastIndex = 0;
+    let lastIndex = 0;
+    let m;
+    while ((m = INLINE_URL_TOKEN_RE.exec(slice)) !== null) {
+      if (!m[1]) {
+        lastIndex = m.index + m[0].length;
+        continue;
+      }
+      const gap = slice.slice(lastIndex, m.index);
+      let cut = gap.length;
+      while (cut > 0 && !CN_LABEL_BOUNDARY_RE.test(gap[cut - 1])) cut -= 1;
+      let rawLabel = gap.slice(cut);
+      if (/https?:\/\//i.test(rawLabel)) rawLabel = rawLabel.replace(/^[\s\S]*https?:\/\//i, '');
+      const trimmedLead = rawLabel.replace(/^\s+/, '');
+      if (!trimmedLead) {
+        INLINE_URL_TOKEN_RE.lastIndex = m.index + 1;
+        lastIndex = m.index + 1;
+        continue;
+      }
+      const href = safeLinkHref(m[1]);
+      if (href) {
+        all.push({
+          start: from + m.index - trimmedLead.length,
+          end: from + m.index + m[0].length,
+          label: trimmedLead,
+          url: m[1],
+          href,
+        });
+      }
+      lastIndex = m.index + m[0].length;
     }
   };
   for (const link of mdLinks) {
@@ -2667,7 +2686,7 @@ function startStdioServer() {
           (buffer.includes('\r\n\r\n') && /^Content-Length:/im.test(buffer.subarray(0, buffer.indexOf('\r\n\r\n')).toString('utf8')))
         ) {
           framing = 'lsp';
-        } else if (/^[A-Za-z0-9-]+:\s/.test(probe)) {
+        } else if (/^[A-Za-z0-9-]+:/.test(probe)) {
           if (!buffer.includes('\r\n\r\n')) break;
           framing = /^Content-Length:/im.test(buffer.subarray(0, buffer.indexOf('\r\n\r\n')).toString('utf8')) ? 'lsp' : 'line';
         } else if (probe.includes('\n')) {

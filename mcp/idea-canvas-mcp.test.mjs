@@ -2610,3 +2610,46 @@ test('R9-M1: stdio LSP framing ignores X-Content-Length prefix headers and parse
   child.kill('SIGTERM');
   await new Promise((resolve) => child.once('exit', resolve));
 }, 10000);
+
+test('R16-M1 & R16-F3: chunked LSP header without post-colon whitespace frames cleanly and CN inline link scan stays O(N)', async () => {
+  // R16-M1: Chunked header without space after ':' (X-Decoy:1\r\n) before Content-Length must not lock framing='line'
+  const child = spawn('node', [mcpEntry], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const msg = JSON.stringify({ jsonrpc: '2.0', id: 161, method: 'ping' });
+  let out = '';
+  const got = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout waiting for chunked LSP response')), 5000);
+    child.stdout.on('data', (chunk) => {
+      out += chunk.toString('utf8');
+      if (out.includes('"id":161')) {
+        clearTimeout(timer);
+        resolve(out);
+      }
+    });
+    child.on('error', (err) => { clearTimeout(timer); reject(err); });
+  });
+  child.stdin.write('X-Decoy:1\r\n');
+  await new Promise((r) => setTimeout(r, 80));
+  child.stdin.write(`Content-Length: ${Buffer.byteLength(msg, 'utf8')}\r\n\r\n${msg}`);
+  const resp = await got;
+  expect(resp).toContain('Content-Length:');
+  expect(resp).toContain('"id":161');
+  child.stdin.end();
+  child.kill('SIGTERM');
+  await new Promise((resolve) => child.once('exit', resolve));
+
+  // R16-F3: Long body with '（说明）' + trailing Chinese inline link runs in O(N) (<100ms) inside canvas_upsert_cards
+  const cfg = makeTempEnv();
+  try {
+    await runTool('canvas_create_board', { name: 'R16性能', boardId: 'r16-perf', rootTitle: '根' }, cfg);
+    const longBody = `${'word '.repeat(4000)}（说明） 参考文档（https://example.com/r16）`;
+    const t0 = performance.now();
+    await runTool('canvas_upsert_cards', { boardId: 'r16-perf', cards: [{ id: 'c1', title: '长文', body: longBody }] }, cfg);
+    const elapsed = performance.now() - t0;
+    expect(elapsed).toBeLessThan(500);
+    const wsOnDisk = JSON.parse(fs.readFileSync(path.join(cfg.dataDir, '画布数据.json'), 'utf8'));
+    const savedNode = wsOnDisk.boards.find((b) => b.id === 'r16-perf').nodes.find((n) => n.id === 'c1');
+    expect(savedNode.richBody).toContain('<a href="https://example.com/r16" target="_blank" rel="noopener noreferrer">参考文档</a>');
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);

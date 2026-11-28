@@ -216,9 +216,9 @@ function safeExternalUrl(value) {
       const ipv6Match = hostPort.match(/^\[([^\]]+)\]/);
       if (!ipv6Match) return null;
       const ipv6 = ipv6Match[1];
-      if (/^:(?!:)/.test(ipv6) || /(?:^|[^:]):$/.test(ipv6)) return null;
+      if (/[^0-9a-fA-F:.]/.test(ipv6) || /^:(?!:)/.test(ipv6) || /(?:^|[^:]):$/.test(ipv6)) return null;
       const tail = ipv6.slice(ipv6.lastIndexOf(':') + 1);
-      if (tail.includes('.') && tail.split('.').some(octet => /^0\d+/.test(octet))) return null;
+      if (tail.includes('.') && tail.split('.').some(octet => !/^(?:0|[1-9]\d*)$/.test(octet))) return null;
     }
     if (!hasValidIdnaHost(parsed.hostname)) return null;
     return parsed.href;

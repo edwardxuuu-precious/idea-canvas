@@ -4841,3 +4841,124 @@ test('Round-12 (R12-F1..F5, R12-M1): leading-hyphen IDNs, Blink * (%2A) & IPv4-i
   expect(sumBody.lines.at(-1).endsWith('…')).toBe(true);
   expect(sumBody.lines.some((l) => l.startsWith('\u20E3') || l.endsWith('1\uFE0F'))).toBe(false);
 });
+
+test('Round-16 (R16-F1..F3): reject percent/hex IPv6 literals, keep export zoom-invariant under CSS zoom, and linkify long Chinese-paren bodies in O(N)', () => {
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const renderSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/07-render.js', import.meta.url)), 'utf8');
+  const exportSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/09-export.js', import.meta.url)), 'utf8');
+
+  // R16-F1: Simulate Blink accepting percent-encoded IPv6 and 0x hex IPv4-in-IPv6 octets
+  const blinkIpv6Url = function (raw) {
+    if (/^https:\/\/\[%3a%3a1\]\/$/i.test(raw)) return { protocol: 'https:', hostname: '[::1]', href: 'https://[::1]/' };
+    if (/^https:\/\/(?:\[:1\]@)?\[::ffff:0x7f\.0\.0\.1\]\/$/i.test(raw)) return { protocol: 'https:', hostname: '[::ffff:7f00:1]', href: 'https://[::ffff:7f00:1]/' };
+    if (/^https:\/\/\[::ffff:192\.0\.2\.%31\]\/$/i.test(raw)) return { protocol: 'https:', hostname: '[::ffff:c000:201]', href: 'https://[::ffff:c000:201]/' };
+    return new URL(raw);
+  };
+  const { safeExternalUrl: blinkSafeIpv6 } = new Function('URL', `${richSrc}\nreturn { safeExternalUrl };`)(blinkIpv6Url);
+  for (const badIpv6 of [
+    'https://[%3a%3a1]/',
+    'https://[::ffff:0x7f.0.0.1]/',
+    'https://[::ffff:0X7F.0.0.1]/',
+    'https://[::ffff:127.0.0.0x1]/',
+    'https://[1:2:3:4:5:6:0x7f.0.0.1]/',
+    'https://[:1]@[::ffff:0x7f.0.0.1]/',
+    'https://[::ffff:192.0.2.%31]/',
+  ]) {
+    expect(blinkSafeIpv6(badIpv6)).toBeNull();
+  }
+  expect(blinkSafeIpv6('https://[::ffff:192.0.2.1]/')).not.toBeNull();
+  expect(blinkSafeIpv6('https://[::ffff:0.0.0.0]/')).not.toBeNull();
+
+  // R16-F2: CanvasExport.scene temporarily clears world.style.zoom and cached view.size before measuring, then restores both
+  const exportStart = exportSrc.indexOf('const CanvasExport = (() => {');
+  const canvasExportSrc = exportSrc.slice(exportStart);
+  const fakeWorld = { style: { zoom: '1.5' } };
+  const fakeCtx = { font: '', fillStyle: '', measureText: (t) => ({ width: [...String(t)].length * 10 }) };
+  const titleText = '🚀项目进展与阶段复盘';
+  const cardEl = {
+    hidden: false, dataset: { profile: 'title', tone: 'topic', detail: 'full' },
+    get offsetWidth() { return fakeWorld.style.zoom ? 140 : 240; },
+    get offsetHeight() { return 48; },
+    hasAttribute: () => false,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: fakeWorld.style.zoom ? 140 : 240, height: 48 }),
+    querySelector: () => null,
+  };
+  const titleEl = {
+    hidden: false, textContent: titleText, offsetLeft: 12, offsetTop: 10,
+    get offsetWidth() { return fakeWorld.style.zoom ? 116 : 216; },
+    offsetHeight: 28, offsetParent: cardEl,
+  };
+  const viewObj = {
+    size: { w: 140, h: 48 }, // stale zoomed ResizeObserver cache
+    element: cardEl, status: { hidden: true }, title: titleEl,
+    body: { hidden: true, childNodes: [], querySelector: () => null, querySelectorAll: () => [] },
+    doneToggle: { hidden: true }, meta: { hidden: true, children: [] }, cover: { hidden: true, querySelector: () => null },
+  };
+  const nodeObj = { id: 'z1', x: 0, y: 0, w: 140, h: 48, tone: 'topic', title: titleText, body: '' };
+  const currentBoard = { id: 'b1', name: 'ZoomExport', nodes: [nodeObj], edges: [], settings: CanvasData.newSettings() };
+  const cardIndexMap = new Map([['z1', viewObj]]);
+  const { CanvasExport: ZoomExport } = new Function(
+    'document', 'Node', 'getComputedStyle', 'viewport', 'world', 'board', 'displayedLayout', 'visibility', 'cardRect',
+    'boundsOf', 'CanvasViews', 'CanvasLayout', 'matrixTrackAt', 'hierarchy', 'edgeStyle', 'branchEdgeCurve',
+    'lineDashes', 'cardIndex', 'titleOf', 'clamp',
+    `${canvasExportSrc}\nreturn { CanvasExport };`,
+  )(
+    { documentElement: { dataset: { chrome: 'light' } }, createElement: () => ({ getContext: () => fakeCtx }) },
+    { TEXT_NODE: 3, ELEMENT_NODE: 1 },
+    (_el, pseudo) => pseudo === '::before'
+      ? { content: 'none', display: 'none' }
+      : {
+        fontFamily: 'sans-serif', fontStyle: 'normal', fontWeight: '600', fontSize: '15px', lineHeight: '22px',
+        color: '#ffffff', backgroundColor: '#0f2f2b', backgroundImage: 'none', borderTopColor: '#0f2f2b',
+        borderTopLeftRadius: '24px', borderTopWidth: '0px', paddingBottom: '12px', paddingLeft: '0px', paddingRight: '0px', display: 'block', opacity: '1',
+        getPropertyValue: () => '#0f172a',
+      },
+    { classList: { contains: () => false, remove() {}, toggle() {} } },
+    fakeWorld,
+    () => currentBoard,
+    () => ({ options: currentBoard.settings.layout, guides: [] }),
+    { hidden: new Set(), dimmed: new Set() },
+    (n) => {
+      const v = cardIndexMap.get(n.id);
+      if (!v.size && v.element.offsetWidth) v.size = { w: v.element.offsetWidth, h: v.element.offsetHeight };
+      return v.size ? { ...n, ...v.size } : n;
+    },
+    () => ({ left: 0, top: 0, right: 240, bottom: 48, w: 240, h: 48 }),
+    { frameMetrics: { padX: 20, padTop: 16, padBottom: 18, minW: 120, minH: 90, radius: 14, labelHeight: 22, labelGap: 5, labelRadius: 5 }, frameLabelInk: () => '#fff', paddedBounds: () => null, orderedFrames: (e) => e, frameRect: () => null, isFocused: () => false },
+    CanvasLayout,
+    () => null,
+    CanvasLayout.tree([nodeObj], []),
+    () => ({ color: '#64748b', width: 1.5, shape: 'curve', dash: 'solid', arrow: 'none' }),
+    branchEdgeCurve,
+    { dashed: '7 5', dotted: '1 5' },
+    cardIndexMap,
+    (n) => n.title,
+    (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
+  );
+  const zoomScene = ZoomExport.scene(['z1']);
+  const titleShape = zoomScene.shapes.find((s) => s.type === 'text');
+  expect(titleShape.lines).toEqual([titleText]);
+  expect(fakeWorld.style.zoom).toBe('1.5');
+  expect(viewObj.size).toEqual({ w: 140, h: 48 });
+
+  // R16-F3: Linear O(N) performance in appendLinkedText on 40KB line with '（说明）' (with and without trailing URL)
+  const linkStart = renderSrc.indexOf('function trimBareUrlSuffix(');
+  const linkEnd = renderSrc.indexOf('function renderPlainCardBody(');
+  const { appendLinkedText } = new Function(
+    'document',
+    `${richSrc}\n${renderSrc.slice(linkStart, linkEnd)}\nreturn { appendLinkedText };`,
+  )({
+    createElement: (tag) => ({ tag, className: '', href: '', target: '', rel: '', textContent: '', setAttribute() {} }),
+  });
+  const longNoUrl = 'word '.repeat(8000) + '（说明）';
+  const longWithUrl = 'word '.repeat(8000) + '（说明） 参考文档（https://example.com/doc）';
+  const t0 = performance.now();
+  const out1 = [];
+  appendLinkedText({ append: (...items) => out1.push(...items) }, longNoUrl);
+  const out2 = [];
+  appendLinkedText({ append: (...items) => out2.push(...items) }, longWithUrl);
+  const elapsedMs = performance.now() - t0;
+  expect(elapsedMs).toBeLessThan(100);
+  expect(out1).toEqual([longNoUrl]);
+  expect(out2.some((x) => typeof x === 'object' && x.href === 'https://example.com/doc' && x.textContent === '参考文档 ↗')).toBe(true);
+});

@@ -605,18 +605,41 @@ function scanMarkdownLink(text, start) {
 }
 
 function appendNonMarkdownLinks(container, text) {
-  const tokenRe = /((?:(?!https?:\/\/)[^（()\s\n；·，。：])(?:(?!https?:\/\/)[^（()\n；·，。：])*)（(https?:\/\/[^\s）<>"']+)）|(https?:\/\/[^\s<>"'，。；：！？、【】《》「」『』（）\[\]]+)/gi;
+  if (!/https?:\/\//i.test(text)) {
+    container.append(text);
+    return;
+  }
+  const urlRe = /（(https?:\/\/[^\s）<>"']+)）|(https?:\/\/[^\s<>"'，。；：！？、【】《》「」『』（）\[\]]+)/gi;
+  const labelBoundaryRe = /[（）()\n；·，。：]/;
   let lastIndex = 0;
-  for (const match of text.matchAll(tokenRe)) {
+  let match;
+  while ((match = urlRe.exec(text)) !== null) {
+    if (match[1]) {
+      const gap = text.slice(lastIndex, match.index);
+      let cut = gap.length;
+      while (cut > 0 && !labelBoundaryRe.test(gap[cut - 1])) cut--;
+      let rawLabel = gap.slice(cut);
+      if (/https?:\/\//i.test(rawLabel)) rawLabel = rawLabel.replace(/^[\s\S]*https?:\/\//i, '');
+      const trimmedLead = rawLabel.replace(/^\s+/, '');
+      const label = trimmedLead.trim();
+      if (!label) {
+        urlRe.lastIndex = match.index + 1;
+        continue;
+      }
+      const labelStart = match.index - trimmedLead.length;
+      if (labelStart > lastIndex) container.append(text.slice(lastIndex, labelStart));
+      const href = safeExternalUrl(match[1]);
+      if (href) appendExternalLink(container, href, label);
+      else container.append(text.slice(labelStart, match.index + match[0].length));
+      lastIndex = match.index + match[0].length;
+      continue;
+    }
     const start = match.index;
     if (start > lastIndex) container.append(text.slice(lastIndex, start));
-    const label = match[1]?.trim() || '';
-    let rawUrl = match[2] || match[3];
-    let suffix = '';
-    if (match[3]) [rawUrl, suffix] = trimBareUrlSuffix(rawUrl);
+    const [rawUrl, suffix] = trimBareUrlSuffix(match[2]);
     const href = safeExternalUrl(rawUrl);
     if (href) {
-      appendExternalLink(container, href, label);
+      appendExternalLink(container, href, '');
       if (suffix) container.append(suffix);
     } else {
       container.append(match[0]);

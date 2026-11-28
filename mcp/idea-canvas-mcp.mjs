@@ -85,6 +85,10 @@ function cleanSourceUrl(rawUrl) {
   return null;
 }
 
+function trimUnicode(value) {
+  return String(value).replace(/^[\s\u0085\uFEFF]+|[\s\u0085\uFEFF]+$/g, '');
+}
+
 function unescapeHtml(text) {
   return String(text || '')
     .replaceAll('&quot;', '"')
@@ -107,20 +111,37 @@ function extractBodyWithLinks(node) {
   if (!hrefs.length || hrefs.every((href) => plain.includes(href) || plain.includes(href.replace(/\/$/, '')))) {
     return plain;
   }
-  const withMdLinks = rich
+  let sentinel = '\u0000IDL';
+  while (rich.includes(sentinel)) sentinel += '_';
+  const placeholders = [];
+  const withPlaceholders = rich
     .replace(/<img\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi, '')
     .replace(anchorRe, (_, dHref, sHref, inner) => {
       const href = safeLinkHref(unescapeHtml(dHref ?? sHref ?? ''));
       const label = unescapeHtml(inner.replace(/<[^>]+>/g, '')).trim();
-      return href && label ? `[${label}](${href})` : label;
+      const idx = placeholders.length;
+      placeholders.push(href && label ? `[${label}](${href})` : label);
+      return `${sentinel}${idx}\u0000`;
     })
-    .replace(/<li\b[^>]*\bdata-done\s*=\s*(?:"true"|'true')[^>]*>/gi, '\n- [x] ')
-    .replace(/<li\b[^>]*\bdata-done\s*=\s*(?:"false"|'false')[^>]*>/gi, '\n- [ ] ')
-    .replace(/<li\b[^>]*>/gi, '\n- ')
+    .replace(/<(?:p|div)\b[^>]*>\s*<br\s*\/?>\s*<\/(?:p|div)>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>\s*<\/li>/gi, '</li>')
+    .replace(/<\/li>\s*(?=<li\b)/gi, '\n')
     .replace(/<\/(?:p|div|li|h[1-6]|blockquote|pre)>/gi, '\n')
+    .replace(/([^\n])<(?:ul|ol)\b[^>]*>/gi, '$1\n')
+    .replace(/<\/?(?:ul|ol)\b[^>]*>/gi, '')
+    .replace(/([^\n])<li\b/gi, '$1\n<li')
+    .replace(/<li\b[^>]*\bdata-done\s*=\s*(?:"true"|'true')[^>]*>/gi, '- [x] ')
+    .replace(/<li\b[^>]*\bdata-done\s*=\s*(?:"false"|'false')[^>]*>/gi, '- [ ] ')
+    .replace(/<li\b[^>]*>/gi, '- ')
     .replace(/<[^>]+>/g, '');
-  return unescapeHtml(withMdLinks).replace(/^\n+/, '').replace(/\n+$/, '').replace(/\n{3,}/g, '\n\n');
+  const escapedSentinel = sentinel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const placeholderRe = new RegExp(`${escapedSentinel}(\\d+)\\u0000`, 'g');
+  return unescapeHtml(withPlaceholders)
+    .replace(placeholderRe, (_, idx) => placeholders[Number(idx)])
+    .replace(/^\n+/, '')
+    .replace(/\n+$/, '')
+    .replace(/\n{3,}/g, '\n\n');
 }
 
 function renderInlineLinksHtml(text) {
@@ -161,7 +182,7 @@ function bodyToRichHtml(body) {
         out.push('</ul>');
         inList = false;
       }
-      out.push(`<p>${renderInlineLinksHtml(line)}</p>`);
+      out.push(line ? `<p>${renderInlineLinksHtml(line)}</p>` : '<p><br></p>');
     }
   }
   if (inList) out.push('</ul>');
@@ -221,7 +242,7 @@ export function estimateCardHeight(cardOrTitle, bodyArg, hasMetaArg = false) {
   const rawBody = typeof card.body === 'string' ? card.body.trim() : '';
   const tone = card.tone || 'reference';
   const w = Number.isFinite(card.w) && card.w > 0 ? card.w : 310;
-  const depth = Number.isFinite(options.depth) ? options.depth : 3;
+  const depth = Number.isFinite(options.depth) ? options.depth : tone === 'topic' ? 1 : 3;
   const validTagIds = options.validTagIds instanceof Set ? options.validTagIds : null;
 
   const rawLines = rawBody ? rawBody.split(/\r?\n/) : [];
@@ -259,16 +280,28 @@ export function estimateCardHeight(cardOrTitle, bodyArg, hasMetaArg = false) {
     (hasSourceOrNote ? 1 : 0) +
     (hasChecklist ? 1 : 0);
 
+  const isHeroTopic = tone === 'topic' && depth < 3;
+
   if (!rawBody) {
     if (!title) return chips > 0 ? 76 : 38;
-    const isTopic = tone === 'topic';
-    let textWidth = 0;
-    for (const ch of title) textWidth += ch.codePointAt(0) > 255 ? (isTopic ? 24 : 20) : (isTopic ? 13 : 11);
-    const base = (isTopic ? 52 : 42) + (textWidth + 56 > 254 ? 18 : 0);
-    return Math.min(SIZE_LIMIT, chips > 0 ? base + 30 : base);
+    const titleFont = isHeroTopic ? 17 : tone === 'topic' ? 15.5 : 14.5;
+    if (chips > 0) {
+      const innerW = Math.max(120, w - 30 - (card.status ? 16 : 0));
+      const titleLineH = isHeroTopic ? titleFont * 1.3 : titleFont * 1.38;
+      const titleLines = wrappedLineCount(title, innerW, titleFont, 0.96);
+      const titleH = titleLines * titleLineH;
+      const metaInnerW = Math.max(120, w - 30);
+      const metaRows = Math.max(1, Math.ceil((chips * 68) / metaInnerW));
+      const metaH = 19 + metaRows * 22 + (metaRows - 1) * 5;
+      return Math.min(SIZE_LIMIT, Math.max(38, Math.round(22 + titleH + metaH)));
+    }
+    const padX = card.status ? 66 : isHeroTopic ? 50 : 42;
+    const wraps = visualCharUnits(title) * titleFont > 254 - padX;
+    if (isHeroTopic) return wraps ? 66 : 52;
+    if (tone === 'topic') return wraps ? 60 : 44;
+    return wraps ? 58 : 42;
   }
 
-  const isHeroTopic = tone === 'topic' && depth < 3;
   const padY = isHeroTopic ? 36 : 29;
   const padX = isHeroTopic ? 42 : 34;
   const innerW = Math.max(120, w - padX);
@@ -324,6 +357,70 @@ function lstatOrNull(targetPath) {
     return fs.lstatSync(targetPath);
   } catch (err) {
     if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function assertSafeRegularFile(filePath, label, { allowMissing = false } = {}) {
+  const stat = lstatOrNull(filePath);
+  if (!stat) {
+    if (allowMissing) return null;
+    throw new CanvasToolError(`找不到${label}：${filePath}`, 'mirror_not_found');
+  }
+  if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1) {
+    throw new CanvasToolError(`${label}必须是当前用户拥有的普通文件，且不能是符号链接或硬链接：${filePath}`, 'invalid_mirror');
+  }
+  return stat;
+}
+
+function safeReadRegularFile(filePath, label, { allowMissing = false } = {}) {
+  const stat = assertSafeRegularFile(filePath, label, { allowMissing });
+  if (!stat) return null;
+  let fd = -1;
+  try {
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    const fstat = fs.fstatSync(fd);
+    if (!fstat.isFile() || fstat.uid !== process.getuid() || fstat.nlink !== 1) {
+      throw new CanvasToolError(`${label}必须是当前用户拥有的普通文件，且不能是符号链接或硬链接：${filePath}`, 'invalid_mirror');
+    }
+    return { text: fs.readFileSync(fd, 'utf8'), stat: fstat };
+  } finally {
+    if (fd >= 0) fs.closeSync(fd);
+  }
+}
+
+function atomicWriteFile(targetPath, content, { mode = 0o644, label = '目标文件' } = {}) {
+  assertSafeRegularFile(targetPath, label, { allowMissing: true });
+  const dir = path.dirname(targetPath);
+  const base = path.basename(targetPath);
+  const tmpPath = path.join(dir, `.${base}.${process.pid}.${randomUUID()}.tmp`);
+  let fd = -1;
+  try {
+    fd = fs.openSync(
+      tmpPath,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+      mode,
+    );
+    const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+    let offset = 0;
+    while (offset < buf.length) {
+      const written = fs.writeSync(fd, buf, offset, buf.length - offset);
+      if (written <= 0) throw new Error('short write');
+      offset += written;
+    }
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = -1;
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {}
     throw err;
   }
 }
@@ -431,7 +528,7 @@ export function validateWorkspace(space, label = '画布工作区') {
           throw new CanvasToolError(`${label}卡片来源数量超出 64 条限制：${card.id}`, 'too_many_sources');
         }
         for (const src of card.sources) {
-          const trimmedLabel = typeof src?.label === 'string' ? src.label.trim() : '';
+          const trimmedLabel = typeof src?.label === 'string' ? trimUnicode(src.label) : '';
           if (
             !src ||
             typeof src !== 'object' ||
@@ -976,52 +1073,24 @@ function compareNodeOrder(a, b) {
   return oa - ob || (a?.y ?? 0) - (b?.y ?? 0) || (a?.x ?? 0) - (b?.x ?? 0) || String(a?.id ?? '').localeCompare(String(b?.id ?? ''));
 }
 
-function buildBranchChildrenMap(board) {
-  const nodeMap = new Map(board.nodes.map((n) => [n.id, n]));
-  const children = new Map();
-  const parentOf = new Map();
-  for (const e of board.edges) {
-    if (e.kind !== 'branch') continue;
-    if (!children.has(e.from)) children.set(e.from, []);
-    children.get(e.from).push(e.to);
-    if (!parentOf.has(e.to)) parentOf.set(e.to, e.from);
-  }
-  for (const [, list] of children) {
-    list.sort((a, b) => compareNodeOrder(nodeMap.get(a), nodeMap.get(b)));
-  }
-  return { nodeMap, children, parentOf };
-}
-
 function findRootIds(board, parentOf) {
+  const rootNodes = board.nodes.filter((n) => !parentOf.has(n.id));
+  if (rootNodes.length === 0) {
+    return board.nodes.length > 0 ? [[...board.nodes].sort(compareNodeOrder)[0].id] : [];
+  }
+  const sorted = [...rootNodes].sort(compareNodeOrder);
   const configuredRoot = board.settings?.layout?.rootId;
-  const roots = [];
-  if (configuredRoot && !parentOf.has(configuredRoot) && board.nodes.some((n) => n.id === configuredRoot)) {
-    roots.push(configuredRoot);
+  const configuredNode = configuredRoot ? rootNodes.find((n) => n.id === configuredRoot) : null;
+  if (configuredNode) {
+    const configuredOrder = Number.isFinite(configuredNode.order) ? configuredNode.order : Infinity;
+    const hasEarlierExplicitOrder = rootNodes.some(
+      (n) => n.id !== configuredNode.id && Number.isFinite(n.order) && n.order < configuredOrder,
+    );
+    if (!hasEarlierExplicitOrder) {
+      return [configuredNode.id, ...sorted.filter((n) => n.id !== configuredNode.id).map((n) => n.id)];
+    }
   }
-  for (const n of [...board.nodes].sort(compareNodeOrder)) {
-    if (!parentOf.has(n.id) && !roots.includes(n.id)) roots.push(n.id);
-  }
-  if (roots.length === 0 && board.nodes.length > 0) roots.push([...board.nodes].sort(compareNodeOrder)[0].id);
-  return roots;
-}
-
-function recomputeBoardOrder(board) {
-  const { nodeMap, children, parentOf } = buildBranchChildrenMap(board);
-  const roots = findRootIds(board, parentOf);
-  let nextOrder = 0;
-  const visited = new Set();
-  function walk(id) {
-    if (visited.has(id)) return;
-    visited.add(id);
-    const n = nodeMap.get(id);
-    if (!n) return;
-    n.order = nextOrder++;
-    for (const c of children.get(id) || []) walk(c);
-  }
-  for (const r of roots) walk(r);
-  for (const n of [...board.nodes].sort(compareNodeOrder)) {
-    if (!visited.has(n.id)) n.order = nextOrder++;
-  }
+  return sorted.map((n) => n.id);
 }
 
 function buildOutlineTree(board) {
@@ -1050,7 +1119,106 @@ function buildOutlineTree(board) {
   for (const [, list] of children) {
     list.sort((a, b) => compareNodeOrder(nodeMap.get(a), nodeMap.get(b)));
   }
-  return { nodeMap, children, parentOf };
+  const roots = findRootIds(board, parentOf);
+  return { nodeMap, children, parentOf, roots };
+}
+
+function recomputeBoardOrder(board) {
+  const { nodeMap, children, roots } = buildOutlineTree(board);
+  let nextOrder = 0;
+  const visited = new Set();
+  function walk(id) {
+    if (visited.has(id)) return;
+    visited.add(id);
+    const n = nodeMap.get(id);
+    if (!n) return;
+    n.order = nextOrder++;
+    for (const c of children.get(id) || []) walk(c);
+  }
+  for (const r of roots) walk(r);
+  for (const n of [...board.nodes].sort(compareNodeOrder)) {
+    if (!visited.has(n.id)) n.order = nextOrder++;
+  }
+}
+
+function boxesOverlap(ax, ay, aw, ah, bx, by, bw, bh) {
+  return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
+
+function placeSiblingAlongAxis({ node, parent, refSib, isBefore, sameSideSibs, allSibs, axis, nodeGap, getW, getH }) {
+  const stepGap = Math.max(1, nodeGap);
+  const nodeW = getW(node);
+  const nodeH = getH(node);
+  const getPrimarySize = axis === 'x' ? getW : getH;
+  const nodePrimarySize = getPrimarySize(node);
+
+  function overlapsNodeAt(pos, target) {
+    const nx = axis === 'x' ? pos : node.x;
+    const ny = axis === 'y' ? pos : node.y;
+    return boxesOverlap(nx, ny, nodeW, nodeH, target.x, target.y, getW(target), getH(target));
+  }
+
+  function overlapsAny(pos, candidates) {
+    return candidates.some((s) => overlapsNodeAt(pos, s));
+  }
+
+  function tryMiddleInsert(insertPos, excludeId) {
+    const minRefPos = refSib ? refSib[axis] : insertPos;
+    const toShift = sameSideSibs.filter(
+      (s) =>
+        s.id !== excludeId &&
+        !s.pinned &&
+        (s[axis] >= insertPos || (s[axis] >= minRefPos && overlapsNodeAt(insertPos, s))),
+    );
+    if (toShift.length === 0) return false;
+    const minStart = Math.min(...toShift.map((s) => s[axis]));
+    const shift = Math.max(nodePrimarySize + stepGap, insertPos + nodePrimarySize + stepGap - minStart);
+    const toShiftIds = new Set(toShift.map((s) => s.id));
+    const fixedSibs = allSibs.filter((s) => !toShiftIds.has(s.id));
+    if (overlapsAny(insertPos, fixedSibs)) return false;
+    for (const s of toShift) {
+      const sx = axis === 'x' ? s.x + shift : s.x;
+      const sy = axis === 'y' ? s.y + shift : s.y;
+      if (fixedSibs.some((f) => boxesOverlap(sx, sy, getW(s), getH(s), f.x, f.y, getW(f), getH(f)))) {
+        return false;
+      }
+    }
+    for (const s of toShift) s[axis] += shift;
+    node[axis] = insertPos;
+    return true;
+  }
+
+  let candidate;
+  if (refSib && isBefore) {
+    const beforePos = refSib[axis] - nodePrimarySize - nodeGap;
+    if (!overlapsAny(beforePos, allSibs)) {
+      node[axis] = beforePos;
+      return;
+    }
+    if (tryMiddleInsert(refSib[axis], null)) return;
+    candidate = refSib[axis];
+  } else if (refSib && !isBefore) {
+    const afterPos = refSib[axis] + getPrimarySize(refSib) + nodeGap;
+    if (!overlapsAny(afterPos, allSibs)) {
+      node[axis] = afterPos;
+      return;
+    }
+    if (tryMiddleInsert(afterPos, refSib.id)) return;
+    candidate = afterPos;
+  } else if (sameSideSibs.length > 0) {
+    const last = sameSideSibs[sameSideSibs.length - 1];
+    candidate = last[axis] + getPrimarySize(last) + nodeGap;
+  } else {
+    candidate = parent[axis];
+  }
+
+  let pos = candidate;
+  while (true) {
+    const blocker = allSibs.find((s) => overlapsNodeAt(pos, s));
+    if (!blocker) break;
+    pos = blocker[axis] + getPrimarySize(blocker) + stepGap;
+  }
+  node[axis] = pos;
 }
 
 function defaultSettings(rootId = 'home') {
@@ -1138,8 +1306,8 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         revision: state.revision,
         activeId: state.space.activeId,
         boards: state.space.boards.map((b) => {
-          const { parentOf } = buildOutlineTree(b);
-          const roots = findRootIds(b, parentOf)
+          const { roots: rootIds } = buildOutlineTree(b);
+          const roots = rootIds
             .map((id) => b.nodes.find((n) => n.id === id))
             .filter(Boolean);
           return {
@@ -1157,9 +1325,9 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
     case 'canvas_get_outline': {
       const state = await loadWorkspace(cfg);
       const board = resolveBoard(state.space, args);
-      const { nodeMap, children, parentOf } = buildOutlineTree(board);
+      const { nodeMap, children, roots } = buildOutlineTree(board);
       const maxDepth = Number.isInteger(args.maxDepth) ? args.maxDepth : 3;
-      const startIds = args.rootNodeId ? [args.rootNodeId] : findRootIds(board, parentOf);
+      const startIds = args.rootNodeId ? [args.rootNodeId] : roots;
       for (const id of startIds) {
         if (!nodeMap.has(id)) throw new CanvasToolError(`找不到根节点：${id}`, 'node_not_found');
       }
@@ -1275,28 +1443,22 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         const updated = [];
 
         function getChildrenIds(parentId) {
-          return board.edges
-            .filter((e) => e.kind === 'branch' && e.from === parentId)
-            .map((e) => e.to)
-            .sort((a, b) => compareNodeOrder(nodeMap.get(a), nodeMap.get(b)));
+          return buildOutlineTree(board).children.get(parentId) ?? [];
         }
 
         function currentParentOf(cardId) {
-          return board.edges.find((e) => e.kind === 'branch' && e.to === cardId)?.from ?? null;
+          return buildOutlineTree(board).parentOf.get(cardId) ?? null;
         }
 
-        function wouldCreateCycle(fromId, toId) {
-          if (fromId === toId) return true;
-          const stack = [toId];
+        function wouldCreateCycle(parentId, childId) {
+          if (parentId === childId) return true;
+          const { parentOf } = buildOutlineTree(board);
+          let cur = parentId;
           const seen = new Set();
-          while (stack.length) {
-            const cur = stack.pop();
-            if (cur === fromId) return true;
-            if (seen.has(cur)) continue;
+          while (cur && !seen.has(cur)) {
+            if (cur === childId) return true;
             seen.add(cur);
-            for (const e of board.edges) {
-              if (e.kind === 'branch' && e.from === cur) stack.push(e.to);
-            }
+            cur = parentOf.get(cur) ?? null;
           }
           return false;
         }
@@ -1309,7 +1471,6 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
             throw new CanvasToolError(`连线 ${parentId} -> ${childId} 会形成环。`, 'cycle_detected');
           }
           const oldTreeParent = buildOutlineTree(board).parentOf.get(childId) ?? null;
-          // Remove existing incoming branch edge (or link edge acting as tree parent) to childId if moving parent
           board.edges = board.edges.filter(
             (e) => !(e.to === childId && e.from !== parentId && (e.kind === 'branch' || (e.kind === 'link' && e.from === oldTreeParent))),
           );
@@ -1342,14 +1503,15 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         const nodeGap = Number.isFinite(layout.nodeGap) ? layout.nodeGap : 24;
 
         function depthOf(id) {
+          const { parentOf } = buildOutlineTree(board);
           let depth = 0;
           let cur = id;
           const seen = new Set([id]);
           while (depth < 3) {
-            const incoming = board.edges.find((e) => e.kind === 'branch' && e.to === cur);
-            if (!incoming || seen.has(incoming.from)) break;
-            seen.add(incoming.from);
-            cur = incoming.from;
+            const parentId = parentOf.get(cur);
+            if (!parentId || seen.has(parentId)) break;
+            seen.add(parentId);
+            cur = parentId;
             depth += 1;
           }
           return depth;
@@ -1412,7 +1574,7 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
             if (spec.title !== undefined) node.title = String(spec.title);
             if (spec.body !== undefined) {
               const nextBody = String(spec.body);
-              if (nextBody !== node.body) {
+              if (nextBody !== node.body && nextBody !== extractBodyWithLinks(node)) {
                 node.body = nextBody;
                 const imgs = (node.richBody || '').match(/<img\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi) || [];
                 if (imgs.length) {
@@ -1446,8 +1608,9 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
               if (!Array.isArray(spec.sources)) throw new CanvasToolError('sources 必须是数组。', 'invalid_args');
               const cleaned = [];
               for (const s of spec.sources) {
-                if (!s || typeof s.label !== 'string' || !s.label.trim()) continue;
-                const entry = { label: s.label.trim() };
+                const trimmedLabel = typeof s?.label === 'string' ? trimUnicode(s.label) : '';
+                if (!s || !trimmedLabel) continue;
+                const entry = { label: trimmedLabel };
                 if (typeof s.url === 'string' && s.url.trim()) {
                   const safeUrl = cleanSourceUrl(s.url);
                   if (!safeUrl) throw new CanvasToolError(`来源链接无效或不安全：${s.url}`, 'invalid_args');
@@ -1461,8 +1624,23 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           }
 
           if (spec.status !== undefined) {
-            if (spec.status === null || spec.status === '') delete node.status;
-            else node.status = String(spec.status);
+            if (spec.status === null || spec.status === '') {
+              delete node.status;
+            } else {
+              if (typeof spec.status !== 'string' || !isValidId(spec.status)) {
+                throw new CanvasToolError(`无效卡片状态 status：${spec.status}`, 'invalid_args');
+              }
+              if (Array.isArray(board.settings?.statuses)) {
+                const validStatusIds = board.settings.statuses
+                  .filter((st) => st && typeof st.id === 'string' && isValidId(st.id))
+                  .map((st) => st.id);
+                if (!validStatusIds.includes(spec.status)) {
+                  const hint = validStatusIds.length ? `可选值：${validStatusIds.join(', ')}` : '当前画布未定义任何状态';
+                  throw new CanvasToolError(`卡片状态 status「${spec.status}」不在当前画布状态列表中（${hint}）。`, 'invalid_args');
+                }
+              }
+              node.status = spec.status;
+            }
           }
           if (spec.priority !== undefined) {
             if (spec.priority === null || spec.priority === '' || spec.priority === 'none') delete node.priority;
@@ -1525,7 +1703,10 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           const existingSibs = isNew && spec.parentId ? getChildrenIds(spec.parentId).filter((cid) => cid !== node.id) : [];
 
           if (spec.parentId === null || spec.parentId === '') {
-            board.edges = board.edges.filter((e) => !(e.kind === 'branch' && e.to === node.id));
+            const oldTreeParent = buildOutlineTree(board).parentOf.get(node.id) ?? null;
+            board.edges = board.edges.filter(
+              (e) => !(e.to === node.id && (e.kind === 'branch' || (e.kind === 'link' && e.from === oldTreeParent))),
+            );
           } else if (spec.parentId) {
             ensureBranchEdge(spec.parentId, node.id);
           }
@@ -1538,29 +1719,67 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
 
           if (isNew && spec.parentId && (!Number.isFinite(spec.x) || !Number.isFinite(spec.y))) {
             const parent = nodeMap.get(spec.parentId);
-            if (!Number.isFinite(spec.x)) {
-              const root = layout.mode === 'double' && layout.rootId ? nodeMap.get(layout.rootId) : null;
-              const growLeft =
-                root &&
-                parent.id !== root.id &&
-                parent.x + (parent.w || 310) / 2 < root.x + (root.w || 310) / 2;
-              node.x = growLeft
-                ? parent.x - node.w - levelGap
-                : parent.x + (parent.w || 310) + levelGap;
-            }
-            if (!Number.isFinite(spec.y)) {
-              if (spec.beforeSiblingId && nodeMap.has(spec.beforeSiblingId)) {
-                node.y = nodeMap.get(spec.beforeSiblingId).y - node.h - nodeGap;
-              } else if (spec.afterSiblingId && nodeMap.has(spec.afterSiblingId)) {
-                const ref = nodeMap.get(spec.afterSiblingId);
-                const refH = Number.isFinite(ref.h) ? ref.h : estimateCardHeight(ref, { depth: depthOf(ref.id), validTagIds });
-                node.y = ref.y + refH + nodeGap;
-              } else if (existingSibs.length > 0) {
-                const last = nodeMap.get(existingSibs[existingSibs.length - 1]);
-                const lastH = Number.isFinite(last.h) ? last.h : estimateCardHeight(last, { depth: depthOf(last.id), validTagIds });
-                node.y = last.y + lastH + nodeGap;
-              } else {
-                node.y = parent.y;
+            const getW = (n) => (Number.isFinite(n.w) ? n.w : 310);
+            const getH = (n) => (Number.isFinite(n.h) ? n.h : estimateCardHeight(n, { depth: depthOf(n.id), validTagIds }));
+            const allSibs = existingSibs.map((cid) => nodeMap.get(cid)).filter(Boolean);
+            const refSib =
+              spec.beforeSiblingId && nodeMap.has(spec.beforeSiblingId)
+                ? nodeMap.get(spec.beforeSiblingId)
+                : spec.afterSiblingId && nodeMap.has(spec.afterSiblingId)
+                  ? nodeMap.get(spec.afterSiblingId)
+                  : null;
+            const isBefore = Boolean(spec.beforeSiblingId && refSib?.id === spec.beforeSiblingId);
+
+            if (layout.mode === 'down') {
+              if (!Number.isFinite(spec.y)) {
+                node.y = parent.y + getH(parent) + levelGap;
+              }
+              if (!Number.isFinite(spec.x)) {
+                placeSiblingAlongAxis({
+                  node,
+                  parent,
+                  refSib,
+                  isBefore,
+                  sameSideSibs: allSibs,
+                  allSibs,
+                  axis: 'x',
+                  nodeGap,
+                  getW,
+                  getH,
+                });
+              }
+            } else {
+              const tree = buildOutlineTree(board);
+              const activeRootId = layout.rootId && nodeMap.has(layout.rootId) ? layout.rootId : tree.roots[0];
+              const root = layout.mode === 'double' && activeRootId ? nodeMap.get(activeRootId) : null;
+              const parentCenterX = parent.x + getW(parent) / 2;
+              if (!Number.isFinite(spec.x)) {
+                const rootCenterX = root ? root.x + getW(root) / 2 : 0;
+                const parentOnLeft = Boolean(root && parent.id !== root.id && parentCenterX < rootCenterX);
+                const refOnLeft = Boolean(
+                  root && parent.id === root.id && refSib && refSib.x + getW(refSib) / 2 < rootCenterX,
+                );
+                const growLeft = parentOnLeft || refOnLeft;
+                node.x = growLeft ? parent.x - getW(node) - levelGap : parent.x + getW(parent) + levelGap;
+              }
+              if (!Number.isFinite(spec.y)) {
+                const nodeOnLeft = node.x + getW(node) / 2 < parentCenterX;
+                const sameSideSibs =
+                  layout.mode === 'double'
+                    ? allSibs.filter((s) => (s.x + getW(s) / 2 < parentCenterX) === nodeOnLeft)
+                    : allSibs;
+                placeSiblingAlongAxis({
+                  node,
+                  parent,
+                  refSib,
+                  isBefore,
+                  sameSideSibs,
+                  allSibs,
+                  axis: 'y',
+                  nodeGap,
+                  getW,
+                  getH,
+                });
               }
             }
           }
@@ -1588,7 +1807,7 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
       const deleteSubtree = args.deleteSubtree === true;
       const outcome = await mutateWorkspace(cfg, (space) => {
         const board = resolveBoard(space, args);
-        const { nodeMap, children } = buildBranchChildrenMap(board);
+        const { nodeMap, children } = buildOutlineTree(board);
         const toDelete = new Set();
         for (const id of args.cardIds) {
           if (!nodeMap.has(id)) throw new CanvasToolError(`找不到卡片：${id}`, 'node_not_found');
@@ -1621,12 +1840,13 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
             board.settings.folded = board.settings.folded.filter((id) => !toDelete.has(id));
           }
           if (Array.isArray(board.settings.frames)) {
-            for (const frame of board.settings.frames) {
+            board.settings.frames = board.settings.frames.filter((frame) => {
+              if (!frame || typeof frame !== 'object') return false;
               if (Array.isArray(frame.members)) {
                 frame.members = frame.members.filter((id) => !toDelete.has(id));
               }
-            }
-            board.settings.frames = board.settings.frames.filter((frame) => frame.members?.length || frame.box);
+              return Boolean(frame.members?.length || frame.box);
+            });
           }
           if (board.settings.layout && toDelete.has(board.settings.layout.rootId)) {
             board.settings.layout.rootId = null;
@@ -1704,12 +1924,11 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         throw new CanvasToolError('direction 必须是 check、pull 或 push。', 'invalid_args');
       }
       const mirrorAbs = path.resolve(args.mirrorPath);
-      if (!fs.existsSync(mirrorAbs)) {
-        throw new CanvasToolError(`找不到项目镜像文件：${mirrorAbs}`, 'mirror_not_found');
-      }
+      const mirrorFile = safeReadRegularFile(mirrorAbs, '项目镜像文件');
+      const mirrorMode = (mirrorFile.stat.mode & 0o777) || 0o644;
       let mirrorJson;
       try {
-        mirrorJson = JSON.parse(fs.readFileSync(mirrorAbs, 'utf8'));
+        mirrorJson = JSON.parse(mirrorFile.text);
       } catch {
         throw new CanvasToolError(`项目镜像 JSON 无法解析：${mirrorAbs}`, 'invalid_mirror');
       }
@@ -1725,7 +1944,7 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           ['rev-parse', '--path-format=absolute', '--git-path', `benebox-canvas-sync-${mirrorBoard.id}.sha256`],
           { cwd: path.dirname(mirrorAbs), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
         ).trim();
-        baselinePath = fs.existsSync(legacyPath)
+        baselinePath = lstatOrNull(legacyPath)
           ? legacyPath
           : execFileSync(
               'git',
@@ -1734,10 +1953,11 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
             ).trim();
       } catch {
         const legacyLocal = `${mirrorAbs}.${mirrorBoard.id}.sha256`;
-        baselinePath = fs.existsSync(legacyLocal) ? legacyLocal : `${mirrorAbs}.${mirrorBoard.id}.idea.sha256`;
+        baselinePath = lstatOrNull(legacyLocal) ? legacyLocal : `${mirrorAbs}.${mirrorBoard.id}.idea.sha256`;
       }
 
-      const baseline = fs.existsSync(baselinePath) ? fs.readFileSync(baselinePath, 'utf8').trim() : null;
+      const baselineFile = safeReadRegularFile(baselinePath, '同步基线文件', { allowMissing: true });
+      const baseline = baselineFile ? baselineFile.text.trim() : null;
       const projectDigest = boardDigest(mirrorBoard);
       const state = await loadWorkspace(cfg);
       const appBoard = state.space?.boards.find((b) => b.id === mirrorBoard.id);
@@ -1764,7 +1984,9 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         throw new CanvasToolError(`同步中止：当前状态为 ${alignment}，无法直接 ${direction}。`, 'sync_conflict');
       }
       if (alignment === 'same') {
-        if (baseline !== projectDigest) fs.writeFileSync(baselinePath, `${projectDigest}\n`, { mode: 0o600 });
+        if (baseline !== projectDigest) {
+          atomicWriteFile(baselinePath, `${projectDigest}\n`, { mode: 0o600, label: '同步基线文件' });
+        }
         return { mode: state.mode, boardId: mirrorBoard.id, alignment: 'same', synced: false };
       }
       if (direction === 'pull') {
@@ -1774,8 +1996,8 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           boards: [appBoard],
           themes: mirrorSpace.themes ?? [],
         };
-        fs.writeFileSync(mirrorAbs, `${JSON.stringify(portable, null, 2)}\n`, 'utf8');
-        fs.writeFileSync(baselinePath, `${appDigest}\n`, { mode: 0o600 });
+        atomicWriteFile(mirrorAbs, `${JSON.stringify(portable, null, 2)}\n`, { mode: mirrorMode, label: '项目镜像文件' });
+        atomicWriteFile(baselinePath, `${appDigest}\n`, { mode: 0o600, label: '同步基线文件' });
         return {
           mode: state.mode,
           boardId: mirrorBoard.id,
@@ -1784,7 +2006,6 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           counts: { nodes: appBoard.nodes.length, edges: appBoard.edges.length },
         };
       }
-      // push
       const nextSpace = structuredClone(state.space);
       nextSpace.boards = nextSpace.boards.map((b) =>
         b.id === mirrorBoard.id ? { ...mirrorBoard, view: b.view } : b,
@@ -1798,8 +2019,8 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         boards: [updatedAppBoard],
         themes: mirrorSpace.themes ?? [],
       };
-      fs.writeFileSync(mirrorAbs, `${JSON.stringify(portable, null, 2)}\n`, 'utf8');
-      fs.writeFileSync(baselinePath, `${newDigest}\n`, { mode: 0o600 });
+      atomicWriteFile(mirrorAbs, `${JSON.stringify(portable, null, 2)}\n`, { mode: mirrorMode, label: '项目镜像文件' });
+      atomicWriteFile(baselinePath, `${newDigest}\n`, { mode: 0o600, label: '同步基线文件' });
       return {
         mode: saved.mode,
         revision: saved.revision,
@@ -2044,22 +2265,26 @@ function startStdioServer() {
     buffer = Buffer.concat([buffer, chunk]);
     while (buffer.length > 0) {
       if (framing === null) {
-        const probe = buffer.subarray(0, Math.min(buffer.length, 64)).toString('utf8');
-        if (!probe.trim()) {
-          if (!probe.includes('\n')) break;
-          const nlIdx = buffer.indexOf('\n');
-          buffer = buffer.subarray(nlIdx + 1);
-          continue;
+        let wsEnd = 0;
+        while (
+          wsEnd < buffer.length &&
+          (buffer[wsEnd] === 0x20 || buffer[wsEnd] === 0x09 || buffer[wsEnd] === 0x0d || buffer[wsEnd] === 0x0a)
+        ) {
+          wsEnd += 1;
         }
-        const trimmedStart = probe.trimStart();
-        if (trimmedStart.startsWith('{')) {
+        if (wsEnd > 0) {
+          buffer = buffer.subarray(wsEnd);
+          if (buffer.length === 0) break;
+        }
+        const probe = buffer.subarray(0, Math.min(buffer.length, 64)).toString('utf8');
+        if (probe.startsWith('{')) {
           framing = 'line';
         } else if (
           /^Content-(?:Length|Type):/i.test(probe) ||
           (buffer.includes('\r\n\r\n') && /Content-Length:/i.test(buffer.subarray(0, buffer.indexOf('\r\n\r\n')).toString('utf8')))
         ) {
           framing = 'lsp';
-        } else if (/^[A-Za-z0-9-]+:\s/.test(trimmedStart)) {
+        } else if (/^[A-Za-z0-9-]+:\s/.test(probe)) {
           if (!buffer.includes('\r\n\r\n')) break;
           framing = /Content-Length:/i.test(buffer.subarray(0, buffer.indexOf('\r\n\r\n')).toString('utf8')) ? 'lsp' : 'line';
         } else if (probe.includes('\n')) {

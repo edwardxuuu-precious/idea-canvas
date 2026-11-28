@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { canonicalJSON, estimateCardHeight, handleRpcMessage, readLocalApiToken, runTool } from './idea-canvas-mcp.mjs';
+import { canonicalJSON, estimateCardHeight, handleRpcMessage, readLocalApiToken, runTool, validateWorkspace } from './idea-canvas-mcp.mjs';
 
 const mcpEntry = fileURLToPath(new URL('./idea-canvas-mcp.mjs', import.meta.url));
 
@@ -897,3 +897,495 @@ test('MCP canvas_upsert_cards removes stale link parent edge when reparenting an
     fs.rmSync(cfg.dataDir, { recursive: true, force: true });
   }
 });
+
+test('R1-1: link-parented trees work across cycle detection, detach, depth, sibling ordering, auto-placement, and delete', async () => {
+  const cfg = makeTempEnv();
+  try {
+    const ws = {
+      version: 3,
+      activeId: 'b1',
+      boards: [
+        {
+          id: 'b1',
+          name: '连线树回归',
+          view: null,
+          nodes: [
+            { id: 'root', x: 0, y: 0, w: 220, h: 60, tone: 'topic', title: '根', body: '', order: 0 },
+            { id: 'l1', x: 300, y: 0, w: 240, h: 60, tone: 'idea', title: 'L1', body: '', order: 1 },
+            { id: 'l2', x: 620, y: 0, w: 240, h: 60, tone: 'idea', title: 'L2', body: '', order: 2 },
+            { id: 'l3', x: 940, y: 0, w: 240, h: 60, tone: 'topic', title: '三级主题', body: '', order: 3 },
+            { id: 'sib2', x: 300, y: 100, w: 240, h: 60, tone: 'idea', title: 'SIB2', body: '', order: 4 },
+            { id: 'extra', x: 0, y: 300, w: 200, h: 60, tone: 'idea', title: '旁支', body: '', order: 5 },
+          ],
+          edges: [
+            { id: 'e1', from: 'root', to: 'l1', kind: 'link', label: '' },
+            { id: 'e2', from: 'l1', to: 'l2', kind: 'link', label: '' },
+            { id: 'e3', from: 'l2', to: 'l3', kind: 'link', label: '' },
+            { id: 'e4', from: 'root', to: 'sib2', kind: 'link', label: '' },
+            { id: 'e-xref', from: 'l1', to: 'extra', kind: 'link', label: '交叉引用' },
+            { id: 'e-sib2-xref', from: 'sib2', to: 'l2', kind: 'link', label: '横向引用' },
+          ],
+          settings: {
+            layout: { mode: 'right', nodeGap: 24, levelGap: 76, rootId: 'root', rows: 'status', columns: 'tone' },
+            guides: [],
+            appearance: { background: '#f8f9fb', grid: 'none', gridColor: '#94a3b8', gridSize: 24, accent: '#0f766e', card: {}, branch: {}, link: {} },
+            statuses: [],
+            tags: [],
+            folded: [],
+            singleBranch: false,
+            detail: 'full',
+            frames: [],
+          },
+        },
+      ],
+      themes: [],
+    };
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    fs.writeFileSync(dataPath, JSON.stringify(ws), 'utf8');
+
+    // Cycle detection across link-parented chain rejects reparenting root under l3
+    await expect(
+      runTool('canvas_upsert_cards', { boardId: 'b1', cards: [{ id: 'root', parentId: 'l3' }] }, cfg),
+    ).rejects.toThrow(/形成环/);
+
+    // beforeSiblingId validates against link-parented sibling and reorders cleanly
+    await runTool(
+      'canvas_upsert_cards',
+      { boardId: 'b1', cards: [{ id: 'new-sib', parentId: 'root', beforeSiblingId: 'sib2', title: '插入同级' }] },
+      cfg,
+    );
+    const outlineAfterInsert = await runTool('canvas_get_outline', { boardId: 'b1', maxDepth: 4 }, cfg);
+    expect(outlineAfterInsert.outline[0].children.map((c) => c.id)).toEqual(['l1', 'new-sib', 'sib2']);
+
+    // Depth through link edges computes depth=3 for l3 (44px topic pill, not 52px hero pill)
+    await runTool('canvas_upsert_cards', { boardId: 'b1', cards: [{ id: 'l3', title: '三级短题' }] }, cfg);
+    const afterL3 = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    expect(afterL3.boards[0].nodes.find((n) => n.id === 'l3').h).toBe(44);
+
+    // Subtree guard blocks deleting link-parented non-leaf without deleteSubtree: true
+    await expect(
+      runTool('canvas_delete_cards', { boardId: 'b1', cardIds: ['l1'] }, cfg),
+    ).rejects.toThrow(/子卡片/);
+
+    // Detaching parentId: null removes active link-parent edge while preserving unrelated link edges
+    await runTool('canvas_upsert_cards', { boardId: 'b1', cards: [{ id: 'sib2', parentId: null }] }, cfg);
+    const afterDetach = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    expect(afterDetach.boards[0].edges.some((e) => e.from === 'root' && e.to === 'sib2')).toBe(false);
+    expect(afterDetach.boards[0].edges.some((e) => e.id === 'e-xref')).toBe(true);
+    expect(afterDetach.boards[0].edges.some((e) => e.id === 'e-sib2-xref')).toBe(true);
+    const sib2Card = await runTool('canvas_get_cards', { boardId: 'b1', cardIds: ['sib2'] }, cfg);
+    expect(sib2Card.cards[0].parentId).toBeNull();
+
+    // Deleting link-parented subtree with deleteSubtree: true removes l1 -> l2 -> l3 and extra
+    const delRes = await runTool('canvas_delete_cards', { boardId: 'b1', cardIds: ['l1'], deleteSubtree: true }, cfg);
+    expect(delRes.deleted.sort()).toEqual(['extra', 'l1', 'l2', 'l3']);
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('R1-2: extractBodyWithLinks preserves angle-bracket labels/entities/checklists, bodyToRichHtml emits <p><br></p>, and no-op echo keeps richBody', async () => {
+  const cfg = makeTempEnv();
+  try {
+    await runTool('canvas_create_board', { name: '富文本回归', boardId: 'rt-board', rootTitle: '根' }, cfg);
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+
+    // bodyToRichHtml emits <p><br></p> for blank lines, never <p></p>
+    await runTool(
+      'canvas_upsert_cards',
+      {
+        boardId: 'rt-board',
+        cards: [{ id: 'blank-line', parentId: 'home', title: '空行', body: '第一段 [文档](https://example.com/a)\n\n第二段' }],
+      },
+      cfg,
+    );
+    let disk = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    const blankNode = disk.boards[0].nodes.find((n) => n.id === 'blank-line');
+    expect(blankNode.richBody).toContain('<p><br></p>');
+    expect(blankNode.richBody).not.toContain('<p></p>');
+
+    // Seed rich card with <strong>, escaped <tag> & &amp; in link label, query params with &, $1, and consecutive checklist items
+    disk.boards[0].nodes.push({
+      id: 'rich-card',
+      x: 360,
+      y: 200,
+      w: 310,
+      h: 120,
+      tone: 'idea',
+      title: '原标题',
+      body: '重点 看文档\n任务一\n任务二',
+      richBody:
+        '<p><strong>重点</strong> <a href="https://example.com/q?a=1&amp;b=2&amp;c=%26amp%3B"><em>看 &lt;div&gt; &amp;amp; $1</em></a></p>' +
+        '<ul><li data-done="true">任务一</li><li data-done="false">任务二</li></ul>',
+      order: 2,
+    });
+    disk.boards[0].edges.push({ id: 'e-rich', from: 'home', to: 'rich-card', kind: 'branch', label: '' });
+    fs.writeFileSync(dataPath, JSON.stringify(disk), 'utf8');
+
+    const got = await runTool('canvas_get_cards', { boardId: 'rt-board', cardIds: ['rich-card'] }, cfg);
+    const extracted = got.cards[0].body;
+    expect(extracted).toContain('[看 <div> &amp; $1](https://example.com/q?a=1&b=2&c=%26amp%3B)');
+    expect(extracted).toContain('- [x] 任务一\n- [ ] 任务二');
+    expect(extracted).not.toContain('- [x] 任务一\n\n- [ ] 任务二');
+
+    // Echoing extracted body while editing title preserves <strong> and <em> in richBody
+    await runTool(
+      'canvas_upsert_cards',
+      { boardId: 'rt-board', cards: [{ id: 'rich-card', title: '新标题', body: extracted }] },
+      cfg,
+    );
+    disk = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    const preserved = disk.boards[0].nodes.find((n) => n.id === 'rich-card');
+    expect(preserved.title).toBe('新标题');
+    expect(preserved.richBody).toContain('<strong>重点</strong>');
+    expect(preserved.richBody).toContain('<em>看 &lt;div&gt; &amp;amp; $1</em>');
+
+    // Editing extracted checklist body round-trips as a single <ul> without blank-line list splitting
+    await runTool(
+      'canvas_upsert_cards',
+      { boardId: 'rt-board', cards: [{ id: 'rich-card', body: `${extracted}\n- [ ] 任务三` }] },
+      cfg,
+    );
+    disk = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    const roundTripped = disk.boards[0].nodes.find((n) => n.id === 'rich-card');
+    expect((roundTripped.richBody.match(/<ul>/g) || []).length).toBe(1);
+    expect(roundTripped.richBody).toContain('<li data-done="true">任务一</li><li data-done="false">任务二</li><li data-done="false">任务三</li>');
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('R1-3: trimUnicode parity for sources[].label (U+0085 / U+FEFF) and board status validation', async () => {
+  const cfg = makeTempEnv();
+  try {
+    await runTool('canvas_create_board', { name: '契约回归', boardId: 'c-board', rootTitle: '根' }, cfg);
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    const baseWs = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+
+    // validateWorkspace rejects U+0085-only and U+FEFF-only source labels
+    for (const badLabel of ['\u0085', '\uFEFF', ' \u0085\uFEFF\t ']) {
+      const copy = structuredClone(baseWs);
+      copy.boards[0].nodes[0].sources = [{ label: badLabel }];
+      expect(() => validateWorkspace(copy, '测试')).toThrow(/来源项无效/);
+    }
+
+    // canvas_upsert_cards strips U+0085/U+FEFF-only sources and trims surrounding U+0085/U+FEFF
+    await runTool(
+      'canvas_upsert_cards',
+      {
+        boardId: 'c-board',
+        cards: [
+          {
+            id: 'src-card',
+            parentId: 'home',
+            title: '来源测试',
+            sources: [{ label: '\u0085' }, { label: '\uFEFF' }, { label: '\u0085有效来源\uFEFF' }],
+          },
+        ],
+      },
+      cfg,
+    );
+    const got = await runTool('canvas_get_cards', { boardId: 'c-board', cardIds: ['src-card'] }, cfg);
+    expect(got.cards[0].sources).toEqual([{ label: '有效来源' }]);
+
+    // canvas_upsert_cards rejects unknown or invalid status IDs with valid status list, accepts valid ones & clears on null/''
+    await expect(
+      runTool('canvas_upsert_cards', { boardId: 'c-board', cards: [{ id: 'src-card', status: 'bad status!' }] }, cfg),
+    ).rejects.toThrow(/无效卡片状态/);
+    await expect(
+      runTool('canvas_upsert_cards', { boardId: 'c-board', cards: [{ id: 'src-card', status: 'nonexistent' }] }, cfg),
+    ).rejects.toThrow(/pending.*watching.*reviewed/);
+
+    await runTool('canvas_upsert_cards', { boardId: 'c-board', cards: [{ id: 'src-card', status: 'watching' }] }, cfg);
+    expect((await runTool('canvas_get_cards', { boardId: 'c-board', cardIds: ['src-card'] }, cfg)).cards[0].status).toBe('watching');
+
+    await runTool('canvas_upsert_cards', { boardId: 'c-board', cards: [{ id: 'src-card', status: null }] }, cfg);
+    expect((await runTool('canvas_get_cards', { boardId: 'c-board', cardIds: ['src-card'] }, cfg)).cards[0].status).toBeUndefined();
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('R1-4: canvas_sync_mirror rejects symlink/directory/hardlink mirror and baseline, and writes atomically', async () => {
+  const cfg = makeTempEnv();
+  try {
+    await runTool('canvas_create_board', { name: '镜像安全', boardId: 'm-board', rootTitle: '根' }, cfg);
+    const disk = JSON.parse(fs.readFileSync(path.join(cfg.dataDir, '画布数据.json'), 'utf8'));
+    const realMirror = path.join(cfg.dataDir, 'real-mirror.json');
+    fs.writeFileSync(realMirror, JSON.stringify({ version: 3, activeId: 'm-board', boards: [disk.boards[0]], themes: [] }, null, 2));
+
+    // Reject symlink mirror
+    const symMirror = path.join(cfg.dataDir, 'sym-mirror.json');
+    fs.symlinkSync(realMirror, symMirror);
+    await expect(runTool('canvas_sync_mirror', { mirrorPath: symMirror, direction: 'check' }, cfg)).rejects.toThrow(/普通文件/);
+
+    // Reject directory mirror
+    const dirMirror = path.join(cfg.dataDir, 'dir-mirror');
+    fs.mkdirSync(dirMirror);
+    await expect(runTool('canvas_sync_mirror', { mirrorPath: dirMirror, direction: 'check' }, cfg)).rejects.toThrow(/普通文件/);
+
+    // Reject hardlink mirror (nlink > 1)
+    const hlSource = path.join(cfg.dataDir, 'hl-source.json');
+    const hlMirror = path.join(cfg.dataDir, 'hl-mirror.json');
+    fs.writeFileSync(hlSource, fs.readFileSync(realMirror));
+    fs.linkSync(hlSource, hlMirror);
+    await expect(runTool('canvas_sync_mirror', { mirrorPath: hlMirror, direction: 'check' }, cfg)).rejects.toThrow(/普通文件/);
+
+    // Reject symlink baseline sidecar before reading/writing
+    const mirrorWithBadBase = path.join(cfg.dataDir, 'bad-base-mirror.json');
+    fs.writeFileSync(mirrorWithBadBase, fs.readFileSync(realMirror));
+    const decoyTarget = path.join(cfg.dataDir, 'decoy.txt');
+    fs.writeFileSync(decoyTarget, 'untouched');
+    const badBaseline = `${mirrorWithBadBase}.m-board.idea.sha256`;
+    fs.symlinkSync(decoyTarget, badBaseline);
+    await expect(runTool('canvas_sync_mirror', { mirrorPath: mirrorWithBadBase, direction: 'pull' }, cfg)).rejects.toThrow(/普通文件/);
+    expect(fs.readFileSync(decoyTarget, 'utf8')).toBe('untouched');
+
+    // Valid pull/push writes atomically and leaves no temp files behind
+    await runTool('canvas_sync_mirror', { mirrorPath: realMirror, direction: 'pull' }, cfg);
+    await runTool('canvas_upsert_cards', { boardId: 'm-board', cards: [{ id: 'home', title: '新根标题' }] }, cfg);
+    const pulled = await runTool('canvas_sync_mirror', { mirrorPath: realMirror, direction: 'pull' }, cfg);
+    expect(pulled.synced).toBe(true);
+    expect(JSON.parse(fs.readFileSync(realMirror, 'utf8')).boards[0].nodes[0].title).toBe('新根标题');
+    const leftoverTmps = fs.readdirSync(cfg.dataDir).filter((f) => f.endsWith('.tmp'));
+    expect(leftoverTmps).toEqual([]);
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('R1-5: auto-placement handles rootless double mode, same-side filtering, down mode, and non-overlapping middle insertion', async () => {
+  const cfg = makeTempEnv();
+  const overlaps = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  try {
+    // 1. Rootless double mode with mixed left/right root children
+    const ws = {
+      version: 3,
+      activeId: 'dbl',
+      boards: [
+        {
+          id: 'dbl',
+          name: '无根双向',
+          view: null,
+          nodes: [
+            { id: 'r', x: 0, y: 0, w: 240, h: 60, tone: 'topic', title: '中心', body: '', order: 0 },
+            { id: 'r1', x: 316, y: 0, w: 260, h: 80, tone: 'idea', title: '右1', body: '', order: 1 },
+            { id: 'r2', x: 316, y: 104, w: 260, h: 80, tone: 'idea', title: '右2', body: '', order: 2 },
+            { id: 'l1', x: -336, y: 0, w: 260, h: 80, tone: 'idea', title: '左1', body: '', order: 3 },
+          ],
+          edges: [
+            { id: 'e1', from: 'r', to: 'r1', kind: 'branch', label: '' },
+            { id: 'e2', from: 'r', to: 'r2', kind: 'branch', label: '' },
+            { id: 'e3', from: 'r', to: 'l1', kind: 'branch', label: '' },
+          ],
+          settings: {
+            layout: { mode: 'double', nodeGap: 24, levelGap: 76, rootId: null, rows: 'status', columns: 'tone' },
+            guides: [],
+            appearance: { background: '#f8f9fb', grid: 'none', gridColor: '#94a3b8', gridSize: 24, accent: '#0f766e', card: {}, branch: {}, link: {} },
+            statuses: [],
+            tags: [],
+            folded: [],
+            singleBranch: false,
+            detail: 'full',
+            frames: [],
+          },
+        },
+        {
+          id: 'down-b',
+          name: '向下树',
+          view: null,
+          nodes: [
+            { id: 'top', x: 0, y: 0, w: 240, h: 60, tone: 'topic', title: '顶', body: '', order: 0 },
+            { id: 'd1', x: 0, y: 136, w: 200, h: 60, tone: 'idea', title: 'D1', body: '', order: 1 },
+            { id: 'd2', x: 224, y: 136, w: 200, h: 60, tone: 'idea', title: 'D2', body: '', order: 2 },
+          ],
+          edges: [
+            { id: 'ed1', from: 'top', to: 'd1', kind: 'branch', label: '' },
+            { id: 'ed2', from: 'top', to: 'd2', kind: 'branch', label: '' },
+          ],
+          settings: {
+            layout: { mode: 'down', nodeGap: 24, levelGap: 76, rootId: 'top', rows: 'status', columns: 'tone' },
+            guides: [],
+            appearance: { background: '#f8f9fb', grid: 'none', gridColor: '#94a3b8', gridSize: 24, accent: '#0f766e', card: {}, branch: {}, link: {} },
+            statuses: [],
+            tags: [],
+            folded: [],
+            singleBranch: false,
+            detail: 'full',
+            frames: [],
+          },
+        },
+      ],
+      themes: [],
+    };
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    fs.writeFileSync(dataPath, JSON.stringify(ws), 'utf8');
+
+    // Left child under l1 must still growLeft even when layout.rootId is null
+    // New right child under r must not collide with r2 even though l1 (at y=0) has higher order
+    // Middle insert before r2 and after r1 must not overlap any sibling
+    await runTool(
+      'canvas_upsert_cards',
+      {
+        boardId: 'dbl',
+        cards: [
+          { id: 'l1-child', parentId: 'l1', title: '左子' },
+          { id: 'r3', parentId: 'r', title: '右3' },
+          { id: 'r-mid', parentId: 'r', beforeSiblingId: 'r2', title: '右中插' },
+        ],
+      },
+      cfg,
+    );
+    const afterDbl = JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0];
+    const byId = new Map(afterDbl.nodes.map((n) => [n.id, n]));
+    const l1Child = byId.get('l1-child');
+    expect(l1Child.x).toBe(-336 - l1Child.w - 76);
+
+    const rightSibs = ['r1', 'r-mid', 'r2', 'r3'].map((id) => byId.get(id));
+    for (let i = 0; i < rightSibs.length; i++) {
+      for (let j = i + 1; j < rightSibs.length; j++) {
+        expect(overlaps(rightSibs[i], rightSibs[j])).toBe(false);
+      }
+    }
+
+    // Pinned middle sibling is never moved; fallback scanner avoids overlap
+    await runTool('canvas_upsert_cards', { boardId: 'dbl', cards: [{ id: 'r2', pinned: true }] }, cfg);
+    const r2Before = JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0].nodes.find((n) => n.id === 'r2').y;
+    await runTool('canvas_upsert_cards', { boardId: 'dbl', cards: [{ id: 'r-pin-mid', parentId: 'r', beforeSiblingId: 'r2', title: '避开固定' }] }, cfg);
+    const afterPin = JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0];
+    const pinById = new Map(afterPin.nodes.map((n) => [n.id, n]));
+    expect(pinById.get('r2').y).toBe(r2Before);
+    const allRight = ['r1', 'r-mid', 'r-pin-mid', 'r2', 'r3'].map((id) => pinById.get(id));
+    for (let i = 0; i < allRight.length; i++) {
+      for (let j = i + 1; j < allRight.length; j++) {
+        expect(overlaps(allRight[i], allRight[j])).toBe(false);
+      }
+    }
+
+    // 2. Down layout places children below parent and lays out horizontally without overlap
+    await runTool(
+      'canvas_upsert_cards',
+      {
+        boardId: 'down-b',
+        cards: [
+          { id: 'd3', parentId: 'top', title: 'D3', w: 200 },
+          { id: 'd-mid', parentId: 'top', beforeSiblingId: 'd2', title: 'D中插', w: 200 },
+        ],
+      },
+      cfg,
+    );
+    const afterDown = JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[1];
+    const downById = new Map(afterDown.nodes.map((n) => [n.id, n]));
+    expect(downById.get('d3').y).toBe(60 + 76);
+    expect(downById.get('d-mid').y).toBe(60 + 76);
+    const downSibs = ['d1', 'd-mid', 'd2', 'd3'].map((id) => downById.get(id));
+    for (let i = 0; i < downSibs.length; i++) {
+      for (let j = i + 1; j < downSibs.length; j++) {
+        expect(overlaps(downSibs[i], downSibs[j])).toBe(false);
+      }
+    }
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('R1-6: estimateCardHeight matches v2.2.6 CSS intrinsic pill and data-intrinsic sizing', () => {
+  // Pure pills (chips === 0)
+  expect(estimateCardHeight({ title: '短主题', body: '', tone: 'topic' }, { depth: 0 })).toBe(52);
+  expect(estimateCardHeight({ title: '这是一段超过单行上限的主题标题', body: '', tone: 'topic' }, { depth: 0 })).toBe(66);
+  // 12 CJK chars: 12 * 17 = 204 <= 254 - 50 (single line 52), but with status 204 > 254 - 66 = 188 (wraps to 66)
+  const twelve = '一二三四五六七八九十甲乙';
+  expect(estimateCardHeight({ title: twelve, body: '', tone: 'topic' }, { depth: 0 })).toBe(52);
+  expect(estimateCardHeight({ title: twelve, body: '', tone: 'topic', status: 'pending' }, { depth: 0 })).toBe(66);
+
+  // Depth-3 topic pill: 44 single-line, 60 two-line
+  expect(estimateCardHeight({ title: '短主题', body: '', tone: 'topic' }, { depth: 3 })).toBe(44);
+  expect(estimateCardHeight({ title: '这是一段超过单行上限的三级主题标题', body: '', tone: 'topic' }, { depth: 3 })).toBe(60);
+  // 13 CJK chars: 13 * 15.5 = 201.5 <= 212 (44), with status 201.5 > 188 (60)
+  const thirteen = '一二三四五六七八九十甲乙丙';
+  expect(estimateCardHeight({ title: thirteen, body: '', tone: 'topic' }, { depth: 3 })).toBe(44);
+  expect(estimateCardHeight({ title: thirteen, body: '', tone: 'topic', status: 'pending' }, { depth: 3 })).toBe(60);
+
+  // Non-topic pill: 42 single-line, 58 two-line
+  expect(estimateCardHeight({ title: '短标题', body: '', tone: 'idea' })).toBe(42);
+  expect(estimateCardHeight({ title: '这是一段超过单行上限的普通卡片标题', body: '', tone: 'idea' })).toBe(58);
+  // 14 CJK chars: 14 * 14.5 = 203 <= 212 (42), with status 203 > 188 (58)
+  const fourteen = '一二三四五六七八九十甲乙丙丁';
+  expect(estimateCardHeight({ title: fourteen, body: '', tone: 'idea' })).toBe(42);
+  expect(estimateCardHeight({ title: fourteen, body: '', tone: 'idea', status: 'pending' })).toBe(58);
+
+  // Title-only card with chips > 0 (data-intrinsic vertical card with multi-row chips & wrapped title)
+  const oneChip = estimateCardHeight({ title: '短标题', body: '', tone: 'idea', w: 200, note: '注' });
+  const fiveChips = estimateCardHeight({ title: '短标题', body: '', tone: 'idea', w: 200, tags: ['t1', 't2', 't3', 't4'], note: '注' });
+  const longWrappedWithChip = estimateCardHeight({
+    title: '这是一段很长很长很长很长很长很长需要多行折行的标题',
+    body: '',
+    tone: 'idea',
+    w: 200,
+    note: '注',
+  });
+  expect(fiveChips).toBeGreaterThan(oneChip + 20);
+  expect(longWrappedWithChip).toBeGreaterThan(oneChip + 30);
+});
+
+test('R1-7 & R1-8: canvas_delete_cards guards null frames, findRootIds honors explicit root order, and stdio handles >64 leading spaces', async () => {
+  const cfg = makeTempEnv();
+  try {
+    await runTool('canvas_create_board', { name: '边界回归', boardId: 'edge-board', rootTitle: '根' }, cfg);
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+
+    // R1-8a: beforeSiblingId: 'home' places another root before configured layout.rootId and persists
+    await runTool(
+      'canvas_upsert_cards',
+      { boardId: 'edge-board', cards: [{ id: 'intro', title: '前置根卡片', beforeSiblingId: 'home' }] },
+      cfg,
+    );
+    const outlineBefore = await runTool('canvas_get_outline', { boardId: 'edge-board', maxDepth: 2 }, cfg);
+    expect(outlineBefore.outline.map((n) => n.id)).toEqual(['intro', 'home']);
+
+    // R1-7: null and non-object entries inside board.settings.frames do not crash canvas_delete_cards
+    const ws = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    ws.boards[0].settings.frames = [null, 'corrupt', { id: 'f1', name: 'F1', color: '#6d9780', members: ['intro', 'home'] }];
+    fs.writeFileSync(dataPath, JSON.stringify(ws), 'utf8');
+
+    const del = await runTool('canvas_delete_cards', { boardId: 'edge-board', cardIds: ['intro'] }, cfg);
+    expect(del.deleted).toEqual(['intro']);
+    const afterDel = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    expect(afterDel.boards[0].settings.frames).toEqual([{ id: 'f1', name: 'F1', color: '#6d9780', members: ['home'] }]);
+
+    // R1-8b: stdio framing auto-detection strips >64 leading spaces/tabs without deadlocking (both line & LSP)
+    const runStdioProbe = (payload) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [mcpEntry], {
+          env: { ...process.env, IDEA_CANVAS_DATA_DIR: cfg.dataDir, IDEA_CANVAS_PORT: String(cfg.port) },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        const chunks = [];
+        const timer = setTimeout(() => {
+          child.kill();
+          reject(new Error('stdio timed out (deadlocked on leading whitespace)'));
+        }, 4000);
+        child.stdout.on('data', (d) => {
+          chunks.push(d);
+          const text = Buffer.concat(chunks).toString('utf8');
+          if (text.includes('"protocolVersion"')) {
+            clearTimeout(timer);
+            child.kill();
+            resolve(text);
+          }
+        });
+        child.stdin.write(payload);
+      });
+
+    const initMsg = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } });
+    const lineOut = await runStdioProbe(' '.repeat(120) + '\t\r' + initMsg + '\n');
+    expect(JSON.parse(lineOut.trim()).result.protocolVersion).toBe('2025-03-26');
+
+    const lspMsg = `Content-Length: ${Buffer.byteLength(initMsg, 'utf8')}\r\n\r\n${initMsg}`;
+    const lspOut = await runStdioProbe(' '.repeat(120) + '\r\n\t' + lspMsg);
+    expect(lspOut).toContain('Content-Length:');
+    expect(JSON.parse(lspOut.slice(lspOut.indexOf('\r\n\r\n') + 4)).result.protocolVersion).toBe('2025-03-26');
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);

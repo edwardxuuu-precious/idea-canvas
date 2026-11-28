@@ -6,6 +6,34 @@
 
 ---
 
+## [2.2.7] (Build 25) - 2026-11-29
+
+完成 19 轮全栈四路并行对抗审计（前端核心与导出、前端编辑与 Chrome 158 CDP 端到端、macOS Swift 与本地回环、MCP 与三端契约），直至第 19 轮四路独立复审全部归零（`VERIFIED_BUGS: 0`），累计根治并回归测试固化全栈 120 余项边界、安全、渲染、导出与性能缺陷。
+
+### 更新与修复清单（更新了什么 / 为什么更新 / 具体做了什么）
+
+1. **三端 URL / IDNA / Bidi / IPv6 安全契约对齐与链接器线性化（[src/scripts/01-rich-text.js](src/scripts/01-rich-text.js)、[src/scripts/07-render.js](src/scripts/07-render.js)、[mcp/idea-canvas-mcp.mjs](mcp/idea-canvas-mcp.mjs)、[macos/DiskWorkspace.swift](macos/DiskWorkspace.swift)）**
+   - **为什么**：Chrome Blink、Node Ada、Bun JSC 与 macOS Swift ICU 在国际化域名（RFC 5893 Bidi、ContextJ 零宽连接符、前导组合标记、前导连字符 Punycode）、主机名 `*`/`%2A`/`＊`、百分号或 `0x` 十六进制 IPv6、带 `[...]` 的 `userinfo` 等边界存在跨引擎差异；行内中文括号链接与 Markdown 链接扫描在超长文本下存在 $O(N^2)$ 回溯卡顿（40KB 卡片渲染高达 `1,767ms`）。
+   - **做了什么**：在前端与 MCP 同步内置 ICU RFC 5893 Bidi 范围表、严格 Punycode 往返校验与 IPv6 原始主机字符约束，三端统一禁止主机名中的 `*`/`%2A`/`＊` 并放行路径与 `userinfo` 中的合法字符，将 IPv6 校验限定在最后一个 `@` 之后的主机段；用线性单遍扫描重写中文括号与 Markdown 链接解析并补全全角 `）` 边界，40KB–400KB 极端长文渲染耗时降至 `25–50ms`。
+2. **富文本清单统一规范化、无缩放偏差导出与高倍率缩放实时同步（[src/scripts/01-rich-text.js](src/scripts/01-rich-text.js)、[src/scripts/07-render.js](src/scripts/07-render.js)、[src/scripts/09-export.js](src/scripts/09-export.js)、[src/scripts/08-editing-and-search.js](src/scripts/08-editing-and-search.js)）**
+   - **为什么**：旧版 `normalizeChecklistBlocks` 三分支逻辑在跨节点换行、块级嵌套与行内包裹块标签上不幂等；多图卡片导出存在行重叠与摘要裁切异常；`camera.scale > 1` 启用 CSS `zoom` 后导出会因缓存的缩放宽度截断 emoji 与中文胶囊标题，且缩放回退或切换画布后连线与分组框停留在旧尺寸。
+   - **做了什么**：以约 110 行统一视觉行规范器重写待办块合并（净删 227 行）并排除行内包裹块标签；多图卡片 SVG/PNG 导出改用 `Range.getClientRects()` 逐行定位与 `Intl.Segmenter` 字素簇安全换行，`full` 模式取消行数截断，XML 1.0 控制字符与孤立代理对全量过滤；`CanvasExport.scene()` 导出前无条件重置 `world.style.zoom`、远景类与 `view.size` 并在 `finally` 同步恢复；新增 `syncZoomCardGeometry()` 在 `worldZoom` 变化时立即重测并重绘连线与分组框，切换画布前重置缩放状态。
+3. **输入法对话框保护、检查器与交互闭环修复（[src/scripts/05-inspector.js](src/scripts/05-inspector.js)、[src/scripts/06-views.js](src/scripts/06-views.js)、[src/scripts/08-editing-and-search.js](src/scripts/08-editing-and-search.js)、[src/scripts/10-clipboard.js](src/scripts/10-clipboard.js)、[src/scripts/11-input-and-startup.js](src/scripts/11-input-and-startup.js)）**
+   - **为什么**：中文输入法组合态按 `Enter`/`NumpadEnter`/`Escape` 可能误提交或误关闭 `#text-dialog` 与 `#note-dialog`；快速关闭并重开弹窗会受异步 `close` 事件和残留 `customValidity` 影响；检查器多选混态与折叠区刷新、跨画布撤销清理及手势 `Escape` 取消存在边界遗漏。
+   - **做了什么**：新增 `guardDialogIme` 与 `_resetImeGuard()` 拦截组合态及同帧确认按键并区分真实点击提交，用 `if (dialog.open) return;` 保护异步 `close` 回调并在 `openText()` 清空 `customValidity`；统一检查器唯一 `focusKey`、延迟刷新、多选混态与实时取色；完善跨画布撤销栈与删板历史清理，加固拖拽/框选/连线/平移手势的 `Escape` 与失焦取消。
+4. **macOS 桌面宿主、本地回环 HTTP、MCP 协议与打包脚本加固（[macos/DiskWorkspace.swift](macos/DiskWorkspace.swift)、[macos/CanvasLoopback.swift](macos/CanvasLoopback.swift)、[macos/CanvasApp.swift](macos/CanvasApp.swift)、[mcp/idea-canvas-mcp.mjs](mcp/idea-canvas-mcp.mjs)、[tools/bundle.sh](tools/bundle.sh)）**
+   - **为什么**：本地回环密钥初始化、导出路径符号链接/APFS Firmlink 与 255 字节文件名上限、HTTP/1.1 提前拒收与分块 LSP 头部（含 `X-Content-Length` 伪造头与无冒号后空格头部）、`.git` 符号链接/Worktree 越界与 `bundle.sh` CRLF/符号链接边界需要系统性加固。
+   - **做了什么**：`DiskWorkspace` 完整接入 WHATWG + ICU UTS46 校验与文件锁保护；`CanvasLoopback` 使用 `O_NOFOLLOW`/`RENAME_EXCL` 防护密钥竞态并落实 RFC 9112 §9.6 提前拒收；`CanvasApp` 拦截指向数据目录的导出符号链接与 Firmlink 并按 APFS 255 字节上限截断文件名；MCP 统一大纲树排序、修复锚定 `^Content-Length:` 与 RFC 9110 OWS 无空格头部解析，并在 `canvas_sync_mirror` 彻底拦截符号链接/伪造 `.git` 与 Worktree `commondir` 越界；`tools/bundle.sh` 剥离 CRLF 并限制 `@include` 符号链接不得越出 `src/`。
+
+- **验证与回归测试**
+  - `bun test` 扩至 **91 条用例、23,625 次断言**（覆盖 `tools/bundle.test.mjs`、`tools/canvas-logic.test.mjs`、`tools/contract-and-fuzz.test.mjs` 与 `mcp/idea-canvas-mcp.test.mjs`），全量通过。
+  - `swiftc -O -parse-as-library -warnings-as-errors` 零警告通过；`./tools/bundle.sh --check` 与 `node --check mcp/idea-canvas-mcp.mjs` 退出码 `0`；第 19 轮四路全栈对抗复审（含无头 Chrome 158 CDP 实测与真实 Swift `CanvasLoopback` 联调）全部返回 `VERIFIED_BUGS: 0`。
+- **版本标记与备份**
+  - Git 提交及标签：`v2.2.7`
+  - 备份归档目录：`dist/releases/v2.2.7-b25/`
+
+---
+
 ## [2.2.6] (Build 24) - 2026-11-28
 
 重构纯标题与空卡胶囊排版为 CSS 自适应居中布局，统一替换裸色点为语义化卡片类型下拉切换器，并修复拖拽改挂父节点与旧关系连线清理问题。

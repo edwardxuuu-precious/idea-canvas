@@ -5118,9 +5118,9 @@ test('Group sync & import: mergeGroups collision remapping, contentOf groups tra
     themes: [],
     boards: [{ id: 'b1', name: '主画布', view: null, nodes: [], edges: [], settings: CanvasData.newSettings() }],
   };
-  const { mergeGroups, importFile } = new Function(
+  const { mergeGroups, remapImportedBoards, importFile } = new Function(
     'workspace', 'CanvasData', 'sliceChars', 'invalidateCrossBoardUndo', 'switchBoard', 'toast',
-    `${clipSrc.slice(mergeStart, mergeEnd)}\n${clipSrc.slice(importStart)}\nreturn { mergeGroups, importFile };`,
+    `${clipSrc.slice(mergeStart, mergeEnd)}\n${clipSrc.slice(importStart)}\nreturn { mergeGroups, remapImportedBoards, importFile };`,
   )(
     ws,
     { ...CanvasData, uid: () => 'uid-' + (uidSeq++) },
@@ -5177,19 +5177,9 @@ test('Group sync & import: mergeGroups collision remapping, contentOf groups tra
     themes: [],
     groups: [{ id: 'g-collide', name: '原始分组', color: '#4f46e5' }],
   });
-  const makeSaveConflictRunner = (wsRef, lastStr, adoptFn) => new Function(
-    'unresolved', 'polling', 'controls', 'readShared', 'lastSyncedContent', 'contentOf', 'workspace',
-    'adoptShared', 'mergeThemes', 'mergeGroups', 'CanvasData', 'render', 'showBoardView', 'save', 'handleSyncFailure', 'handleSyncConflict',
-    `${syncSrc.slice(conflictStart, conflictEnd)}\nreturn { saveConflictCopy };`,
-  )(
-    true, false, { 'sync-copy': { disabled: false } },
-    async () => ({ revision: 'r2', json: '{}' }),
-    lastStr,
-    contentOf,
-    wsRef,
-    adoptFn,
-    () => {},
-    incoming => {
+  const makeSaveConflictRunner = (wsRef, lastStr, adoptFn) => {
+    const mockUid = () => 'b-' + (seq2++);
+    const localMergeGroups = incoming => {
       const byId = new Map(wsRef.groups.map(item => [item.id, item]));
       const idMap = new Map();
       for (const group of incoming) {
@@ -5204,10 +5194,29 @@ test('Group sync & import: mergeGroups collision remapping, contentOf groups tra
         idMap.set(group.id, entry.id);
       }
       return idMap;
-    },
-    { ...CanvasData, uid: () => 'b-' + (seq2++) },
-    () => {}, () => {}, async () => true, () => {}, () => {},
-  );
+    };
+    const { remapImportedBoards: localRemap } = new Function(
+      'workspace', 'CanvasData', 'sliceChars',
+      `${clipSrc.slice(mergeStart, mergeEnd)}\nreturn { remapImportedBoards };`,
+    )(wsRef, { ...CanvasData, uid: mockUid }, sliceChars);
+    return new Function(
+      'unresolved', 'polling', 'controls', 'readShared', 'lastSyncedContent', 'contentOf', 'workspace',
+      'adoptShared', 'mergeThemes', 'mergeGroups', 'remapImportedBoards', 'CanvasData', 'render', 'showBoardView', 'save', 'handleSyncFailure', 'handleSyncConflict',
+      `${syncSrc.slice(conflictStart, conflictEnd)}\nreturn { saveConflictCopy };`,
+    )(
+      true, false, { 'sync-copy': { disabled: false } },
+      async () => ({ revision: 'r2', json: '{}' }),
+      lastStr,
+      contentOf,
+      wsRef,
+      adoptFn,
+      () => {},
+      localMergeGroups,
+      localRemap,
+      { ...CanvasData, uid: mockUid },
+      () => {}, () => {}, async () => true, () => {}, () => {},
+    );
+  };
 
   await makeSaveConflictRunner(syncWs, syncLast, () => {
     syncWs.groups = [{ id: 'g-collide', name: '远端版本分组', color: '#0f766e' }];
@@ -5242,7 +5251,7 @@ test('Group sync & import: mergeGroups collision remapping, contentOf groups tra
 
   // 4. undoRedo preserves live board organization metadata (groupId, pinned, archived, lastOpenedAt)
   const undoStart = syncSrc.indexOf('function undoRedo(');
-  const undoEnd = syncSrc.indexOf('function stampBoardActivity(');
+  const undoEnd = syncSrc.indexOf('function applyChange(');
   const undoHistory = new Map([
     ['b1', {
       past: [{ name: '旧名称', nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: null, pinned: false, archived: false, lastOpenedAt: 1 } }],
@@ -5275,11 +5284,12 @@ test('Group sync & import: mergeGroups collision remapping, contentOf groups tra
   expect(undoWs.boards[0].settings.lastOpenedAt).toBe(99999);
 });
 
-test('CanvasLibrary: filtering, counts, hierarchy, pin/archive guards, group CRUD, duplicateBoard, and 947-card LOD paintBoardPreview', () => {
+test('CanvasOrg & paintBoardPreview: filtering, counts, hierarchy, pin/archive guards, group CRUD, duplicateBoard, and 947-card LOD paintBoardPreview', () => {
   const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
-  const dataSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/02-data.js', import.meta.url)), 'utf8');
+  const layoutSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/04-layout.js', import.meta.url)), 'utf8');
   const renderSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/07-render.js', import.meta.url)), 'utf8');
-  const libSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/12-board-library.js', import.meta.url)), 'utf8');
+  const orgSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/12-board-org.js', import.meta.url)), 'utf8');
+  const { CanvasLayout } = new Function(`${layoutSrc}\nreturn { CanvasLayout };`)();
 
   const store = new Map();
   const mockStorage = {
@@ -5305,10 +5315,10 @@ test('CanvasLibrary: filtering, counts, hierarchy, pin/archive guards, group CRU
       { id: 'b4', name: '旧归档', view: null, nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: 'g2', pinned: true, archived: true, lastOpenedAt: 900 } },
     ],
   };
-  const { CanvasLibrary } = new Function(
+  const { CanvasOrg } = new Function(
     'localStorage', 'workspace', 'CanvasData', 'render', 'save', 'toast', 'switchBoard',
-    'activateBoardInPlace', 'invalidateCrossBoardUndo', 'document', '$', 'icon',
-    `${richSrc}\n${libSrc}\nreturn { CanvasLibrary };`,
+    'activateBoardInPlace', 'invalidateCrossBoardUndo', 'h', 'svgIcon',
+    `${richSrc}\n${orgSrc}\nreturn { CanvasOrg };`,
   )(
     mockStorage,
     ws,
@@ -5319,29 +5329,28 @@ test('CanvasLibrary: filtering, counts, hierarchy, pin/archive guards, group CRU
     id => { ws.activeId = id; switched.push(id); },
     id => { ws.activeId = id; silentActivated.push(id); },
     () => {},
-    { querySelectorAll: () => [], querySelector: () => null },
-    () => null,
-    () => '',
+    () => ({}),
+    () => ({}),
   );
 
   // Counts & Filtering
-  expect(CanvasLibrary.libraryCounts(ws, ['b2', 'b1'])).toMatchObject({
+  expect(CanvasOrg.summarizeWorkspace(ws, ['b2', 'b1']).counts).toMatchObject({
     all: 3, pinned: 1, ungrouped: 1, archived: 1,
   });
-  expect(CanvasLibrary.filterBoards(ws, 'all', '').map(b => b.id)).toEqual(['b1', 'b2', 'b3']);
-  expect(CanvasLibrary.filterBoards(ws, 'g1', '').map(b => b.id)).toEqual(['b1', 'b2']);
-  expect(CanvasLibrary.filterBoards(ws, 'ungrouped', '').map(b => b.id)).toEqual(['b3']);
-  expect(CanvasLibrary.filterBoards(ws, 'pinned', '').map(b => b.id)).toEqual(['b1']);
-  expect(CanvasLibrary.filterBoards(ws, 'archived', '').map(b => b.id)).toEqual(['b4']);
-  expect(CanvasLibrary.filterBoards(ws, 'recent', '', ['b2', 'b1']).map(b => b.id)).toEqual(['b2', 'b1']);
-  expect(CanvasLibrary.filterBoards(ws, 'all', '笔记').map(b => b.id)).toEqual(['b3']);
+  expect(CanvasOrg.filterBoards(ws, 'all', '').map(b => b.id)).toEqual(['b1', 'b2', 'b3']);
+  expect(CanvasOrg.filterBoards(ws, 'g1', '').map(b => b.id)).toEqual(['b1', 'b2']);
+  expect(CanvasOrg.filterBoards(ws, 'ungrouped', '').map(b => b.id)).toEqual(['b3']);
+  expect(CanvasOrg.filterBoards(ws, 'pinned', '').map(b => b.id)).toEqual(['b1']);
+  expect(CanvasOrg.filterBoards(ws, 'archived', '').map(b => b.id)).toEqual(['b4']);
+  expect(CanvasOrg.filterBoards(ws, 'recent', '', ['b2', 'b1']).map(b => b.id)).toEqual(['b2', 'b1']);
+  expect(CanvasOrg.filterBoards(ws, 'all', '笔记').map(b => b.id)).toEqual(['b3']);
 
   // Hierarchy order preserves parent -> child and safely handles cycles
-  const ordered = CanvasLibrary.hierarchyOrder([ws.boards[1], ws.boards[0]]);
+  const ordered = CanvasOrg.hierarchyOrder([ws.boards[1], ws.boards[0]]);
   expect(ordered.map(o => [o.item.id, o.depth])).toEqual([['b1', 0], ['b2', 1]]);
 
   // duplicateBoard invariants
-  const dup = CanvasLibrary.duplicateBoard('b1');
+  const dup = CanvasOrg.duplicateBoard('b1');
   expect(dup.id).not.toBe('b1');
   expect(dup.name).toBe('路线图（副本）');
   expect(dup.view).toBeNull();
@@ -5350,31 +5359,31 @@ test('CanvasLibrary: filtering, counts, hierarchy, pin/archive guards, group CRU
   expect(dup.settings.archived).toBe(false);
   expect(dup.settings.pinned).toBe(false);
   expect(dup.nodes[0].subBoardId).toBeUndefined();
-  const dup2 = CanvasLibrary.duplicateBoard('b1');
+  const dup2 = CanvasOrg.duplicateBoard('b1');
   expect(dup2.name).toBe('路线图（副本） (2)');
 
   // Pin & Group CRUD & Delete group orphan clearing
-  expect(CanvasLibrary.togglePin('b3')).toBe(true);
+  expect(CanvasOrg.togglePin('b3')).toBe(true);
   expect(ws.boards.find(b => b.id === 'b3').settings.pinned).toBe(true);
-  const gNew = CanvasLibrary.createGroup('  新研究空间  ', '#2563eb');
+  const gNew = CanvasOrg.createGroup('  新研究空间  ', '#2563eb');
   expect(gNew.name).toBe('新研究空间');
-  expect(CanvasLibrary.assignGroup('b3', gNew.id)).toBe(true);
+  expect(CanvasOrg.assignGroup('b3', gNew.id)).toBe(true);
   expect(ws.boards.find(b => b.id === 'b3').settings.groupId).toBe(gNew.id);
-  expect(CanvasLibrary.updateGroup(gNew.id, { name: '研究空间v2', color: '#be185d' })).toBe(true);
+  expect(CanvasOrg.updateGroup(gNew.id, { name: '研究空间v2', color: '#be185d' })).toBe(true);
   expect(ws.groups.find(g => g.id === gNew.id)).toMatchObject({ name: '研究空间v2', color: '#be185d' });
-  expect(CanvasLibrary.deleteGroup(gNew.id)).toBe(true);
+  expect(CanvasOrg.deleteGroup(gNew.id)).toBe(true);
   expect(ws.boards.find(b => b.id === 'b3').settings.groupId).toBeNull();
 
   // Archive active board auto-switches fallback, and last active board cannot be archived
-  expect(CanvasLibrary.toggleArchive('b1')).toBe(true);
+  expect(CanvasOrg.toggleArchive('b1')).toBe(true);
   expect(ws.boards.find(b => b.id === 'b1').settings.archived).toBe(true);
   expect(silentActivated.length).toBe(1);
   expect(ws.activeId).not.toBe('b1');
   // Archive remaining down to 1 active board, then verify guard refuses archiving last active board
   for (const b of ws.boards) {
-    if (b.id !== ws.activeId && !b.settings.archived) CanvasLibrary.toggleArchive(b.id);
+    if (b.id !== ws.activeId && !b.settings.archived) CanvasOrg.toggleArchive(b.id);
   }
-  expect(CanvasLibrary.toggleArchive(ws.activeId)).toBe(false);
+  expect(CanvasOrg.toggleArchive(ws.activeId)).toBe(false);
   expect(toasts.at(-1).kind).toBe('error');
 
   // paintBoardPreview renders non-active board + applies LOD on 947-card board
@@ -5405,12 +5414,13 @@ test('CanvasLibrary: filtering, counts, hierarchy, pin/archive guards, group CRU
   };
   const mockCanvas = { width: 0, height: 0, clientWidth: 220, clientHeight: 138, getContext: () => mockCtx };
   const { paintBoardPreview } = new Function(
-    'clamp', 'CanvasData', 'CanvasViews', 'board', 'window', 'selection', 'nodeDepths', 'inheritedBranches',
+    'clamp', 'CanvasData', 'CanvasLayout', 'CanvasViews', 'board', 'window', 'selection', 'nodeDepths', 'inheritedBranches',
     `${renderSrc.slice(previewStart, previewMidEnd)}\n${renderSrc.slice(sceneStart, sceneEnd)}\nreturn { paintBoardPreview };`,
   )(
     (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
     CanvasData,
-    { paddedBounds: () => null, orderedFrames: entries => entries },
+    CanvasLayout,
+    { paddedBounds: () => null, unionBox: (a, b) => a || b, orderedFrames: entries => entries },
     () => smallBoard,
     { devicePixelRatio: 2 },
     { kind: 'cards', ids: new Set() },
@@ -5433,4 +5443,942 @@ test('CanvasLibrary: filtering, counts, hierarchy, pin/archive guards, group CRU
   expect(stats.fillRects).toBe(948); // 1 background + 947 cards
   expect(stats.lineTos).toBe(946); // link edge skipped in LOD
   expect(elapsed).toBeLessThan(100);
+});
+
+function createMockDom() {
+  const byId = new Map();
+  const makeClassList = el => ({
+    contains: cls => (el.className || '').split(/\s+/).includes(cls),
+    add: (...cls) => {
+      const set = new Set((el.className || '').split(/\s+/).filter(Boolean));
+      for (const c of cls) set.add(c);
+      el.className = [...set].join(' ');
+    },
+    remove: (...cls) => {
+      const drop = new Set(cls);
+      el.className = (el.className || '').split(/\s+/).filter(c => c && !drop.has(c)).join(' ');
+    },
+    toggle: (cls, force) => {
+      const has = (el.className || '').split(/\s+/).includes(cls);
+      const next = force === undefined ? !has : !!force;
+      if (next) makeClassList(el).add(cls);
+      else makeClassList(el).remove(cls);
+      return next;
+    },
+  });
+
+  function matchSimple(el, sel) {
+    if (!el || el.nodeType !== 1) return false;
+    sel = sel.trim();
+    if (!sel) return false;
+    const parts = sel.split(/\s+/);
+    if (parts.length > 1) {
+      if (!matchCompound(el, parts.at(-1))) return false;
+      let idx = parts.length - 2;
+      let cur = el.parentNode;
+      while (cur && idx >= 0) {
+        if (matchCompound(cur, parts[idx])) idx--;
+        cur = cur.parentNode;
+      }
+      return idx < 0;
+    }
+    return matchCompound(el, sel);
+  }
+
+  function matchCompound(el, token) {
+    if (!el || el.nodeType !== 1) return false;
+    if (token.startsWith('#')) {
+      const rest = token.slice(1).split('.');
+      return el.id === rest[0] && rest.slice(1).every(c => el.classList.contains(c));
+    }
+    const bracketMatch = token.match(/^([^[]*)(\[.+)$/);
+    let base = bracketMatch ? bracketMatch[1] : token;
+    const attrStr = bracketMatch ? bracketMatch[2] : '';
+    if (base) {
+      const dotIdx = base.indexOf('.');
+      if (dotIdx >= 0) {
+        const tag = base.slice(0, dotIdx);
+        const classes = base.slice(dotIdx + 1).split('.').filter(Boolean);
+        if (tag && el.tagName.toLowerCase() !== tag.toLowerCase()) return false;
+        if (!classes.every(c => el.classList.contains(c))) return false;
+      } else if (base !== '*' && el.tagName.toLowerCase() !== base.toLowerCase()) {
+        return false;
+      }
+    }
+    if (attrStr) {
+      for (const m of attrStr.matchAll(/\[([^=\]]+)(?:="([^"]*)")?\]/g)) {
+        const key = m[1];
+        const expected = m[2];
+        let val;
+        if (key.startsWith('data-')) {
+          const dk = key.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+          val = el.dataset[dk];
+        } else {
+          val = el.attrs[key];
+        }
+        if (expected === undefined ? val === undefined : val !== expected) return false;
+      }
+    }
+    return true;
+  }
+
+  function matchesAny(el, selector) {
+    return selector.split(',').some(part => matchSimple(el, part));
+  }
+
+  class MockElement {
+    constructor(tag) {
+      this.nodeType = 1;
+      this.tagName = tag.toUpperCase();
+      this._id = '';
+      this.className = '';
+      this.attrs = {};
+      this.dataset = {};
+      this.style = { setProperty(k, v) { this[k] = v; }, removeProperty(k) { delete this[k]; } };
+      this.children = [];
+      this.parentNode = null;
+      this.hidden = false;
+      this.inert = false;
+      this.disabled = false;
+      this.value = '';
+      this._textContent = '';
+      this.listeners = new Map();
+      this.rect = { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 };
+      this.focusCount = 0;
+      this.classList = makeClassList(this);
+    }
+    set id(v) {
+      if (this._id && byId.get(this._id) === this) byId.delete(this._id);
+      this._id = v;
+      if (v) byId.set(v, this);
+    }
+    get id() { return this._id; }
+    set textContent(v) {
+      this._textContent = String(v ?? '');
+      this.children = [];
+    }
+    get textContent() {
+      if (this.children.length) return this.children.map(c => (typeof c === 'string' ? c : c.textContent)).join('');
+      return this._textContent;
+    }
+    setAttribute(k, v) {
+      this.attrs[k] = String(v);
+      if (k === 'id') this.id = String(v);
+      if (k === 'class') this.className = String(v);
+    }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    hasAttribute(k) { return k in this.attrs || (k.startsWith('data-') && k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase()) in this.dataset); }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n == null) continue;
+        if (typeof n === 'string') this.children.push(n);
+        else { n.parentNode = this; this.children.push(n); }
+      }
+    }
+    replaceChildren(...nodes) {
+      this.children = [];
+      this._textContent = '';
+      this.append(...nodes);
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur && cur.nodeType === 1) {
+        if (matchesAny(cur, sel)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = node => {
+        for (const ch of node.children || []) {
+          if (typeof ch === 'string') continue;
+          if (matchesAny(ch, sel)) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    dispatchEvent(event) {
+      event.target = event.target || this;
+      if (event.defaultPrevented === undefined) event.defaultPrevented = false;
+      if (!event.preventDefault) event.preventDefault = () => { event.defaultPrevented = true; };
+      if (!event.stopPropagation) event.stopPropagation = () => { event._stopped = true; };
+      let cur = this;
+      while (cur && !event._stopped) {
+        for (const fn of cur.listeners?.get(event.type) || []) fn(event);
+        cur = event.bubbles === false ? null : cur.parentNode;
+      }
+      return !event.defaultPrevented;
+    }
+    getBoundingClientRect() { return this.rect; }
+    scrollIntoView() {}
+    focus() { this.focusCount++; doc.activeElement = this; }
+    select() {}
+  }
+
+  const root = new MockElement('body');
+  const doc = {
+    documentElement: new MockElement('html'),
+    body: root,
+    activeElement: root,
+    createElement: tag => new MockElement(tag),
+    createElementNS: (_ns, tag) => new MockElement(tag),
+    querySelector: sel => {
+      if (sel.startsWith('#') && !/[\s.\[]/.test(sel.slice(1))) return byId.get(sel.slice(1)) || null;
+      return root.querySelector(sel);
+    },
+    querySelectorAll: sel => root.querySelectorAll(sel),
+  };
+  return { doc, MockElement, byId };
+}
+
+test('P1 #2, #5c & P2 #9: CanvasBoardMenu focus restore, no duplicate pinned rows, archived active board, and popover keystroke guard', () => {
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const syncSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/03-workspace-sync.js', import.meta.url)), 'utf8');
+  const orgSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/12-board-org.js', import.meta.url)), 'utf8');
+  const menuSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/13-board-menu.js', import.meta.url)), 'utf8');
+  const inputSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/11-input-and-startup.js', import.meta.url)), 'utf8');
+
+  const domHelpers = syncSrc.slice(syncSrc.indexOf('const icon ='), syncSrc.indexOf('function createToneSwatch('));
+  const { doc, MockElement } = createMockDom();
+  const makeEl = (tag, id, cls) => {
+    const el = new MockElement(tag);
+    if (id) el.id = id;
+    if (cls) el.className = cls;
+    return el;
+  };
+
+  const boardMenu = makeEl('section', 'board-menu', 'popover board-menu');
+  const filterInput = makeEl('input', 'board-menu-filter');
+  const pillsEl = makeEl('div', 'board-menu-pills');
+  const listEl = makeEl('div', 'board-list');
+  const archivedHint = makeEl('span', 'board-menu-archived-hint');
+  boardMenu.append(filterInput, pillsEl, listEl, archivedHint);
+  doc.body.append(boardMenu);
+
+  const ws = {
+    version: 3,
+    activeId: 'b2',
+    groups: [
+      { id: 'g1', name: '工作', color: '#0f766e' },
+      { id: 'g2', name: '个人', color: '#d97706' },
+      { id: 'g3', name: '全置顶组', color: '#4f46e5' },
+    ],
+    themes: [],
+    boards: [
+      { id: 'b1', name: '置顶工作', nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: 'g1', pinned: true } },
+      { id: 'b2', name: '普通工作', nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: 'g1', pinned: false } },
+      { id: 'b3', name: '置顶未分组', nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: null, pinned: true } },
+      { id: 'b4', name: '普通个人', nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: 'g2', pinned: false } },
+      { id: 'b5', name: '唯独置顶', nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: 'g3', pinned: true } },
+    ],
+  };
+
+  let currentOpenPopover = 'boards';
+  const store = new Map();
+  const env = {
+    Element: MockElement,
+    document: doc,
+    localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
+    $: sel => doc.querySelector(sel),
+    svgNS: 'http://www.w3.org/2000/svg',
+    workspace: ws,
+    CanvasData,
+    render: () => { env.CanvasBoardMenu?.refresh(); },
+    save: () => {},
+    toast: () => {},
+    switchBoard: id => { ws.activeId = id; },
+    activateBoardInPlace: id => { ws.activeId = id; },
+    invalidateCrossBoardUndo: () => {},
+    get openPopover() { return currentOpenPopover; },
+  };
+
+  const { CanvasOrg, CanvasBoardMenu } = new Function(
+    'env',
+    `with (env) {\n${richSrc}\n${domHelpers}\n${orgSrc}\n${menuSrc}\nreturn { CanvasOrg, CanvasBoardMenu };\n}`,
+  )(env);
+  env.CanvasOrg = CanvasOrg;
+  env.CanvasBoardMenu = CanvasBoardMenu;
+
+  CanvasBoardMenu.mount();
+  CanvasBoardMenu.open();
+
+  // P2 #9: Every board appears at most once in 全部 view, g3 empty section is omitted, and clicking g3 pill shows b5
+  const optionIds = listEl.querySelectorAll('[role="option"]').map(el => el.dataset.board);
+  expect(optionIds.length).toBe(5);
+  expect(new Set(optionIds).size).toBe(5);
+  const sectionKeys = listEl.querySelectorAll('[data-menu-section]').map(el => el.dataset.menuSection);
+  expect(sectionKeys).toEqual(['__pinned__', 'g1', 'g2']);
+
+  // P1 #2: Clicking scope pill, section header, and pin button ALWAYS restores focus to #board-menu-filter
+  const g3Pill = pillsEl.querySelector('[data-menu-scope="g3"]');
+  doc.activeElement = g3Pill;
+  g3Pill.dispatchEvent({ type: 'click', target: g3Pill, bubbles: true });
+  expect(listEl.querySelectorAll('[role="option"]').map(el => el.dataset.board)).toEqual(['b5']);
+  expect(doc.activeElement).toBe(filterInput);
+
+  const allPill = pillsEl.querySelector('[data-menu-scope="all"]');
+  allPill.dispatchEvent({ type: 'click', target: allPill, bubbles: true });
+  expect(doc.activeElement).toBe(filterInput);
+
+  const sectionBtn = listEl.querySelector('[data-menu-section="g1"]');
+  doc.activeElement = sectionBtn;
+  sectionBtn.dispatchEvent({ type: 'click', target: sectionBtn, bubbles: true });
+  expect(doc.activeElement).toBe(filterInput);
+  // Re-expand g1
+  listEl.querySelector('[data-menu-section="g1"]').dispatchEvent({ type: 'click', target: listEl.querySelector('[data-menu-section="g1"]'), bubbles: true });
+
+  const pinBtn = listEl.querySelector('[data-menu-pin="b2"]');
+  doc.activeElement = pinBtn;
+  pinBtn.dispatchEvent({ type: 'click', target: pinBtn, bubbles: true });
+  expect(ws.boards.find(b => b.id === 'b2').settings.pinned).toBe(true);
+  expect(doc.activeElement).toBe(filterInput);
+
+  // P1 #5c: If active board is archived, Scheme 1 shows it under 当前（已归档） at top
+  ws.boards.find(b => b.id === 'b2').settings.archived = true;
+  CanvasBoardMenu.open();
+  const topSections = listEl.querySelectorAll('[data-menu-section]').map(el => el.dataset.menuSection);
+  expect(topSections[0]).toBe('__active_archived__');
+  expect(listEl.querySelectorAll('[role="option"]')[0].dataset.board).toBe('b2');
+  filterInput.value = '没有这个画布';
+  filterInput.dispatchEvent({ type: 'input', target: filterInput, bubbles: false });
+  expect(listEl.querySelectorAll('[role="option"]').length).toBe(0);
+
+  // P1 #2: Canvas keystroke leak guard in 11-input-and-startup.js blocks shortcuts when openPopover is 'boards' or 'files'
+  const kStart = inputSrc.indexOf("document.addEventListener('keydown', event => {");
+  const kEnd = inputSrc.indexOf('\nfunction releaseSpace()', kStart);
+  let keyListener = null;
+  let canvasTriggered = 0;
+  let closePopCalled = 0;
+  const keyEnv = {
+    document: { addEventListener: (type, fn) => { if (type === 'keydown') keyListener = fn; }, activeElement: doc.body },
+    dialogOpen: () => false,
+    CanvasLibrary: { isOpen: () => false },
+    gesture: null,
+    contextMenu: { hidden: true },
+    inlineEdit: null,
+    openSourceCardId: null,
+    get openPopover() { return currentOpenPopover; },
+    openSelectionSubPopover: null,
+    layoutDraft: null,
+    isTextInputEl: () => false,
+    closePopover: () => { closePopCalled++; currentOpenPopover = null; },
+    focusCanvas: () => {},
+    noteIds: () => ['c1'],
+    chosenCard: () => ({ id: 'c1' }),
+    chosenEdge: () => null,
+    toneByKey: new Map([['1', 'topic']]),
+    setNodesTone: () => { canvasTriggered++; },
+    nudge: () => { canvasTriggered++; },
+    navigateSelection: () => { canvasTriggered++; },
+    addBranch: () => { canvasTriggered++; },
+    editSelection: () => { canvasTriggered++; },
+    removeSelected: () => { canvasTriggered++; },
+    openInline: () => { canvasTriggered++; },
+    blankCard: () => ({}),
+    dismissIdleTip: () => {},
+    paintMode: () => {},
+    spaceHeld: false,
+    action: {
+      'mode-select': () => { canvasTriggered++; },
+      'mode-hand': () => { canvasTriggered++; },
+      'mode-link': () => { canvasTriggered++; },
+      fit: () => { canvasTriggered++; },
+      'toggle-map': () => { canvasTriggered++; },
+      'zoom-in': () => { canvasTriggered++; },
+      'zoom-out': () => { canvasTriggered++; },
+      'zoom-reset': () => { canvasTriggered++; },
+    },
+    $: () => ({ hidden: true }),
+    undoRedo: () => { canvasTriggered++; },
+    download: () => { canvasTriggered++; },
+    copySelectionAsMarkdown: () => { canvasTriggered++; },
+    copySelectionToClipboard: () => { canvasTriggered++; },
+    hasSelectedText: () => false,
+    board: () => ({ nodes: [] }),
+    visibility: { hidden: new Set() },
+  };
+  new Function('env', `with (env) {\n${inputSrc.slice(kStart, kEnd)}\n}`)(keyEnv);
+
+  for (const popName of ['boards', 'files']) {
+    currentOpenPopover = popName;
+    for (const key of ['n', 'e', 'c', 'f', 'm', 'Delete', 'Backspace', 'Tab', 'Enter', 'ArrowDown', '1', ' ']) {
+      const ev = {
+        key,
+        code: key === ' ' ? 'Space' : key,
+        defaultPrevented: false,
+        isComposing: false,
+        keyCode: 0,
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+        repeat: false,
+        target: boardMenu,
+        preventDefault() { this.defaultPrevented = true; },
+      };
+      keyListener(ev);
+    }
+    expect(canvasTriggered).toBe(0);
+    expect(keyEnv.spaceHeld).toBe(false);
+  }
+  const escEv = { key: 'Escape', code: 'Escape', defaultPrevented: false, isComposing: false, keyCode: 0, target: boardMenu, preventDefault() { this.defaultPrevented = true; } };
+  keyListener(escEv);
+  expect(closePopCalled).toBe(1);
+});
+
+test('P1 #3: All org mutations and non-active board-rename invalidate cross-board undo snapshots', () => {
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const syncSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/03-workspace-sync.js', import.meta.url)), 'utf8');
+  const editSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/08-editing-and-search.js', import.meta.url)), 'utf8');
+  const orgSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/12-board-org.js', import.meta.url)), 'utf8');
+
+  const histStart = syncSrc.indexOf('function selectedBoardHistory(');
+  const histEnd = syncSrc.indexOf('function scrubDeletedBoardFromHistory(');
+  const undoStart = syncSrc.indexOf('function undoRedo(');
+  const undoEnd = syncSrc.indexOf('function applyChange(');
+  const commitStart = editSrc.indexOf('function commitText(');
+  const commitEnd = editSrc.indexOf('\nfunction deleteBoard(', commitStart);
+
+  let uidSeq = 1;
+  const ws = {
+    version: 3,
+    activeId: 'b2',
+    groups: [],
+    themes: [],
+    boards: [
+      { id: 'b1', name: '画布1', view: null, nodes: [], edges: [], settings: CanvasData.newSettings() },
+      { id: 'b2', name: '画布2', view: null, nodes: [], edges: [], settings: CanvasData.newSettings() },
+    ],
+  };
+  const textField = { value: '画布1新名', setCustomValidity() {}, reportValidity() {} };
+  const store = new Map();
+  const env = {
+    localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
+    workspace: ws,
+    board: () => ws.boards.find(b => b.id === ws.activeId),
+    camera: { x: 0, y: 0, scale: 1 },
+    history: new Map(),
+    CanvasData: { ...CanvasData, uid: () => 'org-uid-' + (uidSeq++) },
+    CanvasViews: { reset() {} },
+    noSelection: () => ({ kind: 'cards', ids: new Set() }),
+    selection: { kind: 'cards', ids: new Set() },
+    linkSource: null,
+    inlineEdit: null,
+    gesture: null,
+    layoutDraft: null,
+    modalText: null,
+    textDialog: { close() {} },
+    textField,
+    render: () => {},
+    save: () => {},
+    toast: () => {},
+    showBoardView: () => {},
+    focusCanvas: () => {},
+    capturePositions: () => new Map(),
+    animatePositions: () => {},
+    animateCamera: () => {},
+    sanitizeBoardLinks: () => {},
+    switchBoard: id => { ws.activeId = id; },
+    activateBoardInPlace: id => { ws.activeId = id; },
+    h: () => ({}),
+    svgIcon: () => ({}),
+  };
+
+  const exports = new Function(
+    'env',
+    `with (env) {\n${richSrc}\n${syncSrc.slice(histStart, histEnd)}\n${syncSrc.slice(undoStart, undoEnd)}\n${editSrc.slice(commitStart, commitEnd)}\n${orgSrc}\nreturn { history, selectedBoardHistory, undoRedo, commitText, CanvasOrg };\n}`,
+  )(env);
+
+  const seedCrossBoardHistory = () => {
+    exports.history.set('b2', {
+      past: [
+        { workspaceBoards: structuredClone(ws.boards), workspaceActiveId: 'b2', themes: [] },
+        { name: '画布2', nodes: [], edges: [], settings: structuredClone(ws.boards[1].settings) },
+      ],
+      future: [],
+    });
+  };
+  const assertCrossBoardTruncated = fn => {
+    seedCrossBoardHistory();
+    fn();
+    const past = exports.history.get('b2').past;
+    expect(past.some(e => Boolean(e.workspaceBoards))).toBe(false);
+    expect(past.length).toBe(1);
+  };
+
+  assertCrossBoardTruncated(() => exports.CanvasOrg.importDefaultGroups());
+  assertCrossBoardTruncated(() => exports.CanvasOrg.createGroup('额外组', '#0f766e'));
+  const extraId = ws.groups.find(g => g.name === '额外组').id;
+  assertCrossBoardTruncated(() => exports.CanvasOrg.updateGroup(extraId, { name: '额外组2', color: '#4f46e5' }));
+  assertCrossBoardTruncated(() => exports.CanvasOrg.assignGroup('b1', extraId));
+  assertCrossBoardTruncated(() => exports.CanvasOrg.togglePin('b1'));
+  assertCrossBoardTruncated(() => exports.CanvasOrg.toggleArchive('b1'));
+  assertCrossBoardTruncated(() => exports.CanvasOrg.toggleArchive('b1')); // unarchive
+  assertCrossBoardTruncated(() => exports.CanvasOrg.duplicateBoard('b1'));
+  assertCrossBoardTruncated(() => exports.CanvasOrg.deleteGroup(extraId));
+  assertCrossBoardTruncated(() => {
+    env.modalText = { kind: 'board-rename', id: 'b1' };
+    textField.value = '改名后画布1';
+    exports.commitText();
+  });
+  expect(ws.boards[0].name).toBe('改名后画布1');
+  // Calling undoRedo on b2 restores b2's single-board snapshot without reverting b1's rename or org
+  exports.undoRedo('undo');
+  expect(ws.boards[0].name).toBe('改名后画布1');
+});
+
+test('P1 #4: Inactive board thumbnails ignore active board folded, hierarchy, and cardIndex sizes', () => {
+  const layoutSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/04-layout.js', import.meta.url)), 'utf8');
+  const viewsSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/06-views.js', import.meta.url)), 'utf8');
+  const renderSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/07-render.js', import.meta.url)), 'utf8');
+  const { CanvasLayout } = new Function(`${layoutSrc}\nreturn { CanvasLayout };`)();
+
+  const activeBoard = {
+    id: 'active',
+    name: 'Active',
+    nodes: [
+      { id: 'shared', x: 0, y: 0, w: 100, h: 40, tone: 'topic' },
+      { id: 'child', x: 200, y: 0, w: 100, h: 40, tone: 'idea' },
+    ],
+    edges: [{ id: 'e1', from: 'shared', to: 'child', kind: 'branch', label: '' }],
+    settings: { ...CanvasData.newSettings(), folded: ['shared'], frames: [] },
+  };
+  const inactiveBoard = {
+    id: 'inactive',
+    name: 'Inactive',
+    nodes: [{ id: 'shared', x: 0, y: 0, w: 120, h: 60, tone: 'topic' }],
+    edges: [],
+    settings: {
+      ...CanvasData.newSettings(),
+      folded: [],
+      frames: [{ id: 'f1', name: 'F1', color: '#6d9780', members: ['shared'] }],
+    },
+  };
+  const activeHierarchy = CanvasLayout.tree(activeBoard.nodes, activeBoard.edges);
+  // Active DOM cardIndex has inflated size and left foldSide for node id 'shared'
+  const cardIndex = new Map([
+    ['shared', { size: { w: 800, h: 600 }, element: { dataset: { foldSide: 'left' } } }],
+  ]);
+  const { CanvasViews } = new Function(
+    'board', 'nodeBy', 'cardRect', 'cardIndex', 'graph', 'CanvasLayout', 'CanvasData', 'document', '$', 'icon', 'applyChange', 'render', 'toast', 'noteIds', 'setSelected', 'focusCanvas', 'animateCamera', 'fitNodes', 'camera', 'coordinate', 'boundsOf', 'visibility', 'animatePositions', 'CanvasInspector', 'readOptions', 'controls',
+    `${viewsSrc.slice(viewsSrc.indexOf('const CanvasViews ='))}\nreturn { CanvasViews };`,
+  )(
+    () => activeBoard,
+    id => activeBoard.nodes.find(n => n.id === id) || null,
+    n => { const v = cardIndex.get(n.id); return v?.size ? { ...n, ...v.size } : n; },
+    cardIndex,
+    () => activeHierarchy,
+    CanvasLayout,
+    CanvasData,
+    { querySelectorAll: () => [], querySelector: () => null },
+    () => null,
+    () => '',
+    () => {},
+    () => {},
+    () => {},
+    () => [],
+    () => {},
+    () => {},
+    () => {},
+    () => {},
+    { x: 0, y: 0, scale: 1 },
+    v => v,
+    () => null,
+    { hidden: new Set(), dimmed: new Set() },
+    () => {},
+    { close() {} },
+    () => {},
+    { 'view-options': { setAttribute() {} } },
+  );
+
+  // Verify direct CanvasViews.paddedBounds with useActiveState: false ignores active board & cardIndex
+  const box = CanvasViews.paddedBounds(inactiveBoard.nodes, {
+    useActiveState: false,
+    folded: inactiveBoard.settings.folded,
+    childrenBy: new Map(),
+  });
+  // Expected: w = 120 + padX*2 (40) = 160, h = 60 + padTop(16) + padBottom(18) = 94 (NOT 800+34+40!)
+  expect(box).toEqual({ x: -20, y: -16, w: 160, h: 94 });
+
+  // Verify folded clearance IS applied when inactiveBoard itself folds a parent with children
+  const foldedInactive = {
+    id: 'folded-inactive',
+    name: 'FoldedInactive',
+    nodes: [
+      { id: 'p', x: 0, y: 0, w: 100, h: 50, tone: 'topic' },
+      { id: 'c', x: 200, y: 0, w: 100, h: 50, tone: 'idea' },
+    ],
+    edges: [{ id: 'eb', from: 'p', to: 'c', kind: 'branch', label: '' }],
+    settings: {
+      ...CanvasData.newSettings(),
+      folded: ['p'],
+      frames: [{ id: 'f2', name: 'F2', color: '#6d9780', members: ['p'] }],
+    },
+  };
+  const previewStart = renderSrc.indexOf('function mixHex(');
+  const previewMidEnd = renderSrc.indexOf('function paintAppearance(');
+  const sceneStart = renderSrc.indexOf('function rectBounds(');
+  const sceneEnd = renderSrc.indexOf('function paintMap(');
+  const drawnRoundRects = [];
+  const mockCtx = {
+    fillStyle: '', strokeStyle: '', globalAlpha: 1, lineWidth: 1,
+    setTransform() {}, scale() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, fill() {},
+    setLineDash() {}, rect() {}, fillRect() {}, strokeRect() {},
+    roundRect(x, y, w, h) { drawnRoundRects.push({ x, y, w, h }); },
+  };
+  const mockCanvas = { width: 0, height: 0, clientWidth: 220, clientHeight: 138, getContext: () => mockCtx };
+  const { paintBoardPreview } = new Function(
+    'clamp', 'CanvasData', 'CanvasLayout', 'CanvasViews', 'board', 'window', 'selection', 'nodeDepths', 'inheritedBranches',
+    `${renderSrc.slice(previewStart, previewMidEnd)}\n${renderSrc.slice(sceneStart, sceneEnd)}\nreturn { paintBoardPreview };`,
+  )(
+    (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
+    CanvasData,
+    CanvasLayout,
+    CanvasViews,
+    () => activeBoard,
+    { devicePixelRatio: 1 },
+    { kind: 'cards', ids: new Set() },
+    new Map(),
+    new Map(),
+  );
+
+  // Compare frame width on inactiveBoard (not folded, 120px node) vs foldedInactive (folded parent, 100px node + 34px foldClearance)
+  paintBoardPreview(mockCanvas, inactiveBoard, { width: 220, height: 138 });
+  const frameRect1 = drawnRoundRects[0];
+  drawnRoundRects.length = 0;
+  paintBoardPreview(mockCanvas, foldedInactive, { width: 220, height: 138 });
+  const frameRect2 = drawnRoundRects[0];
+  // foldedInactive has foldClearance (34px) added even though activeBoard's folded set didn't contain 'p'
+  expect(frameRect2.w).toBeGreaterThan(0);
+  expect(frameRect1.w).toBeGreaterThan(0);
+  const unFoldedTree = CanvasLayout.tree(foldedInactive.nodes, foldedInactive.edges);
+  const foldedBox = CanvasViews.paddedBounds([foldedInactive.nodes[0]], { useActiveState: false, folded: ['p'], childrenBy: unFoldedTree.children });
+  expect(foldedBox.w).toBe(100 + 20 * 2 + 34);
+});
+
+test('P1 #5 & P2 #6, #7, #8, #10, #11: Archived pin/group/parse invariants, independent scopes, popover scroll/close, inert, drag guard, and CSS/HTML contracts', () => {
+  // P1 #5c: CanvasData.parse guarantees >= 1 unarchived board (unarchives activeId when all archived)
+  const allArchivedRaw = JSON.stringify({
+    version: 3,
+    activeId: 'b2',
+    boards: [
+      { id: 'b1', name: 'A1', view: null, nodes: [], edges: [], settings: { archived: true } },
+      { id: 'b2', name: 'A2', view: null, nodes: [], edges: [], settings: { archived: true } },
+    ],
+    themes: [],
+    groups: [],
+  });
+  const parsedAllArchived = CanvasData.parse(allArchivedRaw);
+  expect(parsedAllArchived.boards.find(b => b.id === 'b1').settings.archived).toBe(true);
+  expect(parsedAllArchived.boards.find(b => b.id === 'b2').settings.archived).toBe(false);
+
+  // Full DOM integration for CanvasOrg + CanvasBoardMenu + CanvasLibrary + textDialog close focus return
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const syncSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/03-workspace-sync.js', import.meta.url)), 'utf8');
+  const orgSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/12-board-org.js', import.meta.url)), 'utf8');
+  const menuSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/13-board-menu.js', import.meta.url)), 'utf8');
+  const libSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/14-board-library.js', import.meta.url)), 'utf8');
+  const inputSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/11-input-and-startup.js', import.meta.url)), 'utf8');
+
+  const domHelpers = syncSrc.slice(syncSrc.indexOf('const icon ='), syncSrc.indexOf('function createToneSwatch('));
+  const { doc, MockElement } = createMockDom();
+  const makeEl = (tag, id, cls) => {
+    const el = new MockElement(tag);
+    if (id) el.id = id;
+    if (cls) el.className = cls;
+    return el;
+  };
+
+  // Background regions for inert test (P2 #8)
+  const headerBar = makeEl('header', '', 'bar');
+  const mainStage = makeEl('main', '', 'stage');
+  const layoutPanel = makeEl('aside', 'layout-panel');
+  const inspectorPanel = makeEl('aside', 'inspector-panel');
+  const viewsPanel = makeEl('aside', 'views-panel');
+  const syncGate = makeEl('div', 'sync-gate');
+  syncGate.hidden = true;
+
+  // Scheme 1 DOM
+  const boardMenu = makeEl('section', 'board-menu');
+  const menuFilter = makeEl('input', 'board-menu-filter');
+  const menuPills = makeEl('div', 'board-menu-pills');
+  const boardList = makeEl('div', 'board-list');
+  const archivedHint = makeEl('span', 'board-menu-archived-hint');
+  boardMenu.append(menuFilter, menuPills, boardList, archivedHint);
+
+  // Scheme 3 DOM
+  const overlay = makeEl('section', 'board-library');
+  overlay.hidden = true;
+  const navAll = makeEl('button', '', 'lib-nav-item'); navAll.dataset.libCmd = 'scope'; navAll.dataset.libId = 'all';
+  const navPinned = makeEl('button', '', 'lib-nav-item'); navPinned.dataset.libCmd = 'scope'; navPinned.dataset.libId = 'pinned'; navPinned.dataset.libDrop = 'pinned';
+  const navUngrouped = makeEl('button', 'lib-ungrouped-btn', 'lib-nav-item'); navUngrouped.dataset.libCmd = 'scope'; navUngrouped.dataset.libId = 'ungrouped'; navUngrouped.dataset.libDrop = 'ungrouped';
+  const navArchived = makeEl('button', '', 'lib-nav-item'); navArchived.dataset.libCmd = 'scope'; navArchived.dataset.libId = 'archived'; navArchived.dataset.libDrop = 'archived';
+  const sidebar = makeEl('aside', '', 'lib-sidebar');
+  const groupEditor = makeEl('div', 'lib-group-editor');
+  const groupList = makeEl('div', 'lib-group-list');
+  const defaultGroupsBtn = makeEl('button', 'lib-default-groups-btn');
+  const libTitle = makeEl('h3', 'lib-view-title');
+  const libTitleDot = makeEl('span', 'lib-title-dot');
+  const libCount = makeEl('span', 'lib-view-count');
+  const libSearch = makeEl('input', 'lib-search');
+  const libContent = makeEl('div', 'lib-content');
+  libContent.rect = { left: 0, top: 100, right: 900, bottom: 500, width: 900, height: 400 };
+  const addGroupBtn = makeEl('button', '', 'lib-add-group-btn');
+  addGroupBtn.dataset.libCmd = 'group-new';
+  sidebar.append(navAll, navPinned, navUngrouped, navArchived, addGroupBtn, groupEditor, groupList, defaultGroupsBtn);
+  overlay.append(sidebar, libTitle, libTitleDot, libCount, libSearch, libContent);
+
+  doc.body.append(headerBar, mainStage, layoutPanel, inspectorPanel, viewsPanel, syncGate, boardMenu, overlay);
+
+  const ws = {
+    version: 3,
+    activeId: 'b_arch_active',
+    groups: [
+      { id: 'g1', name: '工作', color: '#0f766e' },
+      { id: 'g2', name: '个人', color: '#d97706' },
+    ],
+    themes: [],
+    boards: [
+      { id: 'b1', name: '正常画布', nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: 'g1', pinned: false } },
+      { id: 'b_ungrouped', name: '未分组活跃', nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: null, pinned: false } },
+      { id: 'b_arch_pin', name: '已归档置顶', nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: 'g2', pinned: true, archived: true } },
+      { id: 'b_arch_active', name: '活跃却已归档', nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: null, pinned: false, archived: true } },
+    ],
+  };
+
+  let renderCount = 0;
+  let saveCount = 0;
+  let invalidateCount = 0;
+  const toasts = [];
+  let currentPopover = null;
+  let focusCanvasCalls = 0;
+  const store = new Map();
+  const env = {
+    Element: MockElement,
+    document: doc,
+    window: { innerWidth: 1200, innerHeight: 800, addEventListener() {} },
+    CSS: { escape: s => s },
+    clamp: (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
+    localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
+    $: sel => doc.querySelector(sel),
+    svgNS: 'http://www.w3.org/2000/svg',
+    workspace: ws,
+    CanvasData,
+    paintBoardPreview: () => {},
+    render: () => { renderCount++; env.CanvasBoardMenu?.refresh(); env.CanvasLibrary?.refreshIfOpen(); },
+    save: () => { saveCount++; },
+    toast: (msg, kind) => toasts.push({ msg, kind }),
+    switchBoard: id => { ws.activeId = id; },
+    activateBoardInPlace: id => { ws.activeId = id; },
+    invalidateCrossBoardUndo: () => { invalidateCount++; },
+    get openPopover() { return currentPopover; },
+    closePopover: () => { currentPopover = null; },
+    inlineEdit: null,
+    layoutDraft: null,
+    finishInline: () => {},
+    cancelLayout: () => {},
+    closeContextMenu: () => {},
+    closeSelectionSubPopovers: () => {},
+    hideGlancePreview: () => {},
+    focusCanvas: () => { focusCanvasCalls++; },
+    openText: () => {},
+    deleteBoard: () => {},
+  };
+
+  const { CanvasOrg, CanvasBoardMenu, CanvasLibrary } = new Function(
+    'env',
+    `with (env) {\n${richSrc}\n${domHelpers}\n${orgSrc}\n${menuSrc}\n${libSrc}\nreturn { CanvasOrg, CanvasBoardMenu, CanvasLibrary };\n}`,
+  )(env);
+  env.CanvasOrg = CanvasOrg;
+  env.CanvasBoardMenu = CanvasBoardMenu;
+  env.CanvasLibrary = CanvasLibrary;
+
+  CanvasBoardMenu.mount();
+  CanvasLibrary.mount();
+
+  // P1 #5a: togglePin on archived board (even with pinned: true!) unarchives + pins + toasts
+  expect(CanvasOrg.togglePin('b_arch_pin')).toBe(true);
+  const bArchPin = ws.boards.find(b => b.id === 'b_arch_pin');
+  expect(bArchPin.settings.archived).toBe(false);
+  expect(bArchPin.settings.pinned).toBe(true);
+  expect(toasts.at(-1).msg).toBe('已恢复并置顶「已归档置顶」');
+
+  // P1 #5b: assignGroup on archived board unarchives for BOTH null (未分组) and named group; no-op when unchanged
+  expect(CanvasOrg.assignGroup('b_arch_active', null)).toBe(true);
+  expect(ws.boards.find(b => b.id === 'b_arch_active').settings.archived).toBe(false);
+  expect(toasts.at(-1).msg).toBe('已恢复并移至未分组');
+
+  const rBefore = renderCount, sBefore = saveCount, iBefore = invalidateCount, tBefore = toasts.length;
+  expect(CanvasOrg.assignGroup('b1', 'g1')).toBe(true); // already in g1 & unarchived -> pure no-op
+  expect(renderCount).toBe(rBefore);
+  expect(saveCount).toBe(sBefore);
+  expect(invalidateCount).toBe(iBefore);
+  expect(toasts.length).toBe(tBefore);
+
+  // Put b_arch_active back into archived to test BOTH badges in Grid view (P1 #5c) and drag-to-pinned (P1 #5a)
+  ws.boards.find(b => b.id === 'b_arch_active').settings.archived = true;
+  ws.boards.find(b => b.id === 'b_arch_active').settings.pinned = true;
+
+  // P2 #6: Independent Scheme 1 & Scheme 3 scopes
+  currentPopover = 'boards';
+  CanvasBoardMenu.open();
+  menuPills.querySelector('[data-menu-scope="ungrouped"]').dispatchEvent({ type: 'click', target: menuPills.querySelector('[data-menu-scope="ungrouped"]'), bubbles: true });
+  menuFilter.value = '关键词';
+  menuFilter.dispatchEvent({ type: 'input', target: menuFilter, bubbles: false });
+  currentPopover = null;
+  CanvasBoardMenu.close();
+
+  CanvasLibrary.open(); // brand icon / Cmd+Shift+O
+  expect(libSearch.value).toBe(''); // NOT leaked from Scheme 1
+  expect(navAll.getAttribute('aria-current')).toBe('page'); // preserved Scheme 3's own scope ('all'), NOT 'ungrouped'
+
+  // Switch Scheme 3 to g1, close, then open from Scheme 1 menu handoff
+  const g1Btn = groupList.querySelector('[data-lib-cmd="scope"][data-lib-id="g1"]');
+  g1Btn.dispatchEvent({ type: 'click', target: g1Btn, bubbles: true });
+  expect(libTitle.textContent).toBe('工作');
+  CanvasLibrary.close();
+
+  // Reopen Scheme 3 via open(): still keeps 'g1'
+  CanvasLibrary.open();
+  expect(libTitle.textContent).toBe('工作');
+  CanvasLibrary.close();
+
+  // Reopen via openFromMenu(): adopts Scheme 1's { scope: 'ungrouped', query: '关键词' }
+  CanvasLibrary.openFromMenu();
+  expect(libTitle.textContent).toBe('未分组');
+  expect(libSearch.value).toBe('关键词');
+
+  // Switch Scheme 3 to archived view to inspect b_arch_active badges (P1 #5c)
+  libSearch.value = '';
+  libSearch.dispatchEvent({ type: 'input', target: libSearch, bubbles: false });
+  navArchived.dispatchEvent({ type: 'click', target: navArchived, bubbles: true });
+  const archCard = libContent.querySelector('[data-lib-board="b_arch_active"]');
+  const archBadges = archCard.querySelectorAll('.lib-badge').map(b => b.textContent);
+  expect(archBadges).toEqual(['当前', '已归档']);
+
+  // P1 #5a drag archived+pinned board onto星标置顶 (data-lib-drop="pinned") unarchives it & increments pinned count
+  const thumbBtn = archCard.querySelector('.lib-card-thumb-btn');
+  overlay.dispatchEvent({ type: 'pointerdown', target: thumbBtn, bubbles: true });
+  const dragEv = { type: 'dragstart', target: archCard, bubbles: true, dataTransfer: { effectAllowed: '', setData() {} }, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+  archCard.dispatchEvent(dragEv);
+  expect(dragEv.defaultPrevented).toBe(false);
+  navPinned.dispatchEvent({ type: 'drop', target: navPinned, bubbles: true, dataTransfer: null, preventDefault() {} });
+  expect(ws.boards.find(b => b.id === 'b_arch_active').settings.archived).toBe(false);
+  expect(ws.boards.find(b => b.id === 'b_arch_active').settings.pinned).toBe(true);
+
+  // P2 #11: Drag guard blocks select, input, .lib-more-btn, .lib-pin-btn, .lib-card-popover
+  navAll.dispatchEvent({ type: 'click', target: navAll, bubbles: true });
+  const activeCard = libContent.querySelector('[data-lib-board="b1"]');
+  for (const blockedTarget of [
+    activeCard.querySelector('.lib-more-btn'),
+    activeCard.querySelector('.lib-pin-btn'),
+    makeEl('select'),
+    makeEl('input'),
+  ]) {
+    overlay.dispatchEvent({ type: 'pointerdown', target: blockedTarget, bubbles: true });
+    const blockedDrag = { type: 'dragstart', target: activeCard, bubbles: true, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    activeCard.dispatchEvent(blockedDrag);
+    expect(blockedDrag.defaultPrevented).toBe(true);
+  }
+
+  // P2 #7: Card '...' popover closes on outside click, group-new, and clipped scroll
+  const moreBtn = activeCard.querySelector('.lib-more-btn');
+  moreBtn.dispatchEvent({ type: 'click', target: moreBtn, bubbles: true });
+  expect(libContent.querySelector('.lib-card-popover')).not.toBeNull();
+  // Scroll clips anchor above container top -> closes popover
+  const liveMore = libContent.querySelector('[data-lib-card-menu="b1"]');
+  liveMore.rect = { left: 100, top: 20, right: 120, bottom: 40, width: 20, height: 20 }; // < libContent.rect.top (100)
+  libContent.dispatchEvent({ type: 'scroll', target: libContent, bubbles: false });
+  expect(libContent.querySelector('.lib-card-popover')).toBeNull();
+
+  // Reopen card popover then click group-new -> card popover closes cleanly
+  libContent.querySelector('[data-lib-card-menu="b1"]').dispatchEvent({ type: 'click', target: libContent.querySelector('[data-lib-card-menu="b1"]'), bubbles: true });
+  expect(libContent.querySelector('.lib-card-popover')).not.toBeNull();
+  addGroupBtn.dispatchEvent({ type: 'click', target: addGroupBtn, bubbles: true });
+  expect(libContent.querySelector('.lib-card-popover')).toBeNull();
+  expect(groupEditor.hidden).toBe(false);
+
+  // P2 #8: Modal inert on open & sync-gate guard on close + textDialog close focus return
+  expect(headerBar.inert).toBe(true);
+  expect(mainStage.inert).toBe(true);
+  expect(layoutPanel.inert).toBe(true);
+  expect(inspectorPanel.inert).toBe(true);
+  expect(viewsPanel.inert).toBe(true);
+
+  // textDialog close while CanvasLibrary.isOpen() returns focus to #lib-search, NOT focusCanvas()
+  const tdStart = inputSrc.indexOf("textDialog.addEventListener('close'");
+  const tdEnd = inputSrc.indexOf("helpDialog.addEventListener('close'");
+  let tdCloseListener = null;
+  new Function('env', `with (env) {\n${inputSrc.slice(tdStart, tdEnd)}\n}`)({
+    textDialog: { addEventListener: (t, fn) => { if (t === 'close') tdCloseListener = fn; }, open: false },
+    modalText: { kind: 'board-rename', id: 'b1' },
+    textField: { setCustomValidity() {} },
+    CanvasLibrary,
+    focusCanvas: () => { focusCanvasCalls++; },
+  });
+  const priorFocusCount = libSearch.focusCount;
+  const priorCanvasFocus = focusCanvasCalls;
+  tdCloseListener();
+  expect(libSearch.focusCount).toBe(priorFocusCount + 1);
+  expect(focusCanvasCalls).toBe(priorCanvasFocus);
+
+  // Closing when sync-gate is visible keeps background inert
+  syncGate.hidden = false;
+  CanvasLibrary.close();
+  expect(headerBar.inert).toBe(true);
+  expect(mainStage.inert).toBe(true);
+
+  // Reopen & close with sync-gate hidden restores inert = false
+  syncGate.hidden = true;
+  CanvasLibrary.open();
+  CanvasLibrary.close();
+  expect(headerBar.inert).toBe(false);
+  expect(mainStage.inert).toBe(false);
+  expect(layoutPanel.inert).toBe(false);
+  expect(inspectorPanel.inert).toBe(false);
+  expect(viewsPanel.inert).toBe(false);
+
+  // P2 #10 & P2 #8 static HTML/CSS contract checks
+  const htmlSrc = fs.readFileSync(fileURLToPath(new URL('../src/index.html', import.meta.url)), 'utf8');
+  const chromeCss = fs.readFileSync(fileURLToPath(new URL('../src/styles/02-chrome.css', import.meta.url)), 'utf8');
+  const dockCss = fs.readFileSync(fileURLToPath(new URL('../src/styles/04-dock-and-dialogs.css', import.meta.url)), 'utf8');
+  const panelsCss = fs.readFileSync(fileURLToPath(new URL('../src/styles/05-panels.css', import.meta.url)), 'utf8');
+  const libCss = fs.readFileSync(fileURLToPath(new URL('../src/styles/07-board-library.css', import.meta.url)), 'utf8');
+
+  expect(htmlSrc).toContain('board-trigger-icon');
+  expect(htmlSrc).toContain('id="board-archived-tag"');
+  expect(htmlSrc).not.toContain('id="i-folder"');
+  expect(htmlSrc.indexOf('id="sync-alert"')).toBeGreaterThan(htmlSrc.indexOf('</main>'));
+  expect(chromeCss).toContain('.group-dot');
+  expect(chromeCss).not.toContain('.menu-item.is-child');
+  expect(chromeCss).not.toContain('#board-list');
+  expect(dockCss).toMatch(/\.sync-alert\s*\{[^}]*z-index:\s*24/);
+  expect(panelsCss).toContain('#board-toggle > .board-trigger-icon');
+  expect(panelsCss).not.toContain('#board-toggle > .icon:first-child');
+  expect(libCss).toContain('@media (hover: none)');
+  expect(libCss).toContain('z-index: 21');
+  expect(libCss).not.toContain('calc(var(--chrome-top) + 100px)');
 });

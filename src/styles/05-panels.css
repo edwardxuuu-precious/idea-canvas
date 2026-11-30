@@ -450,7 +450,7 @@ button.card-chip:hover, .card-chip.is-sources[aria-expanded="true"], .card-fold:
   .feature-drawer, .inspector-panel, .canvas-views { top: calc(var(--chrome-top) + 42px); right: 10px; width: calc(100vw - 20px); max-height: calc(100dvh - var(--chrome-top) - 156px); }
 }
 @media (max-width: 540px) {
-  .brand, .bar-separator, #board-toggle > .icon:first-child { display: none; }
+  .brand, .bar-separator, #board-toggle > .board-trigger-icon { display: none; }
   .bar-left { gap: 2px; }
   .status { margin-inline: 1px 2px; }
   .board-trigger { padding: 0 5px; gap: 3px; }

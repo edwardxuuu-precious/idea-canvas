@@ -848,20 +848,20 @@ const CanvasViews = (() => {
     return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.36 ? '#0f172a' : '#ffffff';
   }
 
-  function paddedBounds(members) {
+  function paddedBounds(members, { useActiveState = true, folded: foldedIds = null, childrenBy: explicitChildren = null } = {}) {
     if (!members?.length) return null;
-    const folded = new Set(board().settings?.folded || []);
-    const childrenBy = graph()?.children;
+    const folded = new Set(foldedIds ?? (useActiveState ? board().settings?.folded || [] : []));
+    const childrenBy = explicitChildren ?? (useActiveState ? graph()?.children : null);
     let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
     for (const member of members) {
       if (!member) continue;
-      const rect = cardRect(member);
+      const rect = useActiveState ? cardRect(member) : member;
       let left = rect.x;
       let top = rect.y;
       let right = rect.x + rect.w;
       let bottom = rect.y + rect.h;
       if (folded.has(member.id) && childrenBy?.get(member.id)?.length) {
-        const side = cardIndex.get(member.id)?.element?.dataset?.foldSide || 'right';
+        const side = useActiveState ? (cardIndex.get(member.id)?.element?.dataset?.foldSide || 'right') : 'right';
         if (side === 'left') left -= frameMetrics.foldClearance;
         else if (side === 'up') top -= frameMetrics.foldClearance;
         else if (side === 'down') bottom += frameMetrics.foldClearance;
@@ -1329,7 +1329,7 @@ const CanvasViews = (() => {
     mount, open, close, toggle, refresh, reset, isDragging: () => !!dragging, cancelDrag: clearDrag,
     visibility: computeVisibility, expandAll, adoptAsChildren,
     toggleFold, focus, exitFocus, isFocused, ensureVisible, addFrame, selectFrame, renderFrames, revealFromOutline,
-    editFrameName, frameMetrics, frameLabelInk, paddedBounds, frameRect, orderedFrames,
+    editFrameName, frameMetrics, frameLabelInk, paddedBounds, unionBox, frameRect, orderedFrames,
     visibleFrameMembers, resolveFrameResize, resetFrameBoxesForMoved,
     markDropTargets, syncMembershipAfterDrag, removeFrameById: id => {
       if (activeFrame === id) activeFrame = null;

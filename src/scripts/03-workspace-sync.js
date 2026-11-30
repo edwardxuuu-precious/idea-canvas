@@ -70,6 +70,32 @@ const history = new Map();
 const touches = new Map();
 const noSelection = () => ({ kind: 'cards', ids: new Set() });
 const icon = name => '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+function svgIcon(name, className = '') {
+  const el = document.createElementNS(svgNS, 'svg');
+  el.setAttribute('class', className ? `icon ${className}` : 'icon');
+  el.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(svgNS, 'use');
+  use.setAttribute('href', `#i-${name}`);
+  el.append(use);
+  return el;
+}
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  if (props) {
+    for (const [k, v] of Object.entries(props)) {
+      if (v == null) continue;
+      if (k === 'className' || k === 'class') el.className = v;
+      else if (k === 'dataset') { for (const [dk, dv] of Object.entries(v)) if (dv != null) el.dataset[dk] = dv; }
+      else if (k === 'style') { if (typeof v === 'object') Object.assign(el.style, v); else el.style.cssText = v; }
+      else if (k.includes('-') || !(k in el)) el.setAttribute(k, v === true && !k.startsWith('aria-') ? '' : String(v));
+      else el[k] = v;
+    }
+  }
+  for (const child of children.flat()) {
+    if (child != null && child !== false) el.append(child);
+  }
+  return el;
+}
 function createToneSwatch(toneId, large = false) {
   const swatch = document.createElement('span');
   swatch.className = large ? 'tone-swatch is-lg' : 'tone-swatch';
@@ -99,9 +125,7 @@ function createToneOption(spec, { showShortcut = true, checked = false } = {}) {
     kbd.textContent = spec.key;
     btn.append(kbd);
   }
-  const checkWrap = document.createElement('span');
-  checkWrap.innerHTML = '<svg class="icon tone-option-check" aria-hidden="true"><use href="#i-check"/></svg>';
-  btn.append(checkWrap.firstElementChild);
+  btn.append(svgIcon('check', 'tone-option-check'));
   return btn;
 }
 const clamp = (number, low, high) => Math.max(low, Math.min(high, number));
@@ -576,38 +600,15 @@ async function saveConflictCopy() {
     const groupIdMap = JSON.stringify(last.groups || []) !== JSON.stringify(pending.groups || [])
       ? mergeGroups(pending.groups || [])
       : new Map();
-    const validGroupIds = new Set((workspace.groups || []).map(item => item.id));
     unresolved = false;
-    const names = new Set(workspace.boards.map(item => item.name));
-    const localIdMap = new Map(local.map(item => [item.id, CanvasData.uid()]));
-    for (const item of local) {
-      const base = item.name + '（同步草稿）';
-      let name = base;
-      for (let number = 2; names.has(name); number++) name = base + ' ' + number;
-      names.add(name);
-      const copy = structuredClone(item);
-      copy.id = localIdMap.get(item.id);
-      copy.name = name;
-      copy.view = null;
-      if (copy.settings) {
-        copy.settings.parentId = copy.settings.parentId && localIdMap.has(copy.settings.parentId)
-          ? localIdMap.get(copy.settings.parentId) : null;
-        const rawGroupId = copy.settings.groupId;
-        const mappedGroupId = rawGroupId ? (groupIdMap.get(rawGroupId) || rawGroupId) : null;
-        copy.settings.groupId = mappedGroupId && validGroupIds.has(mappedGroupId) ? mappedGroupId : null;
-      }
-      for (const node of copy.nodes || []) {
-        if (node.subBoardId) {
-          if (localIdMap.has(node.subBoardId) && localIdMap.get(node.subBoardId) !== copy.id) {
-            node.subBoardId = localIdMap.get(node.subBoardId);
-          } else {
-            delete node.subBoardId;
-          }
-        }
-      }
-      workspace.boards.push(copy);
-      workspace.activeId = copy.id;
-    }
+    const { remapped } = remapImportedBoards(local, groupIdMap, {
+      fallbackName: '',
+      nameSuffix: '（同步草稿）',
+      conflictName: (base, number) => base + ' ' + number,
+      clone: true,
+      clearView: true,
+    });
+    if (remapped.length) workspace.activeId = remapped.at(-1).id;
     render();
     showBoardView();
     await save();
@@ -823,15 +824,10 @@ function undoRedo(which) {
   focusCanvas();
 }
 
-function stampBoardActivity(target = board()) {
-  if (target?.settings) target.settings.lastOpenedAt = Date.now();
-}
-
 function applyChange(update, options = {}) {
   if (layoutDraft) cancelLayout();
   checkpoint(!!options.view, !!options.themes);
   update();
-  stampBoardActivity();
   render();
   save();
 }
@@ -947,16 +943,7 @@ function cardRect(node) {
 }
 
 function boundsOf(nodes) {
-  if (!nodes.length) return null;
-  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
-  for (const node of nodes) {
-    const { x, y, w, h } = cardRect(node);
-    left = Math.min(left, x);
-    right = Math.max(right, x + w);
-    top = Math.min(top, y);
-    bottom = Math.max(bottom, y + h);
-  }
-  return { left, right, top, bottom, w: right - left, h: bottom - top };
+  return rectBounds(nodes.map(cardRect));
 }
 
 function fitView(options = {}) {

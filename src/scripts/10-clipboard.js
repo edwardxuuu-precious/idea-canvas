@@ -30,6 +30,47 @@ function mergeGroups(incoming) {
   return idMap;
 }
 
+function remapImportedBoards(boards, groupIdMap = new Map(), {
+  fallbackName = '未命名画布',
+  nameSuffix = '',
+  conflictName = (base, index) => `${base} (${index})`,
+  clone = false,
+  clearView = false,
+} = {}) {
+  const validGroupIds = new Set((workspace.groups || []).map(item => item.id));
+  const names = new Set(workspace.boards.map(item => item.name));
+  const idMap = new Map(boards.map(item => [item.id, CanvasData.uid()]));
+  const remapped = [];
+  for (const item of boards) {
+    const base = (item.name || fallbackName) + nameSuffix;
+    let unique = base;
+    for (let index = 2; names.has(unique); index++) unique = conflictName(base, index);
+    names.add(unique);
+    const copy = clone ? structuredClone(item) : item;
+    copy.id = idMap.get(item.id);
+    copy.name = unique;
+    if (clearView) copy.view = null;
+    if (copy.settings) {
+      copy.settings.parentId = copy.settings.parentId && idMap.has(copy.settings.parentId)
+        ? idMap.get(copy.settings.parentId) : null;
+      const rawGroupId = copy.settings.groupId;
+      const mappedGroupId = rawGroupId ? (groupIdMap.get(rawGroupId) || rawGroupId) : null;
+      copy.settings.groupId = mappedGroupId && validGroupIds.has(mappedGroupId) ? mappedGroupId : null;
+    }
+    for (const node of copy.nodes || []) {
+      if (!node.subBoardId) continue;
+      if (idMap.has(node.subBoardId) && idMap.get(node.subBoardId) !== copy.id) {
+        node.subBoardId = idMap.get(node.subBoardId);
+      } else {
+        delete node.subBoardId;
+      }
+    }
+    workspace.boards.push(copy);
+    remapped.push(copy);
+  }
+  return { idMap, remapped };
+}
+
 function formatNodesAsMarkdown(nodeMap, tree, statuses, tags) {
   const statusMap = new Map((statuses || []).map(s => [s.id, s.name]));
   const tagMap = new Map((tags || []).map(t => [t.id, t.name]));
@@ -531,34 +572,7 @@ async function importFile(file) {
     const incoming = CanvasData.parse(await file.text());
     mergeThemes(incoming.themes);
     const groupIdMap = incoming.groups?.length ? mergeGroups(incoming.groups) : new Map();
-    const validGroupIds = new Set((workspace.groups || []).map(item => item.id));
-    const names = new Set(workspace.boards.map(item => item.name));
-    const idMap = new Map(incoming.boards.map(item => [item.id, CanvasData.uid()]));
-    for (const item of incoming.boards) {
-      const base = item.name || '未命名画布';
-      let unique = base;
-      for (let index = 2; names.has(unique); index++) unique = base + ' (' + index + ')';
-      names.add(unique);
-      item.name = unique;
-      item.id = idMap.get(item.id);
-      if (item.settings) {
-        item.settings.parentId = item.settings.parentId && idMap.has(item.settings.parentId)
-          ? idMap.get(item.settings.parentId) : null;
-        const rawGroupId = item.settings.groupId;
-        const mappedGroupId = rawGroupId ? (groupIdMap.get(rawGroupId) || rawGroupId) : null;
-        item.settings.groupId = mappedGroupId && validGroupIds.has(mappedGroupId) ? mappedGroupId : null;
-      }
-      for (const node of item.nodes) {
-        if (node.subBoardId) {
-          if (idMap.has(node.subBoardId) && idMap.get(node.subBoardId) !== item.id) {
-            node.subBoardId = idMap.get(node.subBoardId);
-          } else {
-            delete node.subBoardId;
-          }
-        }
-      }
-      workspace.boards.push(item);
-    }
+    const { idMap } = remapImportedBoards(incoming.boards, groupIdMap);
     invalidateCrossBoardUndo(null, incoming.themes?.length > 0);
     switchBoard(idMap.get(incoming.activeId) || incoming.boards[0].id);
     toast('已导入 ' + incoming.boards.length + ' 张画布');

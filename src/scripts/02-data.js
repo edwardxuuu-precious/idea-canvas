@@ -294,6 +294,9 @@ const CanvasData = (() => {
         item.settings.groupId = null;
       }
     }
+    if (boards.every(item => item.settings.archived)) {
+      boardById.get(value.activeId).settings.archived = false;
+    }
     return { version: 3, activeId: value.activeId, boards, themes, groups };
   }
 
@@ -319,5 +322,5 @@ const CanvasData = (() => {
     return sourceHtml.replace(marker, (match, opening, closing) => opening + snapshot + closing);
   }
 
-  return { tone, GROUP_COLORS, defaultGroups, uid, makeBoard, newAppearance, newSettings, parse, storage, exportHtml };
+  return { tone, GROUP_COLORS, defaultGroups, uid, makeBoard, newAppearance, newSettings, parse, storage, exportHtml, asText, isColor };
 })();

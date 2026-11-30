@@ -1683,7 +1683,7 @@ function activateBoardInPlace(id) {
   closePopover();
   closeSourcePopover();
   workspace.activeId = id;
-  if (typeof CanvasLibrary !== 'undefined') CanvasLibrary.recordRecent(id);
+  if (typeof CanvasOrg !== 'undefined') CanvasOrg.recordRecent(id);
   selection = noSelection();
   worldZoom = 1;
   world.style.zoom = '';
@@ -1711,8 +1711,7 @@ function commitText() {
   textDialog.close();
   if (kind === 'board-new') {
     const next = CanvasData.makeBoard(text);
-    const activeGroupId = id || (typeof CanvasLibrary !== 'undefined' ? CanvasLibrary.newBoardGroupId() : null);
-    if (activeGroupId) next.settings.groupId = activeGroupId;
+    if (id) next.settings.groupId = id;
     next.settings.lastOpenedAt = Date.now();
     workspace.boards.push(next);
     invalidateCrossBoardUndo();
@@ -1723,12 +1722,14 @@ function commitText() {
     const target = (id ? workspace.boards.find(item => item.id === id) : null) || board();
     if (target && target.name !== text) {
       if (target.id === workspace.activeId) checkpoint();
+      else invalidateCrossBoardUndo();
       target.name = text;
       if (target.settings) target.settings.lastOpenedAt = Date.now();
       render();
       save();
     }
-    if (typeof CanvasLibrary === 'undefined' || !CanvasLibrary.isOpen()) focusCanvas();
+    if (typeof CanvasLibrary !== 'undefined' && CanvasLibrary.isOpen()) CanvasLibrary.restoreFocus();
+    else focusCanvas();
     return;
   }
   if (kind === 'edge' && edgeBy(id)?.label !== text) {
@@ -1761,6 +1762,7 @@ function deleteBoard(targetId = null) {
   history.delete(deletedId);
   scrubDeletedBoardFromHistory(deletedId, fallbackParent);
   invalidateCrossBoardUndo();
+  if (typeof CanvasOrg !== 'undefined') CanvasOrg.forgetBoard(deletedId);
   if (typeof CanvasLibrary !== 'undefined') CanvasLibrary.forgetBoard(deletedId);
   const remainingActive = workspace.boards.filter(item => !item.settings?.archived);
   if (wasActive) {
@@ -1797,7 +1799,7 @@ function closePopover() {
   panel.hidden = true;
   toggle.setAttribute('aria-expanded', 'false');
   openPopover = null;
-  if (closingKey === 'boards' && typeof CanvasLibrary !== 'undefined') CanvasLibrary.closePopover();
+  if (closingKey === 'boards' && typeof CanvasBoardMenu !== 'undefined') CanvasBoardMenu.close();
 }
 
 function togglePopover(key, forceOpen = false) {
@@ -1810,7 +1812,7 @@ function togglePopover(key, forceOpen = false) {
   $('#palette-backdrop').hidden = key !== 'search';
   panel.hidden = false;
   toggle.setAttribute('aria-expanded', 'true');
-  if (key === 'boards') CanvasLibrary.openPopover();
+  if (key === 'boards') CanvasBoardMenu.open();
   if (key === 'search') {
     activeMatch = 0;
     renderResults();

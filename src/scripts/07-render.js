@@ -1490,6 +1490,8 @@ function render() {
       groupDot.removeAttribute('title');
     }
   }
+  const archivedTag = $('#board-archived-tag');
+  if (archivedTag) archivedTag.hidden = current.settings?.archived !== true;
   document.title = current.name + ' · 想法画布';
   renderBreadcrumbs();
   $('#sample-hint').hidden = current.id !== 'starter';
@@ -1528,7 +1530,8 @@ function render() {
       positionSourcePopover();
     }
   }
-  if (typeof CanvasLibrary !== 'undefined') CanvasLibrary?.refreshIfOpen?.();
+  if (typeof CanvasBoardMenu !== 'undefined') CanvasBoardMenu.refresh();
+  if (typeof CanvasLibrary !== 'undefined') CanvasLibrary.refreshIfOpen();
 }
 
 function scheduleMap() {
@@ -1571,58 +1574,39 @@ function rectBounds(items) {
   return count ? { left, right, top, bottom, w: right - left, h: bottom - top } : null;
 }
 
-function boardPreviewMeta(targetBoard) {
-  const nodes = targetBoard.nodes || [];
-  const edges = targetBoard.edges || [];
-  const byId = new Map(nodes.map(node => [node.id, node]));
-  const children = new Map();
-  const hasParent = new Set();
-  for (const edge of edges) {
-    if (edge.kind !== 'branch' || !byId.has(edge.from) || !byId.has(edge.to) || hasParent.has(edge.to)) continue;
-    hasParent.add(edge.to);
-    if (!children.has(edge.from)) children.set(edge.from, []);
-    children.get(edge.from).push(edge.to);
-  }
+function boardPreviewMeta(targetBoard, nodeMap = null, tree = null) {
+  const nodes = nodeMap || new Map((targetBoard.nodes || []).map(node => [node.id, node]));
+  const resolvedTree = tree || CanvasLayout.tree(targetBoard.nodes || [], targetBoard.edges || []);
   const depths = new Map();
   const branchColors = new Map();
-  const queue = [];
-  for (const node of nodes) {
-    if (hasParent.has(node.id)) continue;
-    depths.set(node.id, 0);
-    if (node.branchStyle?.color) branchColors.set(node.id, node.branchStyle.color);
-    queue.push([node.id, 0]);
-  }
-  while (queue.length) {
-    const [id, depth] = queue.shift();
-    const inherited = branchColors.get(id);
-    for (const childId of children.get(id) || []) {
-      if (depths.has(childId)) continue;
-      depths.set(childId, depth + 1);
-      const childColor = byId.get(childId)?.branchStyle?.color || inherited;
-      if (childColor) branchColors.set(childId, childColor);
-      queue.push([childId, depth + 1]);
+  const queue = resolvedTree.roots.map(id => [id, 0]);
+  for (const id of resolvedTree.roots) depths.set(id, 0);
+  for (let head = 0; head < queue.length; head++) {
+    const [id, depth] = queue[head];
+    const parentId = resolvedTree.parent.get(id);
+    const color = nodes.get(id)?.branchStyle?.color || (parentId ? branchColors.get(parentId) : undefined);
+    if (color) branchColors.set(id, color);
+    for (const childId of resolvedTree.children.get(id) || []) {
+      if (!depths.has(childId)) {
+        depths.set(childId, depth + 1);
+        queue.push([childId, depth + 1]);
+      }
     }
   }
-  return { depths, branchColors };
+  return { tree: resolvedTree, depths, branchColors };
 }
 
-function boardPreviewFrames(targetBoard, nodeMap) {
+function boardPreviewFrames(targetBoard, nodeMap, tree) {
   const frames = targetBoard.settings?.frames || [];
   if (!frames.length) return [];
+  const folded = targetBoard.settings?.folded;
   const entries = [];
   for (const frame of frames) {
     const members = (frame.members || []).map(id => nodeMap.get(id)).filter(Boolean);
-    const memberBox = members.length ? CanvasViews.paddedBounds(members) : null;
-    let box = frame.box || null;
-    if (box && memberBox) {
-      const left = Math.min(box.x, memberBox.x);
-      const top = Math.min(box.y, memberBox.y);
-      const right = Math.max(box.x + box.w, memberBox.x + memberBox.w);
-      const bottom = Math.max(box.y + box.h, memberBox.y + memberBox.h);
-      box = { x: left, y: top, w: right - left, h: bottom - top };
-    } else if (!box) {
-      box = memberBox;
-    }
+    const memberBox = members.length
+      ? CanvasViews.paddedBounds(members, { useActiveState: false, folded, childrenBy: tree?.children })
+      : null;
+    const box = CanvasViews.unionBox(frame.box || null, memberBox);
     if (box) entries.push({ frame, box });
   }
   return CanvasViews.orderedFrames(entries);
@@ -1783,10 +1767,10 @@ function paintBoardScene(ctx, targetBoard, {
   return display;
 }
 
-function paintBoardPreview(canvasEl, targetBoard, { width = 220, height = 138, highlightSelection = false } = {}) {
+function paintBoardPreview(canvasEl, targetBoard, { width = 220, height = 138 } = {}) {
   if (!canvasEl || !targetBoard) return null;
-  const w = Math.max(1, width || canvasEl.clientWidth || 220);
-  const h = Math.max(1, height || canvasEl.clientHeight || 138);
+  const w = Math.max(1, width);
+  const h = Math.max(1, height);
   const density = Math.min(window.devicePixelRatio || 1, 2);
   canvasEl.width = Math.round(w * density);
   canvasEl.height = Math.round(h * density);
@@ -1796,11 +1780,13 @@ function paintBoardPreview(canvasEl, targetBoard, { width = 220, height = 138, h
   ctx.clearRect(0, 0, w, h);
 
   const nodes = new Map((targetBoard.nodes || []).map(node => [node.id, node]));
-  const frameBoxes = boardPreviewFrames(targetBoard, nodes);
-  const bounds = rectBounds([...nodes.values(), ...frameBoxes.map(({ box }) => box)]);
   const isCurrent = targetBoard === board();
-  const meta = isCurrent ? null : boardPreviewMeta(targetBoard);
-  const selectedSet = highlightSelection && isCurrent && selection.kind === 'cards' ? selection.ids : null;
+  const tree = isCurrent && typeof hierarchy !== 'undefined' && hierarchy
+    ? hierarchy
+    : CanvasLayout.tree(targetBoard.nodes || [], targetBoard.edges || []);
+  const frameBoxes = boardPreviewFrames(targetBoard, nodes, tree);
+  const bounds = rectBounds([...nodes.values(), ...frameBoxes.map(({ box }) => box)]);
+  const meta = isCurrent ? null : boardPreviewMeta(targetBoard, nodes, tree);
 
   return paintBoardScene(ctx, targetBoard, {
     width: w,
@@ -1808,7 +1794,6 @@ function paintBoardPreview(canvasEl, targetBoard, { width = 220, height = 138, h
     nodes,
     frameBoxes,
     bounds,
-    selectedSet,
     depthOf: id => (isCurrent ? nodeDepths.get(id) : meta.depths.get(id)) ?? 0,
     branchColorOf: id => isCurrent ? inheritedBranches.get(id)?.color : meta.branchColors.get(id),
     fillBackground: true,

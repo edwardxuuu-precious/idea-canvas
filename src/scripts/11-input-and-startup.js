@@ -716,16 +716,15 @@ const action = {
   },
   'extract-subboard': extractToSubBoard,
   'copy-markdown': copySelectionAsMarkdown,
-  'board-new': sourceEl => {
-    const groupId = sourceEl?.closest?.('#board-menu, #board-library') ? CanvasLibrary.currentGroupId() : null;
-    openText('board-new', '', groupId);
-  },
+  'board-new': () => openText('board-new'),
+  'board-new-from-menu': () => openText('board-new', '', CanvasBoardMenu.currentGroupId()),
+  'board-new-from-library': () => openText('board-new', '', CanvasLibrary.currentGroupId()),
   'board-rename': () => openText('board-rename', board().name, board().id),
   'board-delete': () => deleteBoard(),
   'board-library': () => CanvasLibrary.toggle(),
   'board-library-from-menu': () => CanvasLibrary.openFromMenu(),
-  'board-pin': () => CanvasLibrary.togglePin(board().id),
-  'board-archive': () => CanvasLibrary.toggleArchive(board().id, { switchWhenActive: true }),
+  'board-pin': () => CanvasOrg.togglePin(board().id),
+  'board-archive': () => CanvasOrg.toggleArchive(board().id, { switchWhenActive: true }),
   'edit-selected': editSelection,
   'branch-selected': () => addBranch(),
   duplicate: duplicateSelected,
@@ -760,13 +759,13 @@ const action = {
 
 const layoutSafeActions = new Set(['arrange', 'fit', 'zoom-in', 'zoom-out', 'zoom-reset', 'toggle-map']);
 
-function runAction(name, run = action[name], sourceEl = null) {
+function runAction(name, run = action[name]) {
   hideGlancePreview();
   if (inlineEdit && name !== 'undo' && name !== 'redo' && name !== 'new-card') finishInline({ keepFocus: true });
   if (layoutDraft && !layoutSafeActions.has(name)) cancelLayout();
   if (openPopover && !['boards', 'files', 'search'].includes(name)) closePopover();
   if (openSelectionSubPopover && !['tone-menu', 'align-menu', 'selection-more'].includes(name)) closeSelectionSubPopovers();
-  run(sourceEl);
+  run();
 }
 
 function setNodesTone(nodes, toneId) {
@@ -953,7 +952,7 @@ document.addEventListener('click', async event => {
   }
   const button = event.target.closest('button');
   if (button?.dataset.action) {
-    runAction(button.dataset.action, undefined, button);
+    runAction(button.dataset.action);
     return;
   }
   if (openSelectionSubPopover && !selectionSubPopovers[openSelectionSubPopover].panel.contains(event.target)) {
@@ -1159,9 +1158,7 @@ document.addEventListener('keydown', event => {
     if (gesture) return;
     event.preventDefault();
     closeContextMenu();
-    closeSelectionSubPopovers();
-    if (inlineEdit) finishInline({ keepFocus: true });
-    CanvasLibrary.toggle();
+    runAction('board-library');
     return;
   }
   if (CanvasLibrary?.isOpen?.()) {
@@ -1256,7 +1253,7 @@ document.addEventListener('keydown', event => {
     focusCanvas();
     return;
   }
-  if (layoutDraft || !contextMenu.hidden || isTextInputEl(event.target)) return;
+  if (openPopover || layoutDraft || !contextMenu.hidden || isTextInputEl(event.target)) return;
   if (mod) {
     if (key === 'z') {
       event.preventDefault();
@@ -1647,7 +1644,8 @@ textDialog.addEventListener('close', () => {
   if (textDialog.open) return;
   modalText = null;
   textField.setCustomValidity('');
-  if (!CanvasLibrary?.isOpen?.()) focusCanvas();
+  if (CanvasLibrary?.isOpen?.()) CanvasLibrary.restoreFocus();
+  else focusCanvas();
 });
 helpDialog.addEventListener('close', () => {
   if (!helpDialog.open) focusCanvas();
@@ -1656,6 +1654,7 @@ helpDialog.addEventListener('close', () => {
 mountLayout();
 CanvasInspector.mount();
 CanvasViews.mount();
+CanvasBoardMenu.mount();
 CanvasLibrary.mount();
 render();
 showBoardView();

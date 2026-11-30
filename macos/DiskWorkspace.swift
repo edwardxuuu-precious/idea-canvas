@@ -135,6 +135,7 @@ private struct DiskSnapshot {
         let activeId: String
         let boards: [Board]
         let themes: CanvasJSON?
+        let groups: CanvasJSON?
     }
 
     let bytes: Data
@@ -608,7 +609,9 @@ private struct DiskSnapshot {
     func sameContent(as other: DiskSnapshot) -> Bool {
         let boards = workspace.boards
         let previous = other.workspace.boards
-        return workspace.themes == other.workspace.themes && boards.count == previous.count &&
+        return workspace.themes == other.workspace.themes &&
+            workspace.groups == other.workspace.groups &&
+            boards.count == previous.count &&
             zip(boards, previous).allSatisfy { $0.sameContent(as: $1) }
     }
 

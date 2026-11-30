@@ -1179,3 +1179,128 @@ test('Stateful randomized fuzz suite (200 ops): every mutated workspace stays va
     }
   }
 });
+
+test('Swift DiskWorkspace and MCP validateWorkspace parity for groups and board organization metadata', () => {
+  // Note: 3-way CanvasData.parse(...).groups assertions should be added here once frontend 02-data.js merges.
+  const makeOrgWorkspace = ({ groups, boardSettings } = {}) => {
+    const ws = makeBaseWorkspace();
+    if (groups !== undefined) ws.groups = groups;
+    if (boardSettings !== undefined) {
+      ws.boards[0].settings = { ...ws.boards[0].settings, ...boardSettings };
+    }
+    return ws;
+  };
+
+  // 1. Verbatim persistence & initial reload with groups + groupId/pinned/archived/lastOpenedAt
+  const orgRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-sw-org-'));
+  try {
+    const wsFull = makeOrgWorkspace({
+      groups: [{ id: 'g1', name: '工作组', color: '#0f766e' }],
+      boardSettings: { groupId: 'g1', pinned: true, archived: false, lastOpenedAt: 1732924800000 },
+    });
+    const fullJson = JSON.stringify(wsFull, null, 2);
+    expect(() => validateWorkspace(wsFull)).not.toThrow();
+
+    const json1Path = path.join(orgRoot, 'step1.json');
+    const dataRoot = path.join(orgRoot, 'data');
+    fs.mkdirSync(dataRoot, { mode: 0o700 });
+    fs.writeFileSync(json1Path, fullJson, 'utf8');
+    expect(execFileSync(swiftBin, ['validate', dataRoot, json1Path], { encoding: 'utf8' }).trim()).toBe('OK');
+
+    const diskPath = path.join(dataRoot, '画布数据.json');
+    const backupDir = path.join(dataRoot, '历史备份');
+    expect(fs.readFileSync(diskPath, 'utf8')).toBe(fullJson);
+    expect(execFileSync(swiftBin, ['initial', dataRoot], { encoding: 'utf8' }).trim()).toBe('LOADED');
+    expect(fs.readdirSync(backupDir)).toEqual([]);
+
+    // 2. View-only change keeps sameContent == true (no daily backup created)
+    const wsViewOnly = makeOrgWorkspace({
+      groups: [{ id: 'g1', name: '工作组', color: '#0f766e' }],
+      boardSettings: { groupId: 'g1', pinned: true, archived: false, lastOpenedAt: 1732924800000 },
+    });
+    wsViewOnly.boards[0].view = { x: 180, y: -90, scale: 1.5 };
+    const viewOnlyJson = JSON.stringify(wsViewOnly, null, 2);
+    const json2Path = path.join(orgRoot, 'step2.json');
+    fs.writeFileSync(json2Path, viewOnlyJson, 'utf8');
+    expect(execFileSync(swiftBin, ['validate', dataRoot, json2Path], { encoding: 'utf8' }).trim()).toBe('OK');
+    expect(fs.readdirSync(backupDir)).toEqual([]);
+
+    // 3. Mutating groups distinguishes sameContent == false (writes daily backup of previous snapshot)
+    const wsGroupRenamed = makeOrgWorkspace({
+      groups: [{ id: 'g1', name: '项目组', color: '#0f766e' }],
+      boardSettings: { groupId: 'g1', pinned: true, archived: false, lastOpenedAt: 1732924800000 },
+    });
+    wsGroupRenamed.boards[0].view = { x: 180, y: -90, scale: 1.5 };
+    const renamedJson = JSON.stringify(wsGroupRenamed, null, 2);
+    const json3Path = path.join(orgRoot, 'step3.json');
+    fs.writeFileSync(json3Path, renamedJson, 'utf8');
+    expect(execFileSync(swiftBin, ['validate', dataRoot, json3Path], { encoding: 'utf8' }).trim()).toBe('OK');
+    const backups = fs.readdirSync(backupDir);
+    expect(backups.some((f) => f.startsWith('每日-'))).toBe(true);
+    expect(fs.readFileSync(diskPath, 'utf8')).toBe(renamedJson);
+  } finally {
+    fs.rmSync(orgRoot, { recursive: true, force: true });
+  }
+
+  // 4. Adding a group from groups: [] triggers sameContent == false in Swift DiskWorkspace
+  const addRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-sw-org-add-'));
+  try {
+    const dataRoot = path.join(addRoot, 'data');
+    fs.mkdirSync(dataRoot, { mode: 0o700 });
+    const p1 = path.join(addRoot, 'empty-groups.json');
+    const p2 = path.join(addRoot, 'one-group.json');
+    fs.writeFileSync(p1, JSON.stringify(makeOrgWorkspace({ groups: [] })), 'utf8');
+    fs.writeFileSync(
+      p2,
+      JSON.stringify(makeOrgWorkspace({ groups: [{ id: 'g2', name: '新增组', color: '#397aa8' }] })),
+      'utf8',
+    );
+    expect(execFileSync(swiftBin, ['validate', dataRoot, p1], { encoding: 'utf8' }).trim()).toBe('OK');
+    expect(fs.readdirSync(path.join(dataRoot, '历史备份'))).toEqual([]);
+    expect(execFileSync(swiftBin, ['validate', dataRoot, p2], { encoding: 'utf8' }).trim()).toBe('OK');
+    expect(fs.readdirSync(path.join(dataRoot, '历史备份')).some((f) => f.startsWith('每日-'))).toBe(true);
+  } finally {
+    fs.rmSync(addRoot, { recursive: true, force: true });
+  }
+
+  // 5. Board settings org metadata (groupId / pinned / archived / lastOpenedAt) triggers sameContent == false
+  const settingsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-sw-org-settings-'));
+  try {
+    const dataRoot = path.join(settingsRoot, 'data');
+    fs.mkdirSync(dataRoot, { mode: 0o700 });
+    const p1 = path.join(settingsRoot, 's1.json');
+    const p2 = path.join(settingsRoot, 's2.json');
+    fs.writeFileSync(
+      p1,
+      JSON.stringify(makeOrgWorkspace({ groups: [], boardSettings: { groupId: null, pinned: false, archived: false, lastOpenedAt: 100 } })),
+      'utf8',
+    );
+    fs.writeFileSync(
+      p2,
+      JSON.stringify(makeOrgWorkspace({ groups: [], boardSettings: { groupId: null, pinned: true, archived: false, lastOpenedAt: 100 } })),
+      'utf8',
+    );
+    expect(execFileSync(swiftBin, ['validate', dataRoot, p1], { encoding: 'utf8' }).trim()).toBe('OK');
+    expect(fs.readdirSync(path.join(dataRoot, '历史备份'))).toEqual([]);
+    expect(execFileSync(swiftBin, ['validate', dataRoot, p2], { encoding: 'utf8' }).trim()).toBe('OK');
+    expect(fs.readdirSync(path.join(dataRoot, '历史备份')).some((f) => f.startsWith('每日-'))).toBe(true);
+  } finally {
+    fs.rmSync(settingsRoot, { recursive: true, force: true });
+  }
+
+  // 6. Legacy omitted groups, groups: null, and lone-surrogate rejection parity across Swift and MCP
+  const wsLegacy = makeOrgWorkspace();
+  delete wsLegacy.groups;
+  expect(() => validateWorkspace(wsLegacy)).not.toThrow();
+  expect(runSwiftValidate(JSON.stringify(wsLegacy)).ok).toBe(true);
+
+  const wsNullGroups = makeOrgWorkspace({ groups: null, boardSettings: { groupId: null } });
+  expect(() => validateWorkspace(wsNullGroups)).not.toThrow();
+  expect(runSwiftValidate(JSON.stringify(wsNullGroups)).ok).toBe(true);
+
+  const wsLoneGroup = makeOrgWorkspace({
+    groups: [{ id: 'g1', name: 'bad-' + '\uD83D', color: '#0f766e' }],
+  });
+  expect(() => validateWorkspace(wsLoneGroup)).toThrow(/代理字符/);
+  expect(runSwiftValidate(JSON.stringify(wsLoneGroup)).ok).toBe(false);
+});

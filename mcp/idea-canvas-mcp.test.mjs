@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { canonicalJSON, estimateCardHeight, handleRpcMessage, makeRichBody, readLocalApiToken, runTool, validateWorkspace } from './idea-canvas-mcp.mjs';
+import { TOOLS, canonicalJSON, estimateCardHeight, handleRpcMessage, makeRichBody, readLocalApiToken, runTool, sameWorkspaceContent, saveWorkspace, validateWorkspace } from './idea-canvas-mcp.mjs';
 
 const mcpEntry = fileURLToPath(new URL('./idea-canvas-mcp.mjs', import.meta.url));
 
@@ -2659,3 +2659,292 @@ test('R16-M1 & R16-F3: chunked LSP header without post-colon whitespace frames c
     fs.rmSync(cfg.dataDir, { recursive: true, force: true });
   }
 }, 15000);
+
+test('board groups and organization metadata: TOOLS schema, canvas_list_boards, and canvas_create_board', async () => {
+  expect(TOOLS.length).toBe(8);
+  const createTool = TOOLS.find((t) => t.name === 'canvas_create_board');
+  expect(createTool.inputSchema.required).toEqual(['name']);
+  expect(createTool.inputSchema.additionalProperties).toBe(false);
+  expect(createTool.inputSchema.properties.groupId).toBeTruthy();
+  expect(createTool.inputSchema.properties.pinned).toBeTruthy();
+
+  const cfg = makeTempEnv();
+  try {
+    // Empty workspace returns groups: [] and boards: []
+    const emptyList = await runTool('canvas_list_boards', {}, cfg);
+    expect(emptyList).toEqual({ mode: 'offline', activeId: null, groups: [], boards: [] });
+
+    // Unknown groupId on empty workspace rejects cleanly
+    await expect(
+      runTool('canvas_create_board', { name: '无分组', boardId: 'b-missing-grp', groupId: 'no-such-group' }, cfg),
+    ).rejects.toThrow(/找不到指定分组/);
+
+    // Invalid groupId or non-boolean pinned rejects at boundary
+    await expect(
+      runTool('canvas_create_board', { name: '非法分组', boardId: 'b-bad-grp', groupId: 'bad group!' }, cfg),
+    ).rejects.toThrow(/无效 groupId/);
+    await expect(
+      runTool('canvas_create_board', { name: '非法分组类型', boardId: 'b-bad-grp-num', groupId: 123 }, cfg),
+    ).rejects.toThrow(/无效 groupId/);
+    await expect(
+      runTool('canvas_create_board', { name: '非法置顶', boardId: 'b-bad-pin', pinned: 'yes' }, cfg),
+    ).rejects.toThrow(/pinned 必须是布尔值/);
+
+    // First board creation initializes groups: [] alongside themes: [] and default org settings
+    const tBefore = Date.now();
+    const first = await runTool('canvas_create_board', { name: '默认画布', boardId: 'b-default' }, cfg);
+    expect(first.groupId).toBeNull();
+    expect(first.pinned).toBe(false);
+
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    const disk1 = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    expect(disk1.themes).toEqual([]);
+    expect(disk1.groups).toEqual([]);
+    expect(disk1.boards[0].settings.groupId).toBeNull();
+    expect(disk1.boards[0].settings.pinned).toBe(false);
+    expect(disk1.boards[0].settings.archived).toBe(false);
+    expect(Number.isInteger(disk1.boards[0].settings.lastOpenedAt)).toBe(true);
+    expect(disk1.boards[0].settings.lastOpenedAt).toBeGreaterThanOrEqual(tBefore);
+
+    // Seed workspace groups plus an archived child board and a legacy board without org metadata
+    disk1.groups = [
+      { id: 'g-work', name: '工作', color: '#0f766e' },
+      { id: 'g-archive', name: '资料', color: '#397aa8' },
+    ];
+    disk1.boards.push({
+      id: 'b-child-archived',
+      name: '归档子画布',
+      view: null,
+      nodes: [{ id: 'home', x: 0, y: 0, w: 220, h: 100, tone: 'topic', title: '子根', body: '', order: 0 }],
+      edges: [],
+      settings: {
+        parentId: 'b-default',
+        groupId: 'g-archive',
+        pinned: false,
+        archived: true,
+        lastOpenedAt: 1700000000,
+      },
+    });
+    disk1.boards.push({
+      id: 'b-legacy',
+      name: '历史画布',
+      view: null,
+      nodes: [{ id: 'home', x: 0, y: 0, w: 220, h: 100, tone: 'topic', title: '旧根', body: '', order: 0 }],
+      edges: [],
+    });
+    fs.writeFileSync(dataPath, JSON.stringify(disk1, null, 2));
+
+    // Create grouped & pinned board
+    const grouped = await runTool(
+      'canvas_create_board',
+      { name: '项目看板', boardId: 'b-grouped', groupId: 'g-work', pinned: true, makeActive: false },
+      cfg,
+    );
+    expect(grouped.groupId).toBe('g-work');
+    expect(grouped.pinned).toBe(true);
+    expect(grouped.activeId).toBe('b-default');
+
+    // Create board with explicit null groupId
+    await runTool('canvas_create_board', { name: '未分组板', boardId: 'b-unassigned', groupId: null }, cfg);
+
+    // Unknown groupId against populated workspace rejects
+    await expect(
+      runTool('canvas_create_board', { name: '坏引用', boardId: 'b-nope', groupId: 'g-nonexistent' }, cfg),
+    ).rejects.toThrow(/找不到指定分组/);
+
+    const listed = await runTool('canvas_list_boards', {}, cfg);
+    expect(listed.groups).toEqual(disk1.groups);
+    const byId = Object.fromEntries(listed.boards.map((b) => [b.id, b]));
+    expect(byId['b-default']).toMatchObject({
+      isActive: false,
+      groupId: null,
+      pinned: false,
+      archived: false,
+      parentId: null,
+    });
+    expect(byId['b-child-archived']).toMatchObject({
+      groupId: 'g-archive',
+      pinned: false,
+      archived: true,
+      parentId: 'b-default',
+    });
+    expect(byId['b-legacy']).toMatchObject({
+      groupId: null,
+      pinned: false,
+      archived: false,
+      parentId: null,
+    });
+    expect(byId['b-grouped']).toMatchObject({
+      groupId: 'g-work',
+      pinned: true,
+      archived: false,
+      parentId: null,
+    });
+    expect(byId['b-unassigned']).toMatchObject({
+      isActive: true,
+      groupId: null,
+      pinned: false,
+      archived: false,
+      parentId: null,
+    });
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('sameWorkspaceContent and offlineWrite detect groups changes and normalize undefined/null/[] consistently', async () => {
+  const baseBoard = {
+    id: 'b1',
+    name: '主画布',
+    view: null,
+    nodes: [{ id: 'home', x: 0, y: 0, w: 220, h: 100, tone: 'topic', title: '根', body: '', order: 0 }],
+    edges: [],
+    settings: { groupId: null, pinned: false, archived: false, lastOpenedAt: 1000 },
+  };
+  const wsOmitted = { version: 3, activeId: 'b1', boards: [structuredClone(baseBoard)] };
+  const wsEmptyArrays = { version: 3, activeId: 'b1', boards: [structuredClone(baseBoard)], themes: [], groups: [] };
+  const wsNullArrays = { version: 3, activeId: 'b1', boards: [structuredClone(baseBoard)], themes: null, groups: null };
+  const wsWithGroup = {
+    version: 3,
+    activeId: 'b1',
+    boards: [structuredClone(baseBoard)],
+    themes: [],
+    groups: [{ id: 'g1', name: '工作', color: '#0f766e' }],
+  };
+  const wsWithGroupReorderedKeys = {
+    version: 3,
+    activeId: 'b1',
+    boards: [structuredClone(baseBoard)],
+    themes: [],
+    groups: [{ color: '#0f766e', name: '工作', id: 'g1' }],
+  };
+  const wsWithRenamedGroup = {
+    version: 3,
+    activeId: 'b1',
+    boards: [structuredClone(baseBoard)],
+    themes: [],
+    groups: [{ id: 'g1', name: '研发', color: '#0f766e' }],
+  };
+
+  expect(sameWorkspaceContent(wsOmitted, wsEmptyArrays)).toBe(true);
+  expect(sameWorkspaceContent(wsNullArrays, wsEmptyArrays)).toBe(true);
+  expect(sameWorkspaceContent(wsEmptyArrays, wsWithGroup)).toBe(false);
+  expect(sameWorkspaceContent(wsOmitted, wsWithGroup)).toBe(false);
+  expect(sameWorkspaceContent(wsWithGroup, wsWithGroupReorderedKeys)).toBe(true);
+  expect(sameWorkspaceContent(wsWithGroup, wsWithRenamedGroup)).toBe(false);
+
+  const cfg = makeTempEnv();
+  try {
+    const backupDir = path.join(cfg.dataDir, '历史备份');
+    const s1 = await saveWorkspace(cfg, 'empty', wsOmitted);
+    expect(fs.readdirSync(backupDir)).toEqual([]);
+
+    // Adding empty themes: [] / groups: [] on top of omitted is treated as same_content (no spurious backup)
+    const s2 = await saveWorkspace(cfg, s1.revision, wsEmptyArrays);
+    expect(fs.readdirSync(backupDir)).toEqual([]);
+
+    // Changing groups from [] to null is also same_content (no spurious backup)
+    const s3 = await saveWorkspace(cfg, s2.revision, wsNullArrays);
+    expect(fs.readdirSync(backupDir)).toEqual([]);
+
+    // Adding an actual group MUST NOT be treated as no-op: writes daily backup + persists groups atomically
+    const s4 = await saveWorkspace(cfg, s3.revision, wsWithGroup);
+    const backupsAfterAdd = fs.readdirSync(backupDir);
+    expect(backupsAfterAdd.some((f) => f.startsWith('每日-'))).toBe(true);
+    const disk4 = JSON.parse(fs.readFileSync(path.join(cfg.dataDir, '画布数据.json'), 'utf8'));
+    expect(disk4.groups).toEqual([{ id: 'g1', name: '工作', color: '#0f766e' }]);
+
+    // Renaming a group is also persisted and retained across subsequent card edits
+    await saveWorkspace(cfg, s4.revision, wsWithRenamedGroup);
+    await runTool('canvas_upsert_cards', { boardId: 'b1', cards: [{ id: 'c1', parentId: 'home', title: '子卡' }] }, cfg);
+    const diskFinal = JSON.parse(fs.readFileSync(path.join(cfg.dataDir, '画布数据.json'), 'utf8'));
+    expect(diskFinal.groups).toEqual([{ id: 'g1', name: '研发', color: '#0f766e' }]);
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('canvas_sync_mirror push preserves app-side groups and board groupId/pinned/archived when omitted by single-board mirror', async () => {
+  const cfg = makeTempEnv();
+  try {
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    const ws = {
+      version: 3,
+      activeId: 'sync-b1',
+      groups: [{ id: 'g-prod', name: '产品', color: '#0f766e' }],
+      themes: [],
+      boards: [
+        {
+          id: 'sync-b1',
+          name: '项目画布',
+          view: { x: 40, y: 20, scale: 1.2 },
+          nodes: [{ id: 'home', x: 0, y: 0, w: 260, h: 100, tone: 'topic', title: '初始标题', body: '', order: 0 }],
+          edges: [],
+          settings: {
+            layout: { mode: 'double', nodeGap: 24, levelGap: 76, rootId: 'home', rows: 'status', columns: 'tone' },
+            guides: [],
+            statuses: [],
+            tags: [],
+            folded: [],
+            singleBranch: false,
+            detail: 'full',
+            frames: [],
+            groupId: 'g-prod',
+            pinned: true,
+            archived: true,
+            lastOpenedAt: 1700001234,
+          },
+        },
+      ],
+    };
+    fs.writeFileSync(dataPath, JSON.stringify(ws, null, 2));
+
+    const mirrorPath = path.join(cfg.dataDir, 'project.canvas.json');
+    fs.writeFileSync(
+      mirrorPath,
+      JSON.stringify({ version: 3, activeId: 'sync-b1', boards: [ws.boards[0]], themes: [] }, null, 2),
+    );
+    const pulled = await runTool('canvas_sync_mirror', { mirrorPath, direction: 'pull' }, cfg);
+    expect(pulled.alignment).toBe('same');
+    const pulledMirror = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
+    expect(pulledMirror.groups).toBeUndefined();
+    expect(pulledMirror.themes).toEqual([]);
+
+    // Simulate editing the portable mirror and stripping local org fields from mirrorBoard.settings
+    pulledMirror.boards[0].nodes[0].title = '镜像更新标题1';
+    delete pulledMirror.boards[0].settings.groupId;
+    delete pulledMirror.boards[0].settings.pinned;
+    delete pulledMirror.boards[0].settings.archived;
+    fs.writeFileSync(mirrorPath, JSON.stringify(pulledMirror, null, 2));
+
+    const push1 = await runTool('canvas_sync_mirror', { mirrorPath, direction: 'push' }, cfg);
+    expect(push1.synced).toBe(true);
+    const diskAfterPush1 = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    expect(diskAfterPush1.groups).toEqual([{ id: 'g-prod', name: '产品', color: '#0f766e' }]);
+    expect(diskAfterPush1.boards[0].nodes[0].title).toBe('镜像更新标题1');
+    expect(diskAfterPush1.boards[0].view).toEqual({ x: 40, y: 20, scale: 1.2 });
+    expect(diskAfterPush1.boards[0].settings.groupId).toBe('g-prod');
+    expect(diskAfterPush1.boards[0].settings.pinned).toBe(true);
+    expect(diskAfterPush1.boards[0].settings.archived).toBe(true);
+
+    const checkAfterPush1 = await runTool('canvas_sync_mirror', { mirrorPath, direction: 'check' }, cfg);
+    expect(checkAfterPush1.alignment).toBe('same');
+
+    // Simulate pushing a minimal mirror that omits mirrorBoard.settings completely
+    const mirrorNoSettings = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
+    mirrorNoSettings.boards[0].nodes[0].title = '镜像更新标题2';
+    delete mirrorNoSettings.boards[0].settings;
+    fs.writeFileSync(mirrorPath, JSON.stringify(mirrorNoSettings, null, 2));
+
+    const push2 = await runTool('canvas_sync_mirror', { mirrorPath, direction: 'push' }, cfg);
+    expect(push2.synced).toBe(true);
+    const diskAfterPush2 = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    expect(diskAfterPush2.groups).toEqual([{ id: 'g-prod', name: '产品', color: '#0f766e' }]);
+    expect(diskAfterPush2.boards[0].nodes[0].title).toBe('镜像更新标题2');
+    expect(diskAfterPush2.boards[0].settings.groupId).toBe('g-prod');
+    expect(diskAfterPush2.boards[0].settings.pinned).toBe(true);
+    expect(diskAfterPush2.boards[0].settings.archived).toBe(true);
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+});

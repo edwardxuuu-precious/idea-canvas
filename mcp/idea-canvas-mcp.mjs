@@ -1084,9 +1084,10 @@ function checkDirectoryLock(dataDir) {
   return out === 'LOCKED';
 }
 
-function sameWorkspaceContent(a, b) {
+export function sameWorkspaceContent(a, b) {
   if (!a || !b) return false;
   if (canonicalJSON(a.themes ?? []) !== canonicalJSON(b.themes ?? [])) return false;
+  if (canonicalJSON(a.groups ?? []) !== canonicalJSON(b.groups ?? [])) return false;
   if (a.boards.length !== b.boards.length) return false;
   return a.boards.every((ba, i) => {
     const bb = b.boards[i];
@@ -1171,9 +1172,12 @@ function offlineWrite(dataDir, nextJson, expectedRevision) {
     '        raise',
     'def board_content(b):',
     '    return (b.get("id"), b.get("name"), b.get("nodes"), b.get("edges"), b.get("settings"))',
+    'def _norm_list(obj, key):',
+    '    val = obj.get(key)',
+    '    return [] if val is None else val',
     'def same_content(a, b):',
     '    ab, bb = a.get("boards", []), b.get("boards", [])',
-    '    if a.get("themes") != b.get("themes") or len(ab) != len(bb): return False',
+    '    if _norm_list(a, "themes") != _norm_list(b, "themes") or _norm_list(a, "groups") != _norm_list(b, "groups") or len(ab) != len(bb): return False',
     '    return all(board_content(x) == board_content(y) for x, y in zip(ab, bb))',
     'def deletes_content(nxt, old):',
     '    cur = {b.get("id"): b for b in nxt.get("boards", [])}',
@@ -1565,6 +1569,10 @@ function defaultSettings(rootId = 'home') {
     singleBranch: false,
     detail: 'full',
     frames: [],
+    groupId: null,
+    pinned: false,
+    archived: false,
+    lastOpenedAt: Date.now(),
   };
 }
 
@@ -1620,11 +1628,12 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
 
     case 'canvas_list_boards': {
       const state = await loadWorkspace(cfg);
-      if (!state.space) return { mode: state.mode, activeId: null, boards: [] };
+      if (!state.space) return { mode: state.mode, activeId: null, groups: [], boards: [] };
       return {
         mode: state.mode,
         revision: state.revision,
         activeId: state.space.activeId,
+        groups: Array.isArray(state.space.groups) ? state.space.groups : [],
         boards: state.space.boards.map((b) => {
           const { roots: rootIds } = buildOutlineTree(b);
           const roots = rootIds
@@ -1634,6 +1643,10 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
             id: b.id,
             name: b.name,
             isActive: b.id === state.space.activeId,
+            groupId: typeof b.settings?.groupId === 'string' && b.settings.groupId ? b.settings.groupId : null,
+            pinned: b.settings?.pinned === true,
+            archived: b.settings?.archived === true,
+            parentId: typeof b.settings?.parentId === 'string' && b.settings.parentId ? b.settings.parentId : null,
             nodeCount: b.nodes.length,
             edgeCount: b.edges.length,
             roots: roots.map((r) => ({ id: r.id, title: r.title })),
@@ -2187,6 +2200,17 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
       }
       const boardId = args.boardId ? String(args.boardId) : randomUUID();
       if (!isValidId(boardId)) throw new CanvasToolError(`无效 boardId：${boardId}`, 'invalid_id');
+      let groupId = null;
+      if (args.groupId !== undefined && args.groupId !== null && args.groupId !== '') {
+        if (typeof args.groupId !== 'string' || !isValidId(args.groupId)) {
+          throw new CanvasToolError(`无效 groupId：${args.groupId}`, 'invalid_id');
+        }
+        groupId = args.groupId;
+      }
+      if (args.pinned !== undefined && typeof args.pinned !== 'boolean') {
+        throw new CanvasToolError('pinned 必须是布尔值。', 'invalid_args');
+      }
+      const pinned = args.pinned === true;
       const rootId = 'home';
       const rootTitle = args.rootTitle ? String(args.rootTitle) : args.name.trim();
       const rootBody = typeof args.rootBody === 'string' ? args.rootBody : '';
@@ -2195,7 +2219,13 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
       const state = await loadWorkspace(cfg);
       const nextSpace = state.space
         ? structuredClone(state.space)
-        : { version: 3, activeId: boardId, boards: [], themes: [] };
+        : { version: 3, activeId: boardId, boards: [], themes: [], groups: [] };
+      if (groupId !== null) {
+        const existingGroups = Array.isArray(nextSpace.groups) ? nextSpace.groups : [];
+        if (!existingGroups.some((g) => g && g.id === groupId)) {
+          throw new CanvasToolError(`找不到指定分组：${groupId}`, 'group_not_found');
+        }
+      }
       if (nextSpace.boards.some((b) => b.id === boardId)) {
         throw new CanvasToolError(`画布 ID 已存在：${boardId}`, 'duplicate_board');
       }
@@ -2219,7 +2249,13 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         nodes: [rootNode],
         edges: [],
         view: null,
-        settings: defaultSettings(rootId),
+        settings: {
+          ...defaultSettings(rootId),
+          groupId,
+          pinned,
+          archived: false,
+          lastOpenedAt: Date.now(),
+        },
       });
       if (makeActive) nextSpace.activeId = boardId;
       const saved = await saveWorkspace(cfg, state.revision, nextSpace, state);
@@ -2229,6 +2265,8 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         boardId,
         name: args.name.trim(),
         activeId: saved.space.activeId,
+        groupId,
+        pinned,
       };
     }
 
@@ -2414,9 +2452,29 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         };
       }
       const nextSpace = structuredClone(state.space);
-      nextSpace.boards = nextSpace.boards.map((b) =>
-        b.id === mirrorBoard.id ? { ...mirrorBoard, view: b.view } : b,
-      );
+      nextSpace.boards = nextSpace.boards.map((b) => {
+        if (b.id !== mirrorBoard.id) return b;
+        const nextBoard = structuredClone(mirrorBoard);
+        nextBoard.view = b.view;
+        const appSettings =
+          b.settings && typeof b.settings === 'object' && !Array.isArray(b.settings) ? b.settings : null;
+        if (appSettings) {
+          const orgKeys = ['groupId', 'pinned', 'archived'];
+          if (orgKeys.some((k) => appSettings[k] !== undefined)) {
+            if (nextBoard.settings === undefined || nextBoard.settings === null) {
+              nextBoard.settings = {};
+            }
+            if (nextBoard.settings && typeof nextBoard.settings === 'object' && !Array.isArray(nextBoard.settings)) {
+              for (const k of orgKeys) {
+                if (nextBoard.settings[k] === undefined && appSettings[k] !== undefined) {
+                  nextBoard.settings[k] = appSettings[k];
+                }
+              }
+            }
+          }
+        }
+        return nextBoard;
+      });
       const saved = await saveWorkspace(cfg, state.revision, nextSpace, state);
       const updatedAppBoard = saved.space.boards.find((b) => b.id === mirrorBoard.id);
       const newDigest = boardDigest(updatedAppBoard);
@@ -2564,6 +2622,8 @@ export const TOOLS = [
         rootTitle: { type: 'string' },
         rootBody: { type: 'string' },
         makeActive: { type: 'boolean', description: '创建后是否切换为当前画布，默认 true' },
+        groupId: { type: ['string', 'null'], description: '所属分组 ID（需已存在于工作区 groups 中，可选）' },
+        pinned: { type: 'boolean', description: '是否置顶该画布，默认 false' },
       },
       required: ['name'],
       additionalProperties: false,

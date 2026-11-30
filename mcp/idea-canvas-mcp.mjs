@@ -14,6 +14,13 @@ const VALID_EDGE_KINDS = new Set(['branch', 'link']);
 const VALID_PRIORITIES = new Set(['none', 'high', 'medium', 'low', 'star']);
 const SIZE_LIMIT = 1_000_000;
 const COORD_LIMIT = 1_000_000_000;
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+const MAX_LAST_OPENED_AT = 9_999_999_999_999;
+const BOARD_ORG_KEYS = ['groupId', 'pinned', 'archived', 'lastOpenedAt'];
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
 
 export class CanvasToolError extends Error {
   constructor(message, code = 'canvas_error') {
@@ -745,6 +752,56 @@ function atomicWriteFile(targetPath, content, { mode = 0o644, label = '目标文
   }
 }
 
+function validateGroups(groups, label) {
+  if (groups === undefined || groups === null) return;
+  if (!Array.isArray(groups)) {
+    throw new CanvasToolError(`${label}画布分组列表格式无效。`, 'invalid_workspace');
+  }
+  const groupIds = new Set();
+  for (const group of groups) {
+    if (!isPlainObject(group)) {
+      throw new CanvasToolError(`${label}画布分组项格式无效。`, 'invalid_workspace');
+    }
+    if (!isValidId(group.id) || groupIds.has(group.id)) {
+      throw new CanvasToolError(`${label}画布分组 ID 无效或重复：${group.id}`, 'invalid_workspace');
+    }
+    groupIds.add(group.id);
+    if (typeof group.name !== 'string') {
+      throw new CanvasToolError(`${label}画布分组名称必须是字符串：${group.id}`, 'invalid_workspace');
+    }
+    const nameLen = [...trimUnicode(group.name)].length;
+    if (nameLen < 1 || nameLen > 40) {
+      throw new CanvasToolError(`${label}画布分组名称不能为空且不能超过 40 个字符：${group.id}`, 'invalid_workspace');
+    }
+    if (typeof group.color !== 'string' || !HEX_COLOR_RE.test(group.color)) {
+      throw new CanvasToolError(`${label}画布分组颜色无效：${group.id}`, 'invalid_workspace');
+    }
+  }
+}
+
+function validateBoardOrgSettings(settings, boardId, label) {
+  if (!isPlainObject(settings)) return;
+  if (settings.groupId !== undefined && settings.groupId !== null && !isValidId(settings.groupId)) {
+    throw new CanvasToolError(`${label}画布分组引用无效：${boardId}`, 'invalid_workspace');
+  }
+  if (settings.pinned !== undefined && settings.pinned !== null && typeof settings.pinned !== 'boolean') {
+    throw new CanvasToolError(`${label}画布置顶字段类型无效：${boardId}`, 'invalid_workspace');
+  }
+  if (settings.archived !== undefined && settings.archived !== null && typeof settings.archived !== 'boolean') {
+    throw new CanvasToolError(`${label}画布归档字段类型无效：${boardId}`, 'invalid_workspace');
+  }
+  if (
+    settings.lastOpenedAt !== undefined &&
+    settings.lastOpenedAt !== null &&
+    (typeof settings.lastOpenedAt !== 'number' ||
+      !Number.isFinite(settings.lastOpenedAt) ||
+      settings.lastOpenedAt < 0 ||
+      settings.lastOpenedAt > MAX_LAST_OPENED_AT)
+  ) {
+    throw new CanvasToolError(`${label}画布最近打开时间无效：${boardId}`, 'invalid_workspace');
+  }
+}
+
 export function validateWorkspace(space, label = '画布工作区') {
   if (!space || typeof space !== 'object' || ![1, 2, 3].includes(space.version)) {
     throw new CanvasToolError(`${label}版本号无效。`, 'invalid_workspace');
@@ -755,6 +812,7 @@ export function validateWorkspace(space, label = '画布工作区') {
   if (!Array.isArray(space.boards) || space.boards.length === 0) {
     throw new CanvasToolError(`${label}缺少画布列表。`, 'invalid_workspace');
   }
+  validateGroups(space.groups, label);
   const boardIds = new Set();
   for (const board of space.boards) {
     if (!board || !isValidId(board.id) || boardIds.has(board.id)) {
@@ -764,6 +822,7 @@ export function validateWorkspace(space, label = '画布工作区') {
     if (typeof board.name !== 'string') {
       throw new CanvasToolError(`${label}画布名称无效。`, 'invalid_workspace');
     }
+    validateBoardOrgSettings(board.settings, board.id, label);
     if (board.view !== null) {
       if (!board.view || typeof board.view !== 'object' || Array.isArray(board.view)) {
         throw new CanvasToolError(`${label}画布视图格式无效。`, 'invalid_workspace');
@@ -1576,6 +1635,24 @@ function defaultSettings(rootId = 'home') {
   };
 }
 
+function preserveAppBoardOrg(nextBoard, appBoard) {
+  const appSettings = isPlainObject(appBoard?.settings) ? appBoard.settings : null;
+  if (!appSettings) return;
+  const keysToCopy = BOARD_ORG_KEYS.filter((key) => appSettings[key] !== undefined);
+  if (keysToCopy.length === 0) return;
+
+  if (nextBoard.settings === undefined || nextBoard.settings === null) {
+    nextBoard.settings = {};
+  }
+  if (!isPlainObject(nextBoard.settings)) return;
+
+  for (const key of keysToCopy) {
+    if (nextBoard.settings[key] === undefined) {
+      nextBoard.settings[key] = appSettings[key];
+    }
+  }
+}
+
 export async function runTool(name, args = {}, cfgOverrides = {}) {
   const cfg = getConfig(cfgOverrides);
 
@@ -2254,7 +2331,6 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
           groupId,
           pinned,
           archived: false,
-          lastOpenedAt: Date.now(),
         },
       });
       if (makeActive) nextSpace.activeId = boardId;
@@ -2456,23 +2532,7 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
         if (b.id !== mirrorBoard.id) return b;
         const nextBoard = structuredClone(mirrorBoard);
         nextBoard.view = b.view;
-        const appSettings =
-          b.settings && typeof b.settings === 'object' && !Array.isArray(b.settings) ? b.settings : null;
-        if (appSettings) {
-          const orgKeys = ['groupId', 'pinned', 'archived'];
-          if (orgKeys.some((k) => appSettings[k] !== undefined)) {
-            if (nextBoard.settings === undefined || nextBoard.settings === null) {
-              nextBoard.settings = {};
-            }
-            if (nextBoard.settings && typeof nextBoard.settings === 'object' && !Array.isArray(nextBoard.settings)) {
-              for (const k of orgKeys) {
-                if (nextBoard.settings[k] === undefined && appSettings[k] !== undefined) {
-                  nextBoard.settings[k] = appSettings[k];
-                }
-              }
-            }
-          }
-        }
+        preserveAppBoardOrg(nextBoard, b);
         return nextBoard;
       });
       const saved = await saveWorkspace(cfg, state.revision, nextSpace, state);

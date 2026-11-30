@@ -158,11 +158,13 @@ private struct DiskSnapshot {
         guard (1...3).contains(workspace.version) else {
             throw CanvasValidationError("无法读取此版本的画布数据。")
         }
+        try Self.validateGroups(workspace.groups)
         var boardIDs = Set<String>()
         for board in workspace.boards {
             guard Self.validID(board.id), boardIDs.insert(board.id).inserted else {
                 throw CanvasValidationError("画布标识无效或重复。")
             }
+            try Self.validateBoardOrgSettings(board.settings)
             if let view = board.view {
                 guard Self.validCoordinate(view.x), Self.validCoordinate(view.y), (0.08...3).contains(view.scale) else {
                     throw CanvasValidationError("画布视图的位置或缩放比例无效。")
@@ -228,6 +230,66 @@ private struct DiskSnapshot {
     private static func validID(_ id: String) -> Bool {
         (1...128).contains(id.utf8.count) && id.utf8.allSatisfy {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+
+    private static func validHexColor(_ color: String) -> Bool {
+        let bytes = Array(color.utf8)
+        return bytes.count == 7 && bytes[0] == 0x23 && bytes.dropFirst().allSatisfy { hexDigitValue($0) != nil }
+    }
+
+    private static func validateGroups(_ groups: CanvasJSON?) throws {
+        guard let groups, groups != .null else { return }
+        guard case .array(let items) = groups else {
+            throw CanvasValidationError("画布分组列表格式无效。")
+        }
+        var groupIDs = Set<String>()
+        for item in items {
+            guard case .object(let group) = item else {
+                throw CanvasValidationError("画布分组项格式无效。")
+            }
+            guard case .string(let groupID) = group["id"],
+                  validID(groupID),
+                  groupIDs.insert(groupID).inserted else {
+                throw CanvasValidationError("画布分组标识无效或重复。")
+            }
+            guard case .string(let name) = group["name"] else {
+                throw CanvasValidationError("画布分组名称必须是字符串。")
+            }
+            let trimmedName = name.trimmingCharacters(in: sourceLabelTrimCharacters)
+            guard (1...40).contains(trimmedName.unicodeScalars.count) else {
+                throw CanvasValidationError("画布分组名称不能为空且不能超过 40 个字符。")
+            }
+            guard case .string(let color) = group["color"],
+                  validHexColor(color) else {
+                throw CanvasValidationError("画布分组颜色必须是有效的 #rrggbb 十六进制颜色。")
+            }
+        }
+    }
+
+    private static func validateBoardOrgSettings(_ settings: CanvasJSON?) throws {
+        guard case .object(let dict) = settings else { return }
+        if let groupId = dict["groupId"], groupId != .null {
+            guard case .string(let gid) = groupId, validID(gid) else {
+                throw CanvasValidationError("画布分组标识无效。")
+            }
+        }
+        if let pinned = dict["pinned"], pinned != .null {
+            guard case .bool = pinned else {
+                throw CanvasValidationError("画布置顶状态必须是布尔值。")
+            }
+        }
+        if let archived = dict["archived"], archived != .null {
+            guard case .bool = archived else {
+                throw CanvasValidationError("画布归档状态必须是布尔值。")
+            }
+        }
+        if let lastOpenedAt = dict["lastOpenedAt"], lastOpenedAt != .null {
+            guard case .number(let ts) = lastOpenedAt,
+                  ts.isFinite,
+                  (0...9_999_999_999_999).contains(ts) else {
+                throw CanvasValidationError("画布最近打开时间无效。")
+            }
         }
     }
 
@@ -606,11 +668,20 @@ private struct DiskSnapshot {
         return valid ? prefix : nil
     }
 
+    private static func normalizedList(_ value: CanvasJSON?) -> CanvasJSON {
+        switch value {
+        case .none, .some(.null):
+            return .array([])
+        case .some(let json):
+            return json
+        }
+    }
+
     func sameContent(as other: DiskSnapshot) -> Bool {
         let boards = workspace.boards
         let previous = other.workspace.boards
-        return workspace.themes == other.workspace.themes &&
-            workspace.groups == other.workspace.groups &&
+        return Self.normalizedList(workspace.themes) == Self.normalizedList(other.workspace.themes) &&
+            Self.normalizedList(workspace.groups) == Self.normalizedList(other.workspace.groups) &&
             boards.count == previous.count &&
             zip(boards, previous).allSatisfy { $0.sameContent(as: $1) }
     }

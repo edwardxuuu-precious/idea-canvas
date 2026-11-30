@@ -2864,7 +2864,7 @@ test('sameWorkspaceContent and offlineWrite detect groups changes and normalize 
   }
 });
 
-test('canvas_sync_mirror push preserves app-side groups and board groupId/pinned/archived when omitted by single-board mirror', async () => {
+test('canvas_sync_mirror push preserves app-side groups and board groupId/pinned/archived/lastOpenedAt when omitted by single-board mirror', async () => {
   const cfg = makeTempEnv();
   try {
     const dataPath = path.join(cfg.dataDir, '画布数据.json');
@@ -2910,11 +2910,12 @@ test('canvas_sync_mirror push preserves app-side groups and board groupId/pinned
     expect(pulledMirror.groups).toBeUndefined();
     expect(pulledMirror.themes).toEqual([]);
 
-    // Simulate editing the portable mirror and stripping local org fields from mirrorBoard.settings
+    // Simulate editing the portable mirror and stripping local org fields (including lastOpenedAt) from mirrorBoard.settings
     pulledMirror.boards[0].nodes[0].title = '镜像更新标题1';
     delete pulledMirror.boards[0].settings.groupId;
     delete pulledMirror.boards[0].settings.pinned;
     delete pulledMirror.boards[0].settings.archived;
+    delete pulledMirror.boards[0].settings.lastOpenedAt;
     fs.writeFileSync(mirrorPath, JSON.stringify(pulledMirror, null, 2));
 
     const push1 = await runTool('canvas_sync_mirror', { mirrorPath, direction: 'push' }, cfg);
@@ -2926,6 +2927,7 @@ test('canvas_sync_mirror push preserves app-side groups and board groupId/pinned
     expect(diskAfterPush1.boards[0].settings.groupId).toBe('g-prod');
     expect(diskAfterPush1.boards[0].settings.pinned).toBe(true);
     expect(diskAfterPush1.boards[0].settings.archived).toBe(true);
+    expect(diskAfterPush1.boards[0].settings.lastOpenedAt).toBe(1700001234);
 
     const checkAfterPush1 = await runTool('canvas_sync_mirror', { mirrorPath, direction: 'check' }, cfg);
     expect(checkAfterPush1.alignment).toBe('same');
@@ -2944,7 +2946,77 @@ test('canvas_sync_mirror push preserves app-side groups and board groupId/pinned
     expect(diskAfterPush2.boards[0].settings.groupId).toBe('g-prod');
     expect(diskAfterPush2.boards[0].settings.pinned).toBe(true);
     expect(diskAfterPush2.boards[0].settings.archived).toBe(true);
+    expect(diskAfterPush2.boards[0].settings.lastOpenedAt).toBe(1700001234);
+
+    // Explicit org values in mirror override app values instead of being overwritten
+    const mirrorExplicitOrg = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
+    mirrorExplicitOrg.boards[0].settings.groupId = null;
+    mirrorExplicitOrg.boards[0].settings.pinned = false;
+    mirrorExplicitOrg.boards[0].settings.lastOpenedAt = 1800000000;
+    fs.writeFileSync(mirrorPath, JSON.stringify(mirrorExplicitOrg, null, 2));
+
+    const push3 = await runTool('canvas_sync_mirror', { mirrorPath, direction: 'push' }, cfg);
+    expect(push3.synced).toBe(true);
+    const diskAfterPush3 = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    expect(diskAfterPush3.boards[0].settings.groupId).toBeNull();
+    expect(diskAfterPush3.boards[0].settings.pinned).toBe(false);
+    expect(diskAfterPush3.boards[0].settings.archived).toBe(true);
+    expect(diskAfterPush3.boards[0].settings.lastOpenedAt).toBe(1800000000);
   } finally {
     fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('validateWorkspace enforces groups and board.settings org field contracts', () => {
+  const makeWs = () => ({
+    version: 3,
+    activeId: 'b1',
+    boards: [
+      {
+        id: 'b1',
+        name: '契约检查',
+        view: null,
+        nodes: [{ id: 'home', x: 0, y: 0, w: 220, h: 100, tone: 'topic', title: '根', body: '', order: 0 }],
+        edges: [],
+        settings: { groupId: 'g1', pinned: false, archived: false, lastOpenedAt: 0 },
+      },
+    ],
+    themes: [],
+    groups: [{ id: 'g1', name: '工作组', color: '#0f766e' }],
+  });
+
+  // Accepts valid, omitted, and null optional fields
+  expect(() => validateWorkspace(makeWs())).not.toThrow();
+  const wsOmitted = makeWs();
+  delete wsOmitted.groups;
+  delete wsOmitted.boards[0].settings;
+  expect(() => validateWorkspace(wsOmitted)).not.toThrow();
+
+  const wsNulls = makeWs();
+  wsNulls.groups = null;
+  wsNulls.boards[0].settings = { groupId: null, pinned: null, archived: null, lastOpenedAt: null };
+  expect(() => validateWorkspace(wsNulls)).not.toThrow();
+
+  // Rejects non-finite and out-of-range lastOpenedAt, invalid groups, and mistyped org fields
+  const badCases = [
+    (ws) => { ws.groups = 'bad'; },
+    (ws) => { ws.groups = [123]; },
+    (ws) => { ws.groups = [{ id: 'bad id', name: '组', color: '#0f766e' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '组1', color: '#0f766e' }, { id: 'g1', name: '组2', color: '#397aa8' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '\u200B\uFEFF', color: '#0f766e' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: 'a'.repeat(41), color: '#0f766e' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '组', color: '#12345' }]; },
+    (ws) => { ws.boards[0].settings.groupId = ''; },
+    (ws) => { ws.boards[0].settings.pinned = 1; },
+    (ws) => { ws.boards[0].settings.archived = 'no'; },
+    (ws) => { ws.boards[0].settings.lastOpenedAt = Number.NaN; },
+    (ws) => { ws.boards[0].settings.lastOpenedAt = Number.POSITIVE_INFINITY; },
+    (ws) => { ws.boards[0].settings.lastOpenedAt = -1; },
+    (ws) => { ws.boards[0].settings.lastOpenedAt = 10_000_000_000_000; },
+  ];
+  for (const mutate of badCases) {
+    const bad = makeWs();
+    mutate(bad);
+    expect(() => validateWorkspace(bad)).toThrow();
   }
 });

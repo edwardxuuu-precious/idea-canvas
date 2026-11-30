@@ -1313,3 +1313,156 @@ test('3-way parity (JS CanvasData, Swift DiskWorkspace, MCP validateWorkspace) f
   expect(() => validateWorkspace(wsLoneGroup)).toThrow(/代理字符/);
   expect(runSwiftValidate(JSON.stringify(wsLoneGroup)).ok).toBe(false);
 });
+
+test('Real Swift DiskWorkspace normalizedList treats omitted, null, and [] groups/themes identically without spurious backups', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-sw-normlist-'));
+  try {
+    const dataRoot = path.join(dir, 'data');
+    const backupDir = path.join(dataRoot, '历史备份');
+    fs.mkdirSync(dataRoot, { mode: 0o700 });
+
+    const saveVariant = (name, mutate) => {
+      const ws = makeBaseWorkspace();
+      mutate(ws);
+      const p = path.join(dir, `${name}.json`);
+      fs.writeFileSync(p, JSON.stringify(ws, null, 2), 'utf8');
+      expect(execFileSync(swiftBin, ['validate', dataRoot, p], { encoding: 'utf8' }).trim()).toBe('OK');
+    };
+
+    saveVariant('omitted', (ws) => {
+      delete ws.themes;
+      delete ws.groups;
+    });
+    expect(fs.readdirSync(backupDir)).toEqual([]);
+
+    saveVariant('nulls', (ws) => {
+      ws.themes = null;
+      ws.groups = null;
+    });
+    expect(fs.readdirSync(backupDir)).toEqual([]);
+
+    saveVariant('empties', (ws) => {
+      ws.themes = [];
+      ws.groups = [];
+    });
+    expect(fs.readdirSync(backupDir)).toEqual([]);
+
+    saveVariant('back-to-omitted', (ws) => {
+      delete ws.themes;
+      delete ws.groups;
+    });
+    expect(fs.readdirSync(backupDir)).toEqual([]);
+
+    saveVariant('add-group', (ws) => {
+      ws.themes = [];
+      ws.groups = [{ id: 'g1', name: '真实分组', color: '#0f766e' }];
+    });
+    expect(fs.readdirSync(backupDir).some((f) => f.startsWith('每日-'))).toBe(true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('3-way validation parity: Swift DiskWorkspace and MCP validateWorkspace reject malformed groups and board org settings while JS CanvasData cleans them', () => {
+  const validBoundaries = [
+    (ws) => {
+      ws.groups = [
+        { id: 'g-ascii', name: 'a'.repeat(40), color: '#ABCDEF' },
+        { id: 'g-cjk', name: '中'.repeat(40), color: '#0f766e' },
+        { id: 'g-emoji', name: '🚀'.repeat(40), color: '#123456' },
+        { id: 'g-padded', name: ` \u0085\u200B\uFEFF${'a'.repeat(40)}\uFEFF\u200B `, color: '#000000' },
+        { id: 'g-combining', name: 'a\u0301'.repeat(20), color: '#ffffff' },
+      ];
+      ws.boards[0].settings = {
+        ...ws.boards[0].settings,
+        groupId: 'g-ascii',
+        pinned: true,
+        archived: false,
+        lastOpenedAt: 9_999_999_999_999,
+      };
+    },
+    (ws) => {
+      ws.groups = null;
+      ws.boards[0].settings = {
+        ...ws.boards[0].settings,
+        groupId: null,
+        pinned: null,
+        archived: null,
+        lastOpenedAt: null,
+      };
+    },
+    (ws) => {
+      delete ws.groups;
+      delete ws.boards[0].settings.groupId;
+      delete ws.boards[0].settings.pinned;
+      delete ws.boards[0].settings.archived;
+      delete ws.boards[0].settings.lastOpenedAt;
+    },
+  ];
+  for (const mutate of validBoundaries) {
+    const wsOk = makeBaseWorkspace();
+    mutate(wsOk);
+    const rawOk = JSON.stringify(wsOk);
+    expect(() => validateWorkspace(wsOk)).not.toThrow();
+    expect(() => CanvasData.parse(rawOk)).not.toThrow();
+    expect(runSwiftValidate(rawOk).ok).toBe(true);
+  }
+
+  const invalidMutations = [
+    (ws) => { ws.groups = 'not-an-array'; },
+    (ws) => { ws.groups = 123; },
+    (ws) => { ws.groups = {}; },
+    (ws) => { ws.groups = [null]; },
+    (ws) => { ws.groups = ['str']; },
+    (ws) => { ws.groups = [{ name: '缺ID', color: '#0f766e' }]; },
+    (ws) => { ws.groups = [{ id: '', name: '空ID', color: '#0f766e' }]; },
+    (ws) => { ws.groups = [{ id: 'bad id!', name: '非法ID', color: '#0f766e' }]; },
+    (ws) => { ws.groups = [{ id: 'g'.repeat(129), name: '超长ID', color: '#0f766e' }]; },
+    (ws) => { ws.groups = [{ id: 'dup', name: '组1', color: '#0f766e' }, { id: 'dup', name: '组2', color: '#397aa8' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', color: '#0f766e' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: 123, color: '#0f766e' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '', color: '#0f766e' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '   \u0085\u200B\uFEFF ', color: '#0f766e' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: 'a'.repeat(41), color: '#0f766e' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '中'.repeat(41), color: '#0f766e' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '🚀'.repeat(41), color: '#0f766e' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: 'a\u0301'.repeat(21), color: '#0f766e' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '缺颜色' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '空颜色', color: null }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '数字颜色', color: 123 }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '短颜色', color: '#fff' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '缺井号', color: '0f766e' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '空格颜色', color: ' #0f766e ' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '加号颜色', color: '#+12345' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '八位颜色', color: '#0f766e80' }]; },
+    (ws) => { ws.groups = [{ id: 'g1', name: '非法十六进制', color: '#gggggg' }]; },
+    (ws) => { ws.boards[0].settings.groupId = 123; },
+    (ws) => { ws.boards[0].settings.groupId = true; },
+    (ws) => { ws.boards[0].settings.groupId = ''; },
+    (ws) => { ws.boards[0].settings.groupId = 'bad id!'; },
+    (ws) => { ws.boards[0].settings.groupId = 'g'.repeat(129); },
+    (ws) => { ws.boards[0].settings.pinned = 1; },
+    (ws) => { ws.boards[0].settings.pinned = 'true'; },
+    (ws) => { ws.boards[0].settings.pinned = {}; },
+    (ws) => { ws.boards[0].settings.archived = 0; },
+    (ws) => { ws.boards[0].settings.archived = 'false'; },
+    (ws) => { ws.boards[0].settings.archived = []; },
+    (ws) => { ws.boards[0].settings.lastOpenedAt = -1; },
+    (ws) => { ws.boards[0].settings.lastOpenedAt = 10_000_000_000_000; },
+    (ws) => { ws.boards[0].settings.lastOpenedAt = '1732924800000'; },
+    (ws) => { ws.boards[0].settings.lastOpenedAt = true; },
+  ];
+
+  for (const mutate of invalidMutations) {
+    const wsBad = makeBaseWorkspace();
+    mutate(wsBad);
+    const rawBad = JSON.stringify(wsBad);
+    expect(() => validateWorkspace(wsBad)).toThrow();
+    const swiftRes = runSwiftValidate(rawBad);
+    expect(swiftRes.ok).toBe(false);
+    expect(swiftRes.code).toBe(10);
+    const cleaned = CanvasData.parse(rawBad);
+    expect(() => validateWorkspace(cleaned)).not.toThrow();
+    expect(runSwiftValidate(JSON.stringify(cleaned)).ok).toBe(true);
+  }
+}, 30000);

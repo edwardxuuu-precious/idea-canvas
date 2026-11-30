@@ -1180,8 +1180,7 @@ test('Stateful randomized fuzz suite (200 ops): every mutated workspace stays va
   }
 });
 
-test('Swift DiskWorkspace and MCP validateWorkspace parity for groups and board organization metadata', () => {
-  // Note: 3-way CanvasData.parse(...).groups assertions should be added here once frontend 02-data.js merges.
+test('3-way parity (JS CanvasData, Swift DiskWorkspace, MCP validateWorkspace) for groups and board organization metadata', () => {
   const makeOrgWorkspace = ({ groups, boardSettings } = {}) => {
     const ws = makeBaseWorkspace();
     if (groups !== undefined) ws.groups = groups;
@@ -1200,6 +1199,12 @@ test('Swift DiskWorkspace and MCP validateWorkspace parity for groups and board 
     });
     const fullJson = JSON.stringify(wsFull, null, 2);
     expect(() => validateWorkspace(wsFull)).not.toThrow();
+    const parsedFull = CanvasData.parse(fullJson);
+    expect(parsedFull.groups).toEqual([{ id: 'g1', name: '工作组', color: '#0f766e' }]);
+    expect(parsedFull.boards[0].settings.groupId).toBe('g1');
+    expect(parsedFull.boards[0].settings.pinned).toBe(true);
+    expect(parsedFull.boards[0].settings.archived).toBe(false);
+    expect(parsedFull.boards[0].settings.lastOpenedAt).toBe(1732924800000);
 
     const json1Path = path.join(orgRoot, 'step1.json');
     const dataRoot = path.join(orgRoot, 'data');
@@ -1288,15 +1293,19 @@ test('Swift DiskWorkspace and MCP validateWorkspace parity for groups and board 
     fs.rmSync(settingsRoot, { recursive: true, force: true });
   }
 
-  // 6. Legacy omitted groups, groups: null, and lone-surrogate rejection parity across Swift and MCP
+  // 6. Legacy omitted groups, groups: null, dangling groupId, and lone-surrogate parity across JS, Swift, and MCP
   const wsLegacy = makeOrgWorkspace();
   delete wsLegacy.groups;
   expect(() => validateWorkspace(wsLegacy)).not.toThrow();
   expect(runSwiftValidate(JSON.stringify(wsLegacy)).ok).toBe(true);
+  expect(CanvasData.parse(JSON.stringify(wsLegacy)).groups).toEqual([]);
 
-  const wsNullGroups = makeOrgWorkspace({ groups: null, boardSettings: { groupId: null } });
+  const wsNullGroups = makeOrgWorkspace({ groups: null, boardSettings: { groupId: 'missing-group' } });
   expect(() => validateWorkspace(wsNullGroups)).not.toThrow();
   expect(runSwiftValidate(JSON.stringify(wsNullGroups)).ok).toBe(true);
+  const parsedNull = CanvasData.parse(JSON.stringify(wsNullGroups));
+  expect(parsedNull.groups).toEqual([]);
+  expect(parsedNull.boards[0].settings.groupId).toBeNull();
 
   const wsLoneGroup = makeOrgWorkspace({
     groups: [{ id: 'g1', name: 'bad-' + '\uD83D', color: '#0f766e' }],

@@ -5011,3 +5011,426 @@ test('Round-16 (R16-F1..F3): reject percent/hex IPv6 literals, keep export zoom-
   expect(edgeCalls).toEqual([['pill1']]);
   expect(frameCalls).toEqual([0]);
 });
+
+test('Board organization data model: CanvasData groups, settings round-trip, and legacy purity', () => {
+  expect(CanvasData.GROUP_COLORS).toEqual(['#0f766e', '#4f46e5', '#d97706', '#2563eb', '#be185d', '#059669', '#7c3aed', '#475569']);
+  const g1 = CanvasData.defaultGroups();
+  const g2 = CanvasData.defaultGroups();
+  expect(g1.map(g => g.id)).toEqual(['work-projects', 'work-thinking', 'personal']);
+  g1[0].name = '已修改';
+  expect(g2[0].name).toBe('工作项目');
+
+  expect(CanvasData.newSettings()).toMatchObject({
+    groupId: null,
+    pinned: false,
+    archived: false,
+    lastOpenedAt: 0,
+  });
+
+  // Legacy workspace without groups keeps groups === [] (never silently injects defaults)
+  const legacyRaw = JSON.stringify({
+    version: 3,
+    activeId: 'b1',
+    boards: [
+      { id: 'b1', name: '旧画布', view: null, nodes: [], edges: [], settings: { groupId: 'work-projects' } },
+    ],
+    themes: [],
+  });
+  const parsedLegacy = CanvasData.parse(legacyRaw);
+  expect(parsedLegacy.groups).toEqual([]);
+  expect(parsedLegacy.boards[0].settings.groupId).toBeNull();
+  expect(parsedLegacy.boards[0].settings.pinned).toBe(false);
+  expect(parsedLegacy.boards[0].settings.archived).toBe(false);
+  expect(parsedLegacy.boards[0].settings.lastOpenedAt).toBe(0);
+
+  // Full groups + invalid sanitization + dangling groupId cleanup + board org metadata
+  const richWs = {
+    version: 3,
+    activeId: 'b1',
+    groups: [
+      { id: 'g1', name: '  项目A  ', color: '#4f46e5' },
+      { id: 'g1', name: '重复ID应忽略', color: '#000000' },
+      { id: 'bad id!', name: '非法ID', color: '#000000' },
+      { id: 'empty-name', name: '   ', color: '#000000' },
+      { id: 'g2', name: 'x'.repeat(55), color: 'not-a-color' },
+    ],
+    boards: [
+      {
+        id: 'b1',
+        name: 'B1',
+        view: null,
+        nodes: [],
+        edges: [],
+        settings: { groupId: 'g1', pinned: true, archived: false, lastOpenedAt: 1700000000123.9 },
+      },
+      {
+        id: 'b2',
+        name: 'B2',
+        view: null,
+        nodes: [],
+        edges: [],
+        settings: { groupId: 'missing-group', pinned: 'yes', archived: true, lastOpenedAt: -10 },
+      },
+    ],
+    themes: [],
+  };
+  const parsedRich = CanvasData.parse(JSON.stringify(richWs));
+  expect(parsedRich.groups).toEqual([
+    { id: 'g1', name: '项目A', color: '#4f46e5' },
+    { id: 'g2', name: 'x'.repeat(40), color: '#0f766e' },
+  ]);
+  expect(parsedRich.boards[0].settings.groupId).toBe('g1');
+  expect(parsedRich.boards[0].settings.pinned).toBe(true);
+  expect(parsedRich.boards[0].settings.archived).toBe(false);
+  expect(parsedRich.boards[0].settings.lastOpenedAt).toBe(1700000000123);
+  expect(parsedRich.boards[1].settings.groupId).toBeNull();
+  expect(parsedRich.boards[1].settings.pinned).toBe(false);
+  expect(parsedRich.boards[1].settings.archived).toBe(true);
+  expect(parsedRich.boards[1].settings.lastOpenedAt).toBe(0);
+});
+
+test('Group sync & import: mergeGroups collision remapping, contentOf groups tracking, saveConflictCopy, and undo org preservation', async () => {
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const syncSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/03-workspace-sync.js', import.meta.url)), 'utf8');
+  const clipSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/10-clipboard.js', import.meta.url)), 'utf8');
+
+  // 1. contentOf includes groups & excludes view
+  const contentLine = syncSrc.slice(syncSrc.indexOf('const contentOf ='), syncSrc.indexOf('const dirty ='));
+  const { contentOf } = new Function(`${contentLine}\nreturn { contentOf };`)();
+  const sA = { boards: [{ id: 'b1', name: 'A', view: { x: 1, y: 2, scale: 1 } }], themes: [], groups: [{ id: 'g1', name: 'G', color: '#0f766e' }] };
+  const sB = { boards: [{ id: 'b1', name: 'A', view: { x: 9, y: 9, scale: 2 } }], themes: [], groups: [{ id: 'g1', name: 'G', color: '#0f766e' }] };
+  const sC = { boards: [{ id: 'b1', name: 'A', view: { x: 1, y: 2, scale: 1 } }], themes: [], groups: [{ id: 'g1', name: 'G2', color: '#0f766e' }] };
+  expect(contentOf(sA)).toBe(contentOf(sB));
+  expect(contentOf(sA)).not.toBe(contentOf(sC));
+
+  // 2. mergeGroups + importFile remap colliding group IDs while keeping identical groups deduplicated
+  const mergeStart = clipSrc.indexOf('function mergeThemes(');
+  const mergeEnd = clipSrc.indexOf('function formatNodesAsMarkdown(');
+  const importStart = clipSrc.indexOf('async function importFile(');
+  let uidSeq = 1;
+  const ws = {
+    version: 3,
+    activeId: 'b1',
+    groups: [
+      { id: 'same-id', name: '相同分组', color: '#0f766e' },
+      { id: 'collide-id', name: '本地工作', color: '#4f46e5' },
+    ],
+    themes: [],
+    boards: [{ id: 'b1', name: '主画布', view: null, nodes: [], edges: [], settings: CanvasData.newSettings() }],
+  };
+  const { mergeGroups, importFile } = new Function(
+    'workspace', 'CanvasData', 'sliceChars', 'invalidateCrossBoardUndo', 'switchBoard', 'toast',
+    `${clipSrc.slice(mergeStart, mergeEnd)}\n${clipSrc.slice(importStart)}\nreturn { mergeGroups, importFile };`,
+  )(
+    ws,
+    { ...CanvasData, uid: () => 'uid-' + (uidSeq++) },
+    sliceChars,
+    () => {},
+    id => { ws.activeId = id; },
+    () => {},
+  );
+
+  const importPayload = {
+    version: 3,
+    activeId: 'imp-1',
+    groups: [
+      { id: 'same-id', name: '相同分组', color: '#0f766e' },
+      { id: 'collide-id', name: '导入工作', color: '#d97706' },
+      { id: 'fresh-id', name: '全新分组', color: '#2563eb' },
+    ],
+    themes: [],
+    boards: [
+      { id: 'imp-1', name: '导入1', view: null, nodes: [], edges: [], settings: { groupId: 'collide-id' } },
+      { id: 'imp-2', name: '导入2', view: null, nodes: [], edges: [], settings: { groupId: 'same-id' } },
+      { id: 'imp-3', name: '导入3', view: null, nodes: [], edges: [], settings: { groupId: 'fresh-id' } },
+    ],
+  };
+  await importFile({ text: async () => JSON.stringify(importPayload) });
+  expect(ws.groups.length).toBe(4);
+  const remappedGroup = ws.groups.find(g => g.name === '导入工作（导入）');
+  expect(remappedGroup).toBeDefined();
+  expect(remappedGroup.id).not.toBe('collide-id');
+  expect(ws.boards.find(b => b.name === '导入1').settings.groupId).toBe(remappedGroup.id);
+  expect(ws.boards.find(b => b.name === '导入2').settings.groupId).toBe('same-id');
+  expect(ws.boards.find(b => b.name === '导入3').settings.groupId).toBe('fresh-id');
+  expect(mergeGroups).toBeTypeOf('function');
+
+  // 3. saveConflictCopy merges groups and remaps colliding groupIds, and clears dangling groupIds when remote deleted a group
+  const conflictStart = syncSrc.indexOf('async function saveConflictCopy(');
+  const conflictEnd = syncSrc.indexOf('function save(');
+  const syncWs = {
+    version: 3,
+    activeId: 'local-b',
+    groups: [
+      { id: 'g-collide', name: '本地修改后分组', color: '#be185d' },
+    ],
+    themes: [],
+    boards: [
+      { id: 'local-b', name: '草稿改', view: null, nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: 'g-collide' } },
+    ],
+  };
+  let seq2 = 10;
+  const syncLast = JSON.stringify({
+    boards: [
+      { id: 'local-b', name: '草稿', nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: 'g-collide' } },
+    ],
+    themes: [],
+    groups: [{ id: 'g-collide', name: '原始分组', color: '#4f46e5' }],
+  });
+  const makeSaveConflictRunner = (wsRef, lastStr, adoptFn) => new Function(
+    'unresolved', 'polling', 'controls', 'readShared', 'lastSyncedContent', 'contentOf', 'workspace',
+    'adoptShared', 'mergeThemes', 'mergeGroups', 'CanvasData', 'render', 'showBoardView', 'save', 'handleSyncFailure', 'handleSyncConflict',
+    `${syncSrc.slice(conflictStart, conflictEnd)}\nreturn { saveConflictCopy };`,
+  )(
+    true, false, { 'sync-copy': { disabled: false } },
+    async () => ({ revision: 'r2', json: '{}' }),
+    lastStr,
+    contentOf,
+    wsRef,
+    adoptFn,
+    () => {},
+    incoming => {
+      const byId = new Map(wsRef.groups.map(item => [item.id, item]));
+      const idMap = new Map();
+      for (const group of incoming) {
+        const existing = byId.get(group.id);
+        if (existing && existing.name === group.name && existing.color === group.color) {
+          idMap.set(group.id, existing.id);
+          continue;
+        }
+        const entry = existing ? { ...group, id: 'c-' + (seq2++), name: group.name + '（导入）' } : { ...group };
+        wsRef.groups.push(entry);
+        byId.set(entry.id, entry);
+        idMap.set(group.id, entry.id);
+      }
+      return idMap;
+    },
+    { ...CanvasData, uid: () => 'b-' + (seq2++) },
+    () => {}, () => {}, async () => true, () => {}, () => {},
+  );
+
+  await makeSaveConflictRunner(syncWs, syncLast, () => {
+    syncWs.groups = [{ id: 'g-collide', name: '远端版本分组', color: '#0f766e' }];
+    syncWs.boards = [{ id: 'remote-b', name: '远端画布', view: null, nodes: [], edges: [], settings: CanvasData.newSettings() }];
+    syncWs.activeId = 'remote-b';
+  }).saveConflictCopy();
+  const conflictGroup = syncWs.groups.find(g => g.name === '本地修改后分组（导入）');
+  expect(conflictGroup).toBeDefined();
+  const copy1 = syncWs.boards.find(b => b.name === '草稿改（同步草稿）');
+  expect(copy1.settings.groupId).toBe(conflictGroup.id);
+
+  // When groups didn't change locally vs lastSyncedContent, but remote deleted the group, copied board clears dangling groupId
+  const syncWs2 = {
+    version: 3,
+    activeId: 'local-b2',
+    groups: [{ id: 'g-gone', name: '远端已删分组', color: '#059669' }],
+    themes: [],
+    boards: [{ id: 'local-b2', name: '本地改', view: null, nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: 'g-gone' } }],
+  };
+  const syncLast2 = JSON.stringify({
+    boards: [{ id: 'local-b2', name: '原始', nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: 'g-gone' } }],
+    themes: [],
+    groups: [{ id: 'g-gone', name: '远端已删分组', color: '#059669' }],
+  });
+  await makeSaveConflictRunner(syncWs2, syncLast2, () => {
+    syncWs2.groups = [];
+    syncWs2.boards = [{ id: 'remote-b2', name: '远端画布', view: null, nodes: [], edges: [], settings: CanvasData.newSettings() }];
+    syncWs2.activeId = 'remote-b2';
+  }).saveConflictCopy();
+  const copy2 = syncWs2.boards.find(b => b.name === '本地改（同步草稿）');
+  expect(copy2.settings.groupId).toBeNull();
+
+  // 4. undoRedo preserves live board organization metadata (groupId, pinned, archived, lastOpenedAt)
+  const undoStart = syncSrc.indexOf('function undoRedo(');
+  const undoEnd = syncSrc.indexOf('function stampBoardActivity(');
+  const undoHistory = new Map([
+    ['b1', {
+      past: [{ name: '旧名称', nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: null, pinned: false, archived: false, lastOpenedAt: 1 } }],
+      future: [],
+    }],
+  ]);
+  const undoWs = {
+    activeId: 'b1',
+    groups: [{ id: 'g1', name: 'G1', color: '#0f766e' }],
+    themes: [],
+    boards: [{
+      id: 'b1', name: '新名称', nodes: [{ id: 'n1' }], edges: [],
+      settings: { ...CanvasData.newSettings(), parentId: null, groupId: 'g1', pinned: true, archived: false, lastOpenedAt: 99999 },
+    }],
+  };
+  const { undoRedo } = new Function(
+    'inlineEdit', 'gesture', 'layoutDraft', 'selectedBoardHistory', 'snapshot', 'workspace',
+    'invalidateCrossBoardUndo', 'CanvasViews', 'noSelection', 'selection', 'linkSource', 'render',
+    'showBoardView', 'save', 'focusCanvas', 'capturePositions', 'board', 'sanitizeBoardLinks',
+    'animatePositions', 'animateCamera',
+    `${syncSrc.slice(undoStart, undoEnd)}\nreturn { undoRedo };`,
+  )(
+    null, null, null, () => undoHistory.get('b1'), () => ({}), undoWs,
+    () => {}, { reset() {} }, () => ({ kind: 'cards', ids: new Set() }), { kind: 'cards', ids: new Set() }, null,
+    () => {}, () => {}, () => {}, () => {}, () => new Map(), () => undoWs.boards[0], () => {}, () => {}, () => {},
+  );
+  undoRedo('undo');
+  expect(undoWs.boards[0].settings.groupId).toBe('g1');
+  expect(undoWs.boards[0].settings.pinned).toBe(true);
+  expect(undoWs.boards[0].settings.lastOpenedAt).toBe(99999);
+});
+
+test('CanvasLibrary: filtering, counts, hierarchy, pin/archive guards, group CRUD, duplicateBoard, and 947-card LOD paintBoardPreview', () => {
+  const richSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/01-rich-text.js', import.meta.url)), 'utf8');
+  const dataSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/02-data.js', import.meta.url)), 'utf8');
+  const renderSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/07-render.js', import.meta.url)), 'utf8');
+  const libSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/12-board-library.js', import.meta.url)), 'utf8');
+
+  const store = new Map();
+  const mockStorage = {
+    getItem: k => store.get(k) ?? null,
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  let libUid = 1;
+  const toasts = [];
+  const switched = [];
+  const silentActivated = [];
+  const ws = {
+    version: 3,
+    activeId: 'b1',
+    groups: [
+      { id: 'g1', name: '工作项目', color: '#0f766e' },
+      { id: 'g2', name: '思考与方法', color: '#4f46e5' },
+    ],
+    themes: [],
+    boards: [
+      { id: 'b1', name: '路线图', view: { x: 10, y: 20, scale: 1.5 }, nodes: [{ id: 'n1', x: 0, y: 0, w: 200, h: 100, tone: 'topic', subBoardId: 'b2' }], edges: [], settings: { ...CanvasData.newSettings(), groupId: 'g1', pinned: true, lastOpenedAt: 500 } },
+      { id: 'b2', name: '子图', view: null, nodes: [], edges: [], settings: { ...CanvasData.newSettings(), parentId: 'b1', groupId: 'g1', pinned: false, lastOpenedAt: 200 } },
+      { id: 'b3', name: '未分组笔记', view: null, nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: null, pinned: false, lastOpenedAt: 0 } },
+      { id: 'b4', name: '旧归档', view: null, nodes: [], edges: [], settings: { ...CanvasData.newSettings(), groupId: 'g2', pinned: true, archived: true, lastOpenedAt: 900 } },
+    ],
+  };
+  const { CanvasLibrary } = new Function(
+    'localStorage', 'workspace', 'CanvasData', 'render', 'save', 'toast', 'switchBoard',
+    'activateBoardInPlace', 'invalidateCrossBoardUndo', 'document', '$', 'icon',
+    `${richSrc}\n${libSrc}\nreturn { CanvasLibrary };`,
+  )(
+    mockStorage,
+    ws,
+    { ...CanvasData, uid: () => 'lib-uid-' + (libUid++) },
+    () => {},
+    () => {},
+    (msg, kind) => toasts.push({ msg, kind }),
+    id => { ws.activeId = id; switched.push(id); },
+    id => { ws.activeId = id; silentActivated.push(id); },
+    () => {},
+    { querySelectorAll: () => [], querySelector: () => null },
+    () => null,
+    () => '',
+  );
+
+  // Counts & Filtering
+  expect(CanvasLibrary.libraryCounts(ws, ['b2', 'b1'])).toMatchObject({
+    all: 3, pinned: 1, ungrouped: 1, archived: 1,
+  });
+  expect(CanvasLibrary.filterBoards(ws, 'all', '').map(b => b.id)).toEqual(['b1', 'b2', 'b3']);
+  expect(CanvasLibrary.filterBoards(ws, 'g1', '').map(b => b.id)).toEqual(['b1', 'b2']);
+  expect(CanvasLibrary.filterBoards(ws, 'ungrouped', '').map(b => b.id)).toEqual(['b3']);
+  expect(CanvasLibrary.filterBoards(ws, 'pinned', '').map(b => b.id)).toEqual(['b1']);
+  expect(CanvasLibrary.filterBoards(ws, 'archived', '').map(b => b.id)).toEqual(['b4']);
+  expect(CanvasLibrary.filterBoards(ws, 'recent', '', ['b2', 'b1']).map(b => b.id)).toEqual(['b2', 'b1']);
+  expect(CanvasLibrary.filterBoards(ws, 'all', '笔记').map(b => b.id)).toEqual(['b3']);
+
+  // Hierarchy order preserves parent -> child and safely handles cycles
+  const ordered = CanvasLibrary.hierarchyOrder([ws.boards[1], ws.boards[0]]);
+  expect(ordered.map(o => [o.item.id, o.depth])).toEqual([['b1', 0], ['b2', 1]]);
+
+  // duplicateBoard invariants
+  const dup = CanvasLibrary.duplicateBoard('b1');
+  expect(dup.id).not.toBe('b1');
+  expect(dup.name).toBe('路线图（副本）');
+  expect(dup.view).toBeNull();
+  expect(dup.settings.parentId).toBeNull();
+  expect(dup.settings.groupId).toBe('g1');
+  expect(dup.settings.archived).toBe(false);
+  expect(dup.settings.pinned).toBe(false);
+  expect(dup.nodes[0].subBoardId).toBeUndefined();
+  const dup2 = CanvasLibrary.duplicateBoard('b1');
+  expect(dup2.name).toBe('路线图（副本） (2)');
+
+  // Pin & Group CRUD & Delete group orphan clearing
+  expect(CanvasLibrary.togglePin('b3')).toBe(true);
+  expect(ws.boards.find(b => b.id === 'b3').settings.pinned).toBe(true);
+  const gNew = CanvasLibrary.createGroup('  新研究空间  ', '#2563eb');
+  expect(gNew.name).toBe('新研究空间');
+  expect(CanvasLibrary.assignGroup('b3', gNew.id)).toBe(true);
+  expect(ws.boards.find(b => b.id === 'b3').settings.groupId).toBe(gNew.id);
+  expect(CanvasLibrary.updateGroup(gNew.id, { name: '研究空间v2', color: '#be185d' })).toBe(true);
+  expect(ws.groups.find(g => g.id === gNew.id)).toMatchObject({ name: '研究空间v2', color: '#be185d' });
+  expect(CanvasLibrary.deleteGroup(gNew.id)).toBe(true);
+  expect(ws.boards.find(b => b.id === 'b3').settings.groupId).toBeNull();
+
+  // Archive active board auto-switches fallback, and last active board cannot be archived
+  expect(CanvasLibrary.toggleArchive('b1')).toBe(true);
+  expect(ws.boards.find(b => b.id === 'b1').settings.archived).toBe(true);
+  expect(silentActivated.length).toBe(1);
+  expect(ws.activeId).not.toBe('b1');
+  // Archive remaining down to 1 active board, then verify guard refuses archiving last active board
+  for (const b of ws.boards) {
+    if (b.id !== ws.activeId && !b.settings.archived) CanvasLibrary.toggleArchive(b.id);
+  }
+  expect(CanvasLibrary.toggleArchive(ws.activeId)).toBe(false);
+  expect(toasts.at(-1).kind).toBe('error');
+
+  // paintBoardPreview renders non-active board + applies LOD on 947-card board
+  const previewStart = renderSrc.indexOf('function mixHex(');
+  const previewMidEnd = renderSrc.indexOf('function paintAppearance(');
+  const sceneStart = renderSrc.indexOf('function rectBounds(');
+  const sceneEnd = renderSrc.indexOf('function paintMap(');
+  const bigNodes = Array.from({ length: 947 }, (_, i) => ({
+    id: 'n' + i, x: (i % 30) * 300, y: Math.floor(i / 30) * 160, w: 240, h: 110, tone: i === 0 ? 'topic' : 'idea',
+  }));
+  const bigEdges = [
+    ...Array.from({ length: 946 }, (_, i) => ({ id: 'eb' + i, from: 'n0', to: 'n' + (i + 1), kind: 'branch', label: '' })),
+    { id: 'el1', from: 'n1', to: 'n2', kind: 'link', label: '' },
+  ];
+  const smallBoard = { id: 'small', name: 'Small', nodes: bigNodes.slice(0, 4), edges: bigEdges.slice(0, 3), settings: CanvasData.newSettings() };
+  const bigBoard = { id: 'big', name: 'Big', nodes: bigNodes, edges: bigEdges, settings: CanvasData.newSettings() };
+
+  const stats = { roundRects: 0, fillRects: 0, lineTos: 0 };
+  const mockCtx = {
+    fillStyle: '', strokeStyle: '', globalAlpha: 1, lineWidth: 1,
+    setTransform() {}, scale() {}, clearRect() {}, beginPath() {}, moveTo() {}, stroke() {}, fill() {},
+    setLineDash() {},
+    lineTo() { stats.lineTos++; },
+    rect() {},
+    roundRect() { stats.roundRects++; },
+    fillRect() { stats.fillRects++; },
+    strokeRect() {},
+  };
+  const mockCanvas = { width: 0, height: 0, clientWidth: 220, clientHeight: 138, getContext: () => mockCtx };
+  const { paintBoardPreview } = new Function(
+    'clamp', 'CanvasData', 'CanvasViews', 'board', 'window', 'selection', 'nodeDepths', 'inheritedBranches',
+    `${renderSrc.slice(previewStart, previewMidEnd)}\n${renderSrc.slice(sceneStart, sceneEnd)}\nreturn { paintBoardPreview };`,
+  )(
+    (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
+    CanvasData,
+    { paddedBounds: () => null, orderedFrames: entries => entries },
+    () => smallBoard,
+    { devicePixelRatio: 2 },
+    { kind: 'cards', ids: new Set() },
+    new Map(),
+    new Map(),
+  );
+
+  // Small board uses roundRect
+  paintBoardPreview(mockCanvas, smallBoard, { width: 220, height: 138 });
+  expect(stats.roundRects).toBe(4);
+
+  // 947-card board triggers LOD: skips roundRect for cards & skips 'link' edge, draws via fillRect rapidly
+  stats.roundRects = 0;
+  stats.fillRects = 0;
+  stats.lineTos = 0;
+  const t0 = performance.now();
+  paintBoardPreview(mockCanvas, bigBoard, { width: 220, height: 138 });
+  const elapsed = performance.now() - t0;
+  expect(stats.roundRects).toBe(0);
+  expect(stats.fillRects).toBe(948); // 1 background + 947 cards
+  expect(stats.lineTos).toBe(946); // link edge skipped in LOD
+  expect(elapsed).toBeLessThan(100);
+});

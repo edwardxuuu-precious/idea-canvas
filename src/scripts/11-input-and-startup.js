@@ -716,9 +716,16 @@ const action = {
   },
   'extract-subboard': extractToSubBoard,
   'copy-markdown': copySelectionAsMarkdown,
-  'board-new': () => openText('board-new'),
-  'board-rename': () => openText('board-rename', board().name),
-  'board-delete': deleteBoard,
+  'board-new': sourceEl => {
+    const groupId = sourceEl?.closest?.('#board-menu, #board-library') ? CanvasLibrary.currentGroupId() : null;
+    openText('board-new', '', groupId);
+  },
+  'board-rename': () => openText('board-rename', board().name, board().id),
+  'board-delete': () => deleteBoard(),
+  'board-library': () => CanvasLibrary.toggle(),
+  'board-library-from-menu': () => CanvasLibrary.openFromMenu(),
+  'board-pin': () => CanvasLibrary.togglePin(board().id),
+  'board-archive': () => CanvasLibrary.toggleArchive(board().id, { switchWhenActive: true }),
   'edit-selected': editSelection,
   'branch-selected': () => addBranch(),
   duplicate: duplicateSelected,
@@ -753,13 +760,13 @@ const action = {
 
 const layoutSafeActions = new Set(['arrange', 'fit', 'zoom-in', 'zoom-out', 'zoom-reset', 'toggle-map']);
 
-function runAction(name, run = action[name]) {
+function runAction(name, run = action[name], sourceEl = null) {
   hideGlancePreview();
   if (inlineEdit && name !== 'undo' && name !== 'redo' && name !== 'new-card') finishInline({ keepFocus: true });
   if (layoutDraft && !layoutSafeActions.has(name)) cancelLayout();
   if (openPopover && !['boards', 'files', 'search'].includes(name)) closePopover();
   if (openSelectionSubPopover && !['tone-menu', 'align-menu', 'selection-more'].includes(name)) closeSelectionSubPopovers();
-  run();
+  run(sourceEl);
 }
 
 function setNodesTone(nodes, toneId) {
@@ -946,7 +953,7 @@ document.addEventListener('click', async event => {
   }
   const button = event.target.closest('button');
   if (button?.dataset.action) {
-    runAction(button.dataset.action);
+    runAction(button.dataset.action, undefined, button);
     return;
   }
   if (openSelectionSubPopover && !selectionSubPopovers[openSelectionSubPopover].panel.contains(event.target)) {
@@ -966,7 +973,7 @@ document.addEventListener('click', async event => {
     syncNote();
     return;
   }
-  if (openPopover && !popovers[openPopover].panel.contains(event.target)) closePopover();
+  if (openPopover && event.target.isConnected && !popovers[openPopover].panel.contains(event.target)) closePopover();
 });
 
 viewport.addEventListener('pointerdown', beginPointer);
@@ -1141,10 +1148,36 @@ document.addEventListener('keydown', event => {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
   const key = event.key.toLowerCase();
   const mod = event.metaKey || event.ctrlKey;
-  if (modalOpen()) {
+  if (dialogOpen()) {
     if (noteDialog.open && mod && key === 'enter') {
       event.preventDefault();
       finishNote();
+    }
+    return;
+  }
+  if (mod && event.shiftKey && key === 'o') {
+    if (gesture) return;
+    event.preventDefault();
+    closeContextMenu();
+    closeSelectionSubPopovers();
+    if (inlineEdit) finishInline({ keepFocus: true });
+    CanvasLibrary.toggle();
+    return;
+  }
+  if (CanvasLibrary?.isOpen?.()) {
+    if (key === 'escape') {
+      event.preventDefault();
+      if (!CanvasLibrary.handleEscape()) {
+        CanvasLibrary.close();
+        focusCanvas();
+      }
+      return;
+    }
+    if (mod && key === 'k') {
+      event.preventDefault();
+      CanvasLibrary.close();
+      togglePopover('search', true);
+      return;
     }
     return;
   }
@@ -1614,7 +1647,7 @@ textDialog.addEventListener('close', () => {
   if (textDialog.open) return;
   modalText = null;
   textField.setCustomValidity('');
-  focusCanvas();
+  if (!CanvasLibrary?.isOpen?.()) focusCanvas();
 });
 helpDialog.addEventListener('close', () => {
   if (!helpDialog.open) focusCanvas();
@@ -1623,6 +1656,7 @@ helpDialog.addEventListener('close', () => {
 mountLayout();
 CanvasInspector.mount();
 CanvasViews.mount();
+CanvasLibrary.mount();
 render();
 showBoardView();
 if (desktop) {
@@ -1653,6 +1687,11 @@ if (desktop) {
       if (lastKeyClip.name === name && performance.now() - lastKeyClip.at < 400) return 'done';
       if (!noteIds().length) return 'ignored';
       copySelectionToClipboard(name === 'cut');
+      return 'done';
+    }
+    if (name === 'board-library' && !dialogOpen()) {
+      if (inlineEdit) finishInline({ keepFocus: true });
+      runAction(name);
       return 'done';
     }
     if (!action[name] || modalOpen()) return 'ignored';

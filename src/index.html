@@ -13,6 +13,7 @@
 <!-- @include styles/04-dock-and-dialogs.css -->
 <!-- @include styles/05-panels.css -->
 <!-- @include styles/06-editing-and-menus.css -->
+<!-- @include styles/07-board-library.css -->
 </style>
 </head>
 <body>
@@ -75,14 +76,20 @@
   <symbol id="i-distribute-x" viewBox="0 0 24 24"><path d="M3 4v16M21 4v16"/><rect x="9" y="7" width="6" height="10" rx="1"/></symbol>
   <symbol id="i-distribute-y" viewBox="0 0 24 24"><path d="M4 3h16M4 21h16"/><rect x="7" y="9" width="10" height="6" rx="1"/></symbol>
   <symbol id="i-command" viewBox="0 0 24 24"><path d="M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3Z"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.4 14.7 8.8l6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9Z"/></symbol>
+  <symbol id="i-star-fill" viewBox="0 0 24 24"><path fill="currentColor" stroke="currentColor" d="M12 3.4 14.7 8.8l6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9Z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8.5 6.5h12M8.5 12h12M8.5 17.5h12M4 6.5h.1M4 12h.1M4 17.5h.1"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4.5" rx="1.2"/><path d="M5 8.5v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-10M10 13h4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></symbol>
 </svg>
 
 <header class="bar">
   <div class="bar-left">
-    <div class="brand"><span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-brand"/></svg></span><span>想法画布</span></div>
+    <button type="button" class="brand brand-btn" id="brand-library-btn" data-action="board-library" title="打开画布库 (⌘⇧O)" aria-label="打开画布库"><span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-brand"/></svg></span><span>想法画布</span></button>
     <div class="bar-separator" aria-hidden="true"></div>
     <button type="button" id="board-toggle" class="board-trigger" data-action="boards" aria-expanded="false" aria-controls="board-menu" title="切换或管理画布">
-      <svg class="icon" aria-hidden="true"><use href="#i-board"/></svg><span id="board-title"></span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+      <span class="board-group-dot" id="board-group-dot" hidden aria-hidden="true"></span><svg class="icon" aria-hidden="true"><use href="#i-board"/></svg><span id="board-title"></span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
     </button>
     <nav id="board-breadcrumbs" class="breadcrumbs" aria-label="画布层级" hidden></nav>
     <span class="status" id="storage-status" role="status" title="内容保存在当前浏览器。换浏览器或移动文件前可导出可编辑 HTML。"><span class="status-dot" aria-hidden="true"></span><span class="status-label" id="storage-label">正在打开</span></span>
@@ -102,13 +109,20 @@
     <button type="button" class="btn btn-quiet" id="file-toggle" data-action="files" aria-label="文件和导出" aria-expanded="false" aria-controls="file-menu"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg><span>文件</span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></button>
   </div>
 
-  <section class="popover" id="board-menu" aria-label="画布列表" hidden>
-    <div class="menu-title">我的画布</div>
-    <div id="board-list"></div>
+  <section class="popover board-menu" id="board-menu" aria-label="画布列表" hidden>
+    <div class="board-menu-head">
+      <div class="board-menu-search">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="board-menu-filter" type="search" placeholder="过滤画布…" aria-label="过滤画布" autocomplete="off">
+      </div>
+      <div class="board-menu-pills" id="board-menu-pills" role="tablist" aria-label="按分组筛选"></div>
+    </div>
+    <div id="board-list" role="listbox" aria-label="画布列表"></div>
     <div class="menu-divider"></div>
-    <button type="button" class="menu-item" data-action="board-new"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>新建空白画布</span></button>
-    <button type="button" class="menu-item" data-action="board-rename"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg><span>重命名当前画布</span></button>
-    <button type="button" class="menu-item btn-danger" data-action="board-delete"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span>删除当前画布</span></button>
+    <div class="board-menu-footer">
+      <button type="button" class="menu-item" data-action="board-new"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>新建画布</span></button>
+      <button type="button" class="menu-item" data-action="board-library-from-menu"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg><span>管理全部画布</span><span class="menu-count" id="board-menu-archived-hint" hidden></span></button>
+    </div>
   </section>
 
   <div id="palette-backdrop" class="palette-backdrop" hidden></div>
@@ -382,6 +396,78 @@
     <button type="button" class="btn btn-outline" data-action="sync-copy" hidden>保留为新画布</button>
   </div>
 </main>
+<section id="board-library" class="board-library" role="dialog" aria-modal="true" aria-labelledby="board-library-heading" hidden>
+  <div class="board-library-shell">
+    <aside class="lib-sidebar" aria-label="画布空间与分组">
+      <div class="lib-sidebar-head">
+        <div class="lib-brand">
+          <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-brand"/></svg></span>
+          <h2 id="board-library-heading">画布库</h2>
+        </div>
+        <button type="button" class="btn btn-quiet lib-back-btn" data-lib-action="close" title="返回画布 (Esc)">
+          <svg class="icon" aria-hidden="true"><use href="#i-back"/></svg><span>返回画布</span>
+        </button>
+      </div>
+      <div class="lib-sidebar-scroll">
+        <nav class="lib-nav" aria-label="系统视图">
+          <button type="button" class="lib-nav-item" data-lib-scope="all">
+            <svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg><span>全部画布</span><span class="lib-count" data-lib-count="all">0</span>
+          </button>
+          <button type="button" class="lib-nav-item" data-lib-scope="recent">
+            <svg class="icon" aria-hidden="true"><use href="#i-view"/></svg><span>最近打开</span><span class="lib-count" data-lib-count="recent">0</span>
+          </button>
+          <button type="button" class="lib-nav-item" data-lib-scope="pinned" data-lib-drop-pinned="true">
+            <svg class="icon" aria-hidden="true"><use href="#i-star"/></svg><span>星标置顶</span><span class="lib-count" data-lib-count="pinned">0</span>
+          </button>
+          <button type="button" class="lib-nav-item" id="lib-ungrouped-btn" data-lib-scope="ungrouped" data-lib-drop-ungrouped="true" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-board"/></svg><span>未分组</span><span class="lib-count" data-lib-count="ungrouped">0</span>
+          </button>
+        </nav>
+        <section class="lib-groups-section" aria-label="分组空间">
+          <div class="lib-section-head">
+            <span>分组空间</span>
+            <button type="button" class="icon-btn lib-add-group-btn" data-lib-action="group-new" title="新建分组" aria-label="新建分组">
+              <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+            </button>
+          </div>
+          <div id="lib-group-editor" class="lib-group-editor" hidden></div>
+          <div id="lib-group-list" class="lib-group-list"></div>
+          <button type="button" class="btn btn-outline lib-default-groups-btn" id="lib-default-groups-btn" data-lib-action="import-default-groups" hidden>
+            导入推荐分组（工作项目 / 思考与方法 / 个人）
+          </button>
+        </section>
+      </div>
+      <div class="lib-sidebar-foot">
+        <button type="button" class="lib-nav-item" data-lib-scope="archived" data-lib-drop-archive="true">
+          <svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg><span>已归档</span><span class="lib-count" data-lib-count="archived">0</span>
+        </button>
+      </div>
+    </aside>
+    <div class="lib-main">
+      <header class="lib-toolbar">
+        <div class="lib-toolbar-title">
+          <span class="lib-title-dot" id="lib-title-dot" hidden aria-hidden="true"></span>
+          <h3 id="lib-view-title">全部画布</h3>
+          <span class="lib-title-count" id="lib-view-count"></span>
+        </div>
+        <div class="lib-toolbar-actions">
+          <div class="lib-search-box">
+            <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+            <input id="lib-search" type="search" placeholder="搜索画布…" aria-label="搜索画布名称" autocomplete="off">
+          </div>
+          <div class="lib-view-switch" role="group" aria-label="显示方式">
+            <button type="button" class="icon-btn" data-lib-view="grid" aria-label="网格视图" title="网格视图" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg></button>
+            <button type="button" class="icon-btn" data-lib-view="list" aria-label="列表视图" title="列表视图" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg></button>
+          </div>
+          <button type="button" class="btn btn-primary" data-action="board-new">
+            <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>新建画布</span>
+          </button>
+        </div>
+      </header>
+      <div class="lib-content" id="lib-content"></div>
+    </div>
+  </div>
+</section>
 <div id="sync-gate" class="sync-gate" hidden>
   <section class="sync-gate-card">
     <h1>连接本机画布</h1>
@@ -466,6 +552,7 @@
           <div><dt>平移画布</dt><dd><kbd>空格</kbd> 拖动 / 双指滚动</dd></div>
           <div><dt>缩放与查看全图</dt><dd>双指捏合 / 全图 <kbd>F</kbd></dd></div>
           <div><dt>搜索或执行命令</dt><dd><kbd data-mod>K</kbd> · <kbd>&gt;</kbd> 看命令</dd></div>
+          <div><dt>打开画布库</dt><dd><kbd data-mod>⇧O</kbd></dd></div>
         </dl>
       </section>
       <section class="help-group">
@@ -517,6 +604,7 @@
 <!-- @include scripts/08-editing-and-search.js -->
 <!-- @include scripts/09-export.js -->
 <!-- @include scripts/10-clipboard.js -->
+<!-- @include scripts/12-board-library.js -->
 <!-- @include scripts/11-input-and-startup.js -->
 })();
 </script>

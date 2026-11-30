@@ -9,6 +9,27 @@ function mergeThemes(incoming) {
   }
 }
 
+function mergeGroups(incoming) {
+  if (!Array.isArray(workspace.groups)) workspace.groups = [];
+  const byId = new Map(workspace.groups.map(item => [item.id, item]));
+  const idMap = new Map();
+  for (const group of incoming || []) {
+    if (!group?.id || !group?.name) continue;
+    const existing = byId.get(group.id);
+    if (existing && existing.name === group.name && existing.color === group.color) {
+      idMap.set(group.id, existing.id);
+      continue;
+    }
+    const entry = existing
+      ? { ...group, id: CanvasData.uid(), name: sliceChars(group.name + '（导入）', 40) }
+      : { ...group };
+    workspace.groups.push(entry);
+    byId.set(entry.id, entry);
+    idMap.set(group.id, entry.id);
+  }
+  return idMap;
+}
+
 function formatNodesAsMarkdown(nodeMap, tree, statuses, tags) {
   const statusMap = new Map((statuses || []).map(s => [s.id, s.name]));
   const tagMap = new Map((tags || []).map(t => [t.id, t.name]));
@@ -402,6 +423,8 @@ function extractToSubBoard() {
   checkpoint(true, false, true);
   const subBoard = CanvasData.makeBoard(subName);
   subBoard.settings.parentId = current.id;
+  subBoard.settings.groupId = current.settings.groupId || null;
+  subBoard.settings.lastOpenedAt = Date.now();
   subBoard.settings.appearance = structuredClone(current.settings.appearance);
   subBoard.settings.statuses = structuredClone(current.settings.statuses);
   subBoard.settings.tags = structuredClone(current.settings.tags);
@@ -507,6 +530,8 @@ async function importFile(file) {
   try {
     const incoming = CanvasData.parse(await file.text());
     mergeThemes(incoming.themes);
+    const groupIdMap = incoming.groups?.length ? mergeGroups(incoming.groups) : new Map();
+    const validGroupIds = new Set((workspace.groups || []).map(item => item.id));
     const names = new Set(workspace.boards.map(item => item.name));
     const idMap = new Map(incoming.boards.map(item => [item.id, CanvasData.uid()]));
     for (const item of incoming.boards) {
@@ -519,6 +544,9 @@ async function importFile(file) {
       if (item.settings) {
         item.settings.parentId = item.settings.parentId && idMap.has(item.settings.parentId)
           ? idMap.get(item.settings.parentId) : null;
+        const rawGroupId = item.settings.groupId;
+        const mappedGroupId = rawGroupId ? (groupIdMap.get(rawGroupId) || rawGroupId) : null;
+        item.settings.groupId = mappedGroupId && validGroupIds.has(mappedGroupId) ? mappedGroupId : null;
       }
       for (const node of item.nodes) {
         if (node.subBoardId) {

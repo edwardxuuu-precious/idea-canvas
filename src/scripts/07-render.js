@@ -1476,6 +1476,20 @@ function render() {
   cancelPositionAnimation();
   const current = board();
   $('#board-title').textContent = current.name;
+  const groupDot = $('#board-group-dot');
+  if (groupDot) {
+    const group = current.settings?.groupId
+      ? (workspace.groups || []).find(item => item.id === current.settings.groupId)
+      : null;
+    groupDot.hidden = !group;
+    if (group) {
+      groupDot.style.background = group.color;
+      groupDot.title = group.name;
+    } else {
+      groupDot.style.background = '';
+      groupDot.removeAttribute('title');
+    }
+  }
   document.title = current.name + ' · 想法画布';
   renderBreadcrumbs();
   $('#sample-hint').hidden = current.id !== 'starter';
@@ -1514,6 +1528,7 @@ function render() {
       positionSourcePopover();
     }
   }
+  if (typeof CanvasLibrary !== 'undefined') CanvasLibrary?.refreshIfOpen?.();
 }
 
 function scheduleMap() {
@@ -1540,6 +1555,269 @@ function paintChromeCover(rects) {
   }
 }
 
+function rectBounds(items) {
+  let left = Infinity;
+  let right = -Infinity;
+  let top = Infinity;
+  let bottom = -Infinity;
+  let count = 0;
+  for (const item of items) {
+    left = Math.min(left, item.x);
+    right = Math.max(right, item.x + item.w);
+    top = Math.min(top, item.y);
+    bottom = Math.max(bottom, item.y + item.h);
+    count++;
+  }
+  return count ? { left, right, top, bottom, w: right - left, h: bottom - top } : null;
+}
+
+function boardPreviewMeta(targetBoard) {
+  const nodes = targetBoard.nodes || [];
+  const edges = targetBoard.edges || [];
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const children = new Map();
+  const hasParent = new Set();
+  for (const edge of edges) {
+    if (edge.kind !== 'branch' || !byId.has(edge.from) || !byId.has(edge.to) || hasParent.has(edge.to)) continue;
+    hasParent.add(edge.to);
+    if (!children.has(edge.from)) children.set(edge.from, []);
+    children.get(edge.from).push(edge.to);
+  }
+  const depths = new Map();
+  const branchColors = new Map();
+  const queue = [];
+  for (const node of nodes) {
+    if (hasParent.has(node.id)) continue;
+    depths.set(node.id, 0);
+    if (node.branchStyle?.color) branchColors.set(node.id, node.branchStyle.color);
+    queue.push([node.id, 0]);
+  }
+  while (queue.length) {
+    const [id, depth] = queue.shift();
+    const inherited = branchColors.get(id);
+    for (const childId of children.get(id) || []) {
+      if (depths.has(childId)) continue;
+      depths.set(childId, depth + 1);
+      const childColor = byId.get(childId)?.branchStyle?.color || inherited;
+      if (childColor) branchColors.set(childId, childColor);
+      queue.push([childId, depth + 1]);
+    }
+  }
+  return { depths, branchColors };
+}
+
+function boardPreviewFrames(targetBoard, nodeMap) {
+  const frames = targetBoard.settings?.frames || [];
+  if (!frames.length) return [];
+  const entries = [];
+  for (const frame of frames) {
+    const members = (frame.members || []).map(id => nodeMap.get(id)).filter(Boolean);
+    const memberBox = members.length ? CanvasViews.paddedBounds(members) : null;
+    let box = frame.box || null;
+    if (box && memberBox) {
+      const left = Math.min(box.x, memberBox.x);
+      const top = Math.min(box.y, memberBox.y);
+      const right = Math.max(box.x + box.w, memberBox.x + memberBox.w);
+      const bottom = Math.max(box.y + box.h, memberBox.y + memberBox.h);
+      box = { x: left, y: top, w: right - left, h: bottom - top };
+    } else if (!box) {
+      box = memberBox;
+    }
+    if (box) entries.push({ frame, box });
+  }
+  return CanvasViews.orderedFrames(entries);
+}
+
+function paintBoardScene(ctx, targetBoard, {
+  width,
+  height,
+  nodes,
+  frameBoxes,
+  bounds,
+  viewportBox = null,
+  selectedSet = null,
+  dimmedSet = null,
+  depthOf,
+  branchColorOf,
+  fillBackground = false,
+  paddingX = 12,
+  paddingY = 10,
+  margin = 85,
+}) {
+  const appearance = targetBoard.settings?.appearance || CanvasData.newAppearance();
+  const dark = isDarkHex(appearance.background);
+  const accent = appearance.accent || (dark ? '#10b981' : '#0f766e');
+  const topicColor = mixHex(accent, '#0b171d', 0.56);
+  const softTopicColor = mixHex(accent, dark ? '#181c24' : '#ffffff', 0.7);
+
+  if (fillBackground) {
+    ctx.fillStyle = appearance.background || (dark ? '#101216' : '#f8f9fb');
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  if (!bounds && !viewportBox) {
+    ctx.strokeStyle = dark ? 'rgba(148, 163, 184, 0.2)' : 'rgba(100, 116, 139, 0.2)';
+    ctx.lineWidth = 1;
+    const w = 52;
+    const h = 28;
+    const rx = (width - w) / 2;
+    const ry = (height - h) / 2;
+    ctx.setLineDash?.([4, 3]);
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(rx, ry, w, h, 6);
+    else ctx.rect(rx, ry, w, h);
+    ctx.stroke();
+    ctx.setLineDash?.([]);
+    return null;
+  }
+
+  const scale = bounds
+    ? Math.min((width - paddingX) / (bounds.w + margin * 2), (height - paddingY) / (bounds.h + margin * 2))
+    : Math.min((width - 14) / viewportBox.visibleWidth, (height - 14) / viewportBox.visibleHeight);
+  const centerX = bounds ? (bounds.left + bounds.right) / 2 : viewportBox.cameraX;
+  const centerY = bounds ? (bounds.top + bounds.bottom) / 2 : viewportBox.cameraY;
+  const display = {
+    scale,
+    offsetX: width / 2 - centerX * scale,
+    offsetY: height / 2 - centerY * scale,
+  };
+  const x = value => value * scale + display.offsetX;
+  const y = value => value * scale + display.offsetY;
+  const lod = nodes.size > 300;
+
+  for (const { frame, box } of frameBoxes) {
+    const fx = x(box.x);
+    const fy = y(box.y);
+    const fw = Math.max(4, box.w * scale);
+    const fh = Math.max(4, box.h * scale);
+    const frameColor = frame.color || '#6d9780';
+    if (lod) {
+      ctx.fillStyle = frameColor;
+      ctx.globalAlpha = 0.09;
+      ctx.fillRect(fx, fy, fw, fh);
+      ctx.globalAlpha = 0.36;
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = frameColor;
+      ctx.strokeRect(fx, fy, fw, fh);
+      continue;
+    }
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(fx, fy, fw, fh, 3);
+    else ctx.rect(fx, fy, fw, fh);
+    ctx.fillStyle = frameColor;
+    ctx.globalAlpha = 0.09;
+    ctx.fill();
+    ctx.globalAlpha = 0.36;
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = frameColor;
+    ctx.stroke();
+  }
+
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = lod ? 0.85 : 1;
+  ctx.strokeStyle = dark ? 'rgba(148, 163, 184, 0.35)' : 'rgba(100, 116, 139, 0.35)';
+  ctx.beginPath();
+  for (const edge of targetBoard.edges || []) {
+    if (lod && edge.kind === 'link') continue;
+    const a = nodes.get(edge.from);
+    const b = nodes.get(edge.to);
+    if (!a || !b) continue;
+    ctx.moveTo(x(a.x + a.w / 2), y(a.y + a.h / 2));
+    ctx.lineTo(x(b.x + b.w / 2), y(b.y + b.h / 2));
+  }
+  ctx.stroke();
+
+  const cardFillDefault = appearance.card?.fill;
+  const nonTopicDefault = dark ? '#334155' : '#cbd5e1';
+  if (lod && !dimmedSet?.size) ctx.globalAlpha = 0.92;
+  for (const node of nodes.values()) {
+    const customFill = node.style?.fill || branchColorOf(node.id) || cardFillDefault;
+    const topicFill = depthOf(node.id) >= 3 ? softTopicColor : topicColor;
+    ctx.fillStyle = customFill || (node.tone === 'topic' ? topicFill : nonTopicDefault);
+    const rw = Math.max(lod ? 2.5 : 3, node.w * scale);
+    const rh = Math.max(lod ? 2 : 2.5, node.h * scale);
+    const rx = x(node.x);
+    const ry = y(node.y);
+    if (lod) {
+      if (dimmedSet?.size) ctx.globalAlpha = dimmedSet.has(node.id) ? 0.28 : 0.92;
+      ctx.fillRect(rx, ry, rw, rh);
+      continue;
+    }
+    ctx.globalAlpha = dimmedSet?.has(node.id) ? 0.28 : 0.92;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(rx, ry, rw, rh, Math.min(2.5, rw / 3, rh / 3));
+    else ctx.rect(rx, ry, rw, rh);
+    ctx.fill();
+    if (selectedSet?.has(node.id)) {
+      ctx.globalAlpha = 0.95;
+      ctx.lineWidth = 1.3;
+      ctx.strokeStyle = accent;
+      ctx.stroke();
+    }
+  }
+
+  if (viewportBox) {
+    ctx.globalAlpha = 1;
+    const viewW = viewportBox.visibleWidth * scale;
+    const viewH = viewportBox.visibleHeight * scale;
+    const viewX = x(viewportBox.cameraX) - viewW / 2;
+    const viewY = y(viewportBox.cameraY) - viewH / 2;
+    const boxLeft = clamp(viewX, 1.5, width - 1.5);
+    const boxTop = clamp(viewY, 1.5, height - 1.5);
+    const boxRight = clamp(viewX + viewW, 1.5, width - 1.5);
+    const boxBottom = clamp(viewY + viewH, 1.5, height - 1.5);
+    if (boxRight - boxLeft > 2 && boxBottom - boxTop > 2) {
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(boxLeft, boxTop, boxRight - boxLeft, boxBottom - boxTop, 3);
+      else ctx.rect(boxLeft, boxTop, boxRight - boxLeft, boxBottom - boxTop);
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = 0.14;
+      ctx.fill();
+      ctx.globalAlpha = 0.72;
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = accent;
+      ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+  return display;
+}
+
+function paintBoardPreview(canvasEl, targetBoard, { width = 220, height = 138, highlightSelection = false } = {}) {
+  if (!canvasEl || !targetBoard) return null;
+  const w = Math.max(1, width || canvasEl.clientWidth || 220);
+  const h = Math.max(1, height || canvasEl.clientHeight || 138);
+  const density = Math.min(window.devicePixelRatio || 1, 2);
+  canvasEl.width = Math.round(w * density);
+  canvasEl.height = Math.round(h * density);
+  const ctx = canvasEl.getContext('2d');
+  if (!ctx) return null;
+  ctx.setTransform ? ctx.setTransform(density, 0, 0, density, 0, 0) : ctx.scale(density, density);
+  ctx.clearRect(0, 0, w, h);
+
+  const nodes = new Map((targetBoard.nodes || []).map(node => [node.id, node]));
+  const frameBoxes = boardPreviewFrames(targetBoard, nodes);
+  const bounds = rectBounds([...nodes.values(), ...frameBoxes.map(({ box }) => box)]);
+  const isCurrent = targetBoard === board();
+  const meta = isCurrent ? null : boardPreviewMeta(targetBoard);
+  const selectedSet = highlightSelection && isCurrent && selection.kind === 'cards' ? selection.ids : null;
+
+  return paintBoardScene(ctx, targetBoard, {
+    width: w,
+    height: h,
+    nodes,
+    frameBoxes,
+    bounds,
+    selectedSet,
+    depthOf: id => (isCurrent ? nodeDepths.get(id) : meta.depths.get(id)) ?? 0,
+    branchColorOf: id => isCurrent ? inheritedBranches.get(id)?.color : meta.branchColors.get(id),
+    fillBackground: true,
+    paddingX: 20,
+    paddingY: 16,
+    margin: 70,
+  });
+}
+
 function paintMap() {
   mapFrame = 0;
   const positions = activeLayoutPositions || gesture?.positions || layoutDraft?.result?.positions;
@@ -1555,103 +1833,27 @@ function paintMap() {
   ctx.clearRect(0, 0, width, height);
   ctx.scale(density, density);
   const current = board();
-  const dark = isDarkHex(current.settings.appearance.background);
-  const accent = current.settings.appearance.accent || (dark ? '#10b981' : '#0f766e');
-  const topicColor = mixHex(accent, '#0b171d', 0.56);
-  const softTopicColor = mixHex(accent, dark ? '#181c24' : '#ffffff', 0.7);
   const viewportSizeNow = viewportSize();
   const visibleWidth = viewportSizeNow.width / camera.scale;
   const visibleHeight = viewportSizeNow.height / camera.scale;
-  const shown = [...nodes.values()];
   const frameBoxes = CanvasViews.orderedFrames(
     current.settings.frames
       .map(frame => ({ frame, box: CanvasViews.frameRect(frame, positions, visibility.hidden) }))
       .filter(item => item.box),
   );
-  const bounds = boundsOf([
-    ...shown,
-    ...frameBoxes.map(({ box }) => box),
-  ]);
-  const margin = 85;
-  const scale = bounds
-    ? Math.min((width - 12) / (bounds.w + margin * 2), (height - 10) / (bounds.h + margin * 2))
-    : Math.min((width - 14) / visibleWidth, (height - 14) / visibleHeight);
-  const left = bounds ? (bounds.left + bounds.right) / 2 : camera.x;
-  const top = bounds ? (bounds.top + bounds.bottom) / 2 : camera.y;
-  const display = {
-    scale, offsetX: width / 2 - left * scale, offsetY: height / 2 - top * scale,
-  };
-  mapGeometry = display;
-  const x = value => value * scale + display.offsetX;
-  const y = value => value * scale + display.offsetY;
-  for (const { frame, box } of frameBoxes) {
-    ctx.beginPath();
-    const fw = Math.max(4, box.w * scale);
-    const fh = Math.max(4, box.h * scale);
-    if (ctx.roundRect) ctx.roundRect(x(box.x), y(box.y), fw, fh, 3);
-    else ctx.rect(x(box.x), y(box.y), fw, fh);
-    ctx.fillStyle = frame.color || '#6d9780';
-    ctx.globalAlpha = 0.09;
-    ctx.fill();
-    ctx.globalAlpha = 0.36;
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = frame.color || '#6d9780';
-    ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = dark ? 'rgba(148, 163, 184, 0.35)' : 'rgba(100, 116, 139, 0.35)';
-  ctx.beginPath();
-  for (const { from, to } of current.edges) {
-    const a = nodes.get(from);
-    const b = nodes.get(to);
-    if (!a || !b) continue;
-    ctx.moveTo(x(a.x + a.w / 2), y(a.y + a.h / 2));
-    ctx.lineTo(x(b.x + b.w / 2), y(b.y + b.h / 2));
-  }
-  ctx.stroke();
-  const selectedSet = selection.kind === 'cards' ? selection.ids : null;
-  for (const node of nodes.values()) {
-    const customFill = node.style?.fill || inheritedBranches.get(node.id)?.color || current.settings.appearance.card.fill;
-    const topicFill = (nodeDepths.get(node.id) ?? 0) >= 3 ? softTopicColor : topicColor;
-    ctx.fillStyle = customFill || (node.tone === 'topic' ? topicFill : dark ? '#334155' : '#cbd5e1');
-    ctx.globalAlpha = visibility.dimmed.has(node.id) ? .28 : .92;
-    const rw = Math.max(3, node.w * scale);
-    const rh = Math.max(2.5, node.h * scale);
-    const rx = x(node.x);
-    const ry = y(node.y);
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(rx, ry, rw, rh, Math.min(2.5, rw / 3, rh / 3));
-    else ctx.rect(rx, ry, rw, rh);
-    ctx.fill();
-    if (selectedSet?.has(node.id)) {
-      ctx.globalAlpha = 0.95;
-      ctx.lineWidth = 1.3;
-      ctx.strokeStyle = accent;
-      ctx.stroke();
-    }
-  }
-  ctx.globalAlpha = 1;
-  const viewW = visibleWidth * scale;
-  const viewH = visibleHeight * scale;
-  const viewX = x(camera.x) - viewW / 2;
-  const viewY = y(camera.y) - viewH / 2;
-  const boxLeft = clamp(viewX, 1.5, width - 1.5);
-  const boxTop = clamp(viewY, 1.5, height - 1.5);
-  const boxRight = clamp(viewX + viewW, 1.5, width - 1.5);
-  const boxBottom = clamp(viewY + viewH, 1.5, height - 1.5);
-  if (boxRight - boxLeft > 2 && boxBottom - boxTop > 2) {
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(boxLeft, boxTop, boxRight - boxLeft, boxBottom - boxTop, 3);
-    else ctx.rect(boxLeft, boxTop, boxRight - boxLeft, boxBottom - boxTop);
-    ctx.fillStyle = accent;
-    ctx.globalAlpha = 0.14;
-    ctx.fill();
-    ctx.globalAlpha = 0.72;
-    ctx.lineWidth = 1.2;
-    ctx.strokeStyle = accent;
-    ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
+  const bounds = rectBounds([...nodes.values(), ...frameBoxes.map(({ box }) => box)]);
+  mapGeometry = paintBoardScene(ctx, current, {
+    width,
+    height,
+    nodes,
+    frameBoxes,
+    bounds,
+    viewportBox: { visibleWidth, visibleHeight, cameraX: camera.x, cameraY: camera.y },
+    selectedSet: selection.kind === 'cards' ? selection.ids : null,
+    dimmedSet: visibility.dimmed,
+    depthOf: id => nodeDepths.get(id) ?? 0,
+    branchColorOf: id => inheritedBranches.get(id)?.color,
+    fillBackground: false,
+  });
 }
 

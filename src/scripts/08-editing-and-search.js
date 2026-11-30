@@ -1667,7 +1667,7 @@ function openText(kind, initial = '', id = null, triggerKey = null) {
   }
 }
 
-function switchBoard(id) {
+function activateBoardInPlace(id) {
   if (inlineEdit) finishInline({ keepFocus: true });
   cancelCameraAnimation();
   cancelPositionAnimation();
@@ -1683,6 +1683,7 @@ function switchBoard(id) {
   closePopover();
   closeSourcePopover();
   workspace.activeId = id;
+  if (typeof CanvasLibrary !== 'undefined') CanvasLibrary.recordRecent(id);
   selection = noSelection();
   worldZoom = 1;
   world.style.zoom = '';
@@ -1690,6 +1691,11 @@ function switchBoard(id) {
   setMode('select');
   showBoardView();
   save();
+}
+
+function switchBoard(id) {
+  if (typeof CanvasLibrary !== 'undefined' && CanvasLibrary.isOpen()) CanvasLibrary.close();
+  activateBoardInPlace(id);
   focusCanvas();
 }
 
@@ -1705,14 +1711,25 @@ function commitText() {
   textDialog.close();
   if (kind === 'board-new') {
     const next = CanvasData.makeBoard(text);
+    const activeGroupId = id || (typeof CanvasLibrary !== 'undefined' ? CanvasLibrary.newBoardGroupId() : null);
+    if (activeGroupId) next.settings.groupId = activeGroupId;
+    next.settings.lastOpenedAt = Date.now();
     workspace.boards.push(next);
     invalidateCrossBoardUndo();
     switchBoard(next.id);
     return;
   }
-  if (kind === 'board-rename' && board().name !== text) {
-    checkpoint();
-    board().name = text;
+  if (kind === 'board-rename') {
+    const target = (id ? workspace.boards.find(item => item.id === id) : null) || board();
+    if (target && target.name !== text) {
+      if (target.id === workspace.activeId) checkpoint();
+      target.name = text;
+      if (target.settings) target.settings.lastOpenedAt = Date.now();
+      render();
+      save();
+    }
+    if (typeof CanvasLibrary === 'undefined' || !CanvasLibrary.isOpen()) focusCanvas();
+    return;
   }
   if (kind === 'edge' && edgeBy(id)?.label !== text) {
     checkpoint();
@@ -1723,14 +1740,17 @@ function commitText() {
   focusCanvas();
 }
 
-function deleteBoard() {
+function deleteBoard(targetId = null) {
   if (workspace.boards.length <= 1) return;
-  const current = board();
+  const id = typeof targetId === 'string' ? targetId : board().id;
+  const target = workspace.boards.find(item => item.id === id);
+  if (!target) return;
   closePopover();
-  if (!confirm('删除「' + current.name + '」及其中的卡片和连线？')) return;
-  const deletedId = current.id;
-  const fallbackParent = current.settings.parentId || null;
-  const index = workspace.boards.indexOf(current);
+  if (!confirm('删除「' + target.name + '」及其中的卡片和连线？')) return;
+  const deletedId = target.id;
+  const wasActive = deletedId === workspace.activeId;
+  const fallbackParent = target.settings?.parentId || null;
+  const index = workspace.boards.indexOf(target);
   workspace.boards.splice(index, 1);
   for (const item of workspace.boards) {
     if (item.settings.parentId === deletedId) item.settings.parentId = fallbackParent === item.id ? null : fallbackParent;
@@ -1741,7 +1761,23 @@ function deleteBoard() {
   history.delete(deletedId);
   scrubDeletedBoardFromHistory(deletedId, fallbackParent);
   invalidateCrossBoardUndo();
-  switchBoard(workspace.boards[Math.min(index, workspace.boards.length - 1)].id);
+  if (typeof CanvasLibrary !== 'undefined') CanvasLibrary.forgetBoard(deletedId);
+  const remainingActive = workspace.boards.filter(item => !item.settings?.archived);
+  if (wasActive) {
+    const fallback = remainingActive[0] || workspace.boards[Math.min(index, workspace.boards.length - 1)];
+    if (fallback.settings?.archived) fallback.settings.archived = false;
+    if (typeof CanvasLibrary !== 'undefined' && CanvasLibrary.isOpen()) {
+      activateBoardInPlace(fallback.id);
+    } else {
+      switchBoard(fallback.id);
+    }
+  } else {
+    if (!remainingActive.length && workspace.boards[0]?.settings) {
+      workspace.boards[0].settings.archived = false;
+    }
+    render();
+    save();
+  }
   toast('已删除画布');
 }
 
@@ -1755,11 +1791,13 @@ function closePopover() {
   closeSourcePopover();
   $('#palette-backdrop').hidden = true;
   if (!openPopover) return;
-  const { panel, toggle } = popovers[openPopover];
+  const closingKey = openPopover;
+  const { panel, toggle } = popovers[closingKey];
   if (panel.contains(document.activeElement)) document.activeElement.blur?.();
   panel.hidden = true;
   toggle.setAttribute('aria-expanded', 'false');
   openPopover = null;
+  if (closingKey === 'boards' && typeof CanvasLibrary !== 'undefined') CanvasLibrary.closePopover();
 }
 
 function togglePopover(key, forceOpen = false) {
@@ -1772,7 +1810,7 @@ function togglePopover(key, forceOpen = false) {
   $('#palette-backdrop').hidden = key !== 'search';
   panel.hidden = false;
   toggle.setAttribute('aria-expanded', 'true');
-  if (key === 'boards') renderBoardMenu();
+  if (key === 'boards') CanvasLibrary.openPopover();
   if (key === 'search') {
     activeMatch = 0;
     renderResults();
@@ -1780,64 +1818,6 @@ function togglePopover(key, forceOpen = false) {
     searchInput.focus();
     searchInput.select();
   }
-}
-
-function renderBoardMenu() {
-  const byId = new Map(workspace.boards.map(item => [item.id, item]));
-  const childrenOf = new Map();
-  const roots = [];
-  for (const item of workspace.boards) {
-    const parentId = item.settings?.parentId;
-    if (parentId && parentId !== item.id && byId.has(parentId)) {
-      if (!childrenOf.has(parentId)) childrenOf.set(parentId, []);
-      childrenOf.get(parentId).push(item);
-    } else {
-      roots.push(item);
-    }
-  }
-  const ordered = [];
-  const seen = new Set();
-  const walk = (item, depth) => {
-    if (seen.has(item.id)) return;
-    seen.add(item.id);
-    ordered.push({ item, depth });
-    for (const child of childrenOf.get(item.id) || []) walk(child, depth + 1);
-  };
-  for (const root of roots) walk(root, 0);
-  for (const item of workspace.boards) walk(item, 0);
-
-  const options = ordered.map(({ item: current, depth }) => {
-    const button = document.createElement('button');
-    button.className = 'menu-item' + (depth ? ' is-child' : '');
-    button.type = 'button';
-    button.dataset.board = current.id;
-    button.setAttribute('aria-current', current.id === workspace.activeId);
-    if (depth) button.style.setProperty('--board-depth', Math.min(depth, 4));
-    if (depth) {
-      const glyph = document.createElement('span');
-      glyph.className = 'menu-branch-glyph';
-      glyph.setAttribute('aria-hidden', 'true');
-      glyph.textContent = '↳';
-      button.append(glyph);
-    }
-    const boardIcon = document.createElement('span');
-    boardIcon.innerHTML = icon('board');
-    button.append(boardIcon.firstElementChild);
-    const title = document.createElement('span');
-    title.textContent = current.name;
-    const count = document.createElement('span');
-    count.className = 'menu-count';
-    count.textContent = String(current.nodes.length);
-    button.append(title, count);
-    if (current.id === workspace.activeId) {
-      const checkWrap = document.createElement('span');
-      checkWrap.innerHTML = '<svg class="icon end-icon" aria-hidden="true"><use href="#i-check"/></svg>';
-      button.append(checkWrap.firstElementChild);
-    }
-    return button;
-  });
-  $('#board-list').replaceChildren(...options);
-  controls['board-delete'].disabled = workspace.boards.length <= 1;
 }
 
 function selectMatch(index, scroll = false) {
@@ -1861,7 +1841,12 @@ function paletteCommands() {
   const dark = isDarkHex(current.settings.appearance.background);
   return [
     { id: 'new-card', label: '新建卡片', icon: 'plus', keys: 'N', words: 'add create card' },
+    { id: 'board-library', label: '打开画布库', icon: 'grid', keys: modKey + '⇧O', words: 'library spaces groups manage 画布库 分组 空间 归档' },
     { id: 'board-new', label: '新建空白画布', icon: 'board', words: 'board canvas new' },
+    { id: 'board-pin', label: current.settings?.pinned ? '取消置顶当前画布' : '置顶当前画布', icon: 'star', words: 'pin star favorite 置顶 星标' },
+    { id: 'board-archive', label: current.settings?.archived ? '取消归档当前画布' : '归档当前画布', icon: 'archive', when: current.settings?.archived || workspace.boards.filter(item => !item.settings?.archived).length > 1, words: 'archive restore 归档 恢复' },
+    { id: 'board-rename', label: '重命名当前画布', icon: 'edit', words: 'rename board 重命名 画布' },
+    { id: 'board-delete', label: '删除当前画布', icon: 'trash', when: workspace.boards.length > 1, words: 'delete board 删除 画布' },
     { id: 'auto-arrange', label: '自动整理画布', icon: 'arrange', when: nonEmpty, words: 'auto layout arrange tidy' },
     { id: 'arrange', label: '打开布局面板', icon: 'arrange', when: nonEmpty, words: 'layout' },
     { id: 'fit', label: '查看全图', icon: 'fit', keys: 'F', words: 'fit zoom overview' },
@@ -1944,7 +1929,7 @@ function renderResults() {
   if (hasQuery && !commandOnly) {
     for (const item of workspace.boards) {
       if (item.name.toLocaleLowerCase().includes(query)) {
-        entries.push({ kind: 'board', board: item, score: item.id === activeBoard.id ? 4 : 3 });
+        entries.push({ kind: 'board', board: item, score: item.id === activeBoard.id ? 4 : item.settings?.archived ? 1 : 3 });
       }
     }
   }
@@ -1989,12 +1974,31 @@ function renderResults() {
     const title = document.createElement('strong');
     const excerpt = document.createElement('small');
     if (entry.kind === 'board') {
+      const group = entry.board.settings?.groupId
+        ? (workspace.groups || []).find(item => item.id === entry.board.settings.groupId)
+        : null;
+      const main = document.createElement('div');
+      main.className = 'search-result-main';
+      if (group) {
+        const dot = document.createElement('span');
+        dot.className = 'search-tone-dot';
+        dot.style.background = group.color;
+        main.append(dot);
+      }
       appendHighlighted(title, entry.board.name, query);
+      main.append(title);
+      head.append(main);
+      if (group) {
+        const groupBadge = document.createElement('span');
+        groupBadge.className = 'search-badge';
+        groupBadge.textContent = group.name;
+        head.append(groupBadge);
+      }
       const badge = document.createElement('span');
-      badge.className = 'search-badge is-board';
-      badge.textContent = '画布';
-      head.append(title, badge);
-      excerpt.textContent = `${entry.board.nodes.length} 张卡片 · 切换到此画布`;
+      badge.className = 'search-badge' + (entry.board.settings?.archived ? '' : ' is-board');
+      badge.textContent = entry.board.settings?.archived ? '已归档' : '画布';
+      head.append(badge);
+      excerpt.textContent = (entry.board.settings?.archived ? '已归档 · ' : '') + `${entry.board.nodes.length} 张卡片 · 切换到此画布`;
     } else {
       const { node, board: ownerBoard } = entry;
       const main = document.createElement('div');

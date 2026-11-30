@@ -198,7 +198,8 @@ function demoWorkspace() {
     view: null,
   };
   board.settings = CanvasData.newSettings();
-  return { version: 3, activeId: board.id, boards: [board], themes: [] };
+  board.settings.groupId = 'work-thinking';
+  return { version: 3, activeId: board.id, boards: [board], themes: [], groups: CanvasData.defaultGroups() };
 }
 
 const embedded = JSON.parse($('#canvas-data').textContent);
@@ -277,7 +278,7 @@ async function browserOpen() {
 }
 
 const contentOf = state => JSON.stringify({
-  boards: state.boards.map(({ view, ...content }) => content), themes: state.themes,
+  boards: state.boards.map(({ view, ...content }) => content), themes: state.themes, groups: state.groups || [],
 });
 const dirty = () => contentOf(workspace) !== lastSyncedContent;
 try {
@@ -327,7 +328,8 @@ const noteIds = () => selection.kind === 'cards' ? [...selection.ids] : [];
 const chosenCard = () => selection.kind === 'cards' && selection.ids.size === 1
   ? nodeBy(selection.ids.values().next().value) : null;
 const chosenEdge = () => selection.kind === 'edge' ? edgeBy(selection.id) : null;
-const modalOpen = () => noteDialog.open || textDialog.open || helpDialog.open || lightboxDialog.open;
+const dialogOpen = () => noteDialog.open || textDialog.open || helpDialog.open || lightboxDialog.open;
+const modalOpen = () => dialogOpen() || Boolean(CanvasLibrary?.isOpen?.());
 
 function scheduleQuietStatus() {
   clearTimeout(quietStatusTimer);
@@ -565,12 +567,16 @@ async function saveConflictCopy() {
   controls['sync-copy'].disabled = true;
   try {
     const current = await readShared(null);
-    const last = lastSyncedContent ? JSON.parse(lastSyncedContent) : { boards: [], themes: [] };
+    const last = lastSyncedContent ? JSON.parse(lastSyncedContent) : { boards: [], themes: [], groups: [] };
     const prior = new Map(last.boards.map(item => [item.id, JSON.stringify(item)]));
     const pending = JSON.parse(contentOf(workspace));
     const local = pending.boards.filter(item => JSON.stringify(item) !== prior.get(item.id));
     adoptShared(current);
     if (JSON.stringify(last.themes) !== JSON.stringify(pending.themes)) mergeThemes(pending.themes);
+    const groupIdMap = JSON.stringify(last.groups || []) !== JSON.stringify(pending.groups || [])
+      ? mergeGroups(pending.groups || [])
+      : new Map();
+    const validGroupIds = new Set((workspace.groups || []).map(item => item.id));
     unresolved = false;
     const names = new Set(workspace.boards.map(item => item.name));
     const localIdMap = new Map(local.map(item => [item.id, CanvasData.uid()]));
@@ -586,6 +592,9 @@ async function saveConflictCopy() {
       if (copy.settings) {
         copy.settings.parentId = copy.settings.parentId && localIdMap.has(copy.settings.parentId)
           ? localIdMap.get(copy.settings.parentId) : null;
+        const rawGroupId = copy.settings.groupId;
+        const mappedGroupId = rawGroupId ? (groupIdMap.get(rawGroupId) || rawGroupId) : null;
+        copy.settings.groupId = mappedGroupId && validGroupIds.has(mappedGroupId) ? mappedGroupId : null;
       }
       for (const node of copy.nodes || []) {
         if (node.subBoardId) {
@@ -717,6 +726,8 @@ function checkpoint(withView = false, withThemes = false, withWorkspace = false)
   past.push(snapshot(withView, withThemes, withWorkspace));
   if (past.length > 60) past.shift();
   future.length = 0;
+  const current = board();
+  if (current?.settings) current.settings.lastOpenedAt = Date.now();
 }
 
 function scrubDeletedBoardFromHistory(deletedId, fallbackParent) {
@@ -771,6 +782,10 @@ function undoRedo(which) {
     workspace.boards = entry.workspaceBoards;
     workspace.activeId = entry.workspaceActiveId;
     if (entry.themes) workspace.themes = entry.themes;
+    const groupIds = new Set((workspace.groups || []).map(item => item.id));
+    for (const item of workspace.boards) {
+      if (item.settings?.groupId && !groupIds.has(item.settings.groupId)) item.settings.groupId = null;
+    }
     invalidateCrossBoardUndo(activeId, true);
     CanvasViews.reset();
     selection = noSelection();
@@ -782,13 +797,20 @@ function undoRedo(which) {
     return;
   }
   const before = capturePositions();
-  const liveParentId = board().settings?.parentId ?? null;
+  const liveSettings = board().settings;
+  const liveOrg = {
+    parentId: liveSettings?.parentId ?? null,
+    groupId: liveSettings?.groupId ?? null,
+    pinned: liveSettings?.pinned === true,
+    archived: liveSettings?.archived === true,
+    lastOpenedAt: liveSettings?.lastOpenedAt || 0,
+  };
   const { themes, ...previous } = entry;
   to.push(snapshot(!!previous.view, !!themes));
   invalidateCrossBoardUndo(workspace.activeId, !!themes);
   if (themes) workspace.themes = themes;
   Object.assign(board(), previous);
-  if (board().settings) board().settings.parentId = liveParentId;
+  if (board().settings) Object.assign(board().settings, liveOrg);
   sanitizeBoardLinks(board());
   selection = noSelection();
   linkSource = null;
@@ -801,10 +823,15 @@ function undoRedo(which) {
   focusCanvas();
 }
 
+function stampBoardActivity(target = board()) {
+  if (target?.settings) target.settings.lastOpenedAt = Date.now();
+}
+
 function applyChange(update, options = {}) {
   if (layoutDraft) cancelLayout();
   checkpoint(!!options.view, !!options.themes);
   update();
+  stampBoardActivity();
   render();
   save();
 }

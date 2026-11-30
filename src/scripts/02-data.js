@@ -37,6 +37,13 @@ const CanvasData = (() => {
     return within(value, -coordinateLimit, coordinateLimit);
   }
 
+  const GROUP_COLORS = ['#0f766e', '#4f46e5', '#d97706', '#2563eb', '#be185d', '#059669', '#7c3aed', '#475569'];
+  const DEFAULT_GROUPS = [
+    { id: 'work-projects', name: '工作项目', color: '#0f766e' },
+    { id: 'work-thinking', name: '思考与方法', color: '#4f46e5' },
+    { id: 'personal', name: '个人', color: '#d97706' },
+  ];
+  const defaultGroups = () => DEFAULT_GROUPS.map(item => ({ ...item }));
   const layoutModes = ['right', 'double', 'down', 'free', 'timeline', 'matrix', 'fishbone'];
   const priorities = ['none', 'low', 'medium', 'high', 'star'];
   const axes = ['status', 'tone', 'priority'];
@@ -59,6 +66,7 @@ const CanvasData = (() => {
       layout: { mode: 'right', nodeGap: 24, levelGap: 76, rootId: null, rows: 'status', columns: 'tone' },
       guides: [], appearance: newAppearance(), statuses: structuredClone(statuses), tags: [],
       folded: [], singleBranch: false, detail: 'full', frames: [],
+      groupId: null, pinned: false, archived: false, lastOpenedAt: 0,
     };
   }
 
@@ -155,6 +163,10 @@ const CanvasData = (() => {
     result.folded = validIds(value?.folded, nodeIds);
     result.singleBranch = value?.singleBranch === true;
     result.parentId = isId(value?.parentId) ? value.parentId : null;
+    result.groupId = isId(value?.groupId) ? value.groupId : null;
+    result.pinned = value?.pinned === true;
+    result.archived = value?.archived === true;
+    result.lastOpenedAt = within(value?.lastOpenedAt, 0, 9_999_999_999_999) ? Math.floor(value.lastOpenedAt) : 0;
     result.frames = records(value?.frames, (item, name) => {
       const members = validIds(item.members, nodeIds);
       const rawBox = item.box;
@@ -273,7 +285,16 @@ const CanvasData = (() => {
       }
     }
     const themes = records(value.themes, (item, name) => name && { id: item.id, name, appearance: appearance(item.appearance) });
-    return { version: 3, activeId: value.activeId, boards, themes };
+    const groups = records(value.groups, (item, name) => name && {
+      id: item.id, name, color: isColor(item.color) ? item.color : '#0f766e',
+    }, 40);
+    const groupIds = new Set(groups.map(item => item.id));
+    for (const item of boards) {
+      if (item.settings.groupId && !groupIds.has(item.settings.groupId)) {
+        item.settings.groupId = null;
+      }
+    }
+    return { version: 3, activeId: value.activeId, boards, themes, groups };
   }
 
   function storage(editionId, pathname = location.pathname) {
@@ -298,5 +319,5 @@ const CanvasData = (() => {
     return sourceHtml.replace(marker, (match, opening, closing) => opening + snapshot + closing);
   }
 
-  return { tone, uid, makeBoard, newAppearance, newSettings, parse, storage, exportHtml };
+  return { tone, GROUP_COLORS, defaultGroups, uid, makeBoard, newAppearance, newSettings, parse, storage, exportHtml };
 })();

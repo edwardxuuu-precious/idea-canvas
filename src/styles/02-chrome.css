@@ -26,9 +26,22 @@
 .brand-btn:hover { background: var(--glass-hover); }
 .brand-mark {
   display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
-  color: #fff; background: linear-gradient(135deg, var(--board-accent, #0f766e), color-mix(in srgb, var(--board-accent, #0f766e) 76%, #000));
+  background: linear-gradient(155deg, #fbfbf9, #eceee9);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 1px 2px rgba(15, 23, 42, 0.08);
+  --brand-base: #111827;
+  --brand-glass: color-mix(in srgb, var(--board-accent, #0f766e) 82%, #2dd4bf);
+  --brand-spark: #ffffff;
 }
-.brand-mark .icon { width: 17px; height: 17px; stroke-width: 1.65; }
+:root[data-chrome="dark"] .brand-mark {
+  background: linear-gradient(155deg, #fafaf8, #e6e9e3);
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 1px 3px rgba(0, 0, 0, 0.35);
+  --brand-base: #0f172a;
+  --brand-glass: color-mix(in srgb, var(--board-accent, #10b981) 82%, #0f766e);
+  --brand-spark: #ffffff;
+}
+.brand-mark .icon { width: 20px; height: 20px; stroke: none; }
 .bar-separator { width: 1px; height: 18px; background: var(--line); margin: 0 3px; flex: none; }
 .board-trigger {
   flex: 0 1 auto; min-width: 0; gap: 6px; height: 32px; padding: 0 8px; border-radius: 8px;

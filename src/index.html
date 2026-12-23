@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="light">
 <!-- LOCAL_CANVAS_SYNC -->
 <title>想法画布</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7.5' fill='%23f6f7f4'/%3E%3Crect x='0.5' y='0.5' width='31' height='31' rx='7' fill='none' stroke='%230f172a' stroke-opacity='0.12'/%3E%3Crect x='5.5' y='12' width='14.5' height='14.5' rx='3.8' fill='%23111827'/%3E%3Crect x='12' y='5.5' width='14.5' height='14.5' rx='3.8' fill='%230f766e' fill-opacity='0.84'/%3E%3Cpath d='M16 12.6Q16.55 15.45 19.4 16Q16.55 16.55 16 19.4Q15.45 16.55 12.6 16Q15.45 15.45 16 12.6Z' fill='%23ffffff'/%3E%3C/svg%3E">
 <style>
 <!-- @include styles/01-tokens.css -->
 <!-- @include styles/02-chrome.css -->
@@ -18,7 +19,7 @@
 </head>
 <body>
 <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-  <symbol id="i-brand" viewBox="0 0 24 24"><path d="M7.5 12h4.6c2.2 0 2.4-5 4.8-5M11.9 12c2.3 0 2.7 5 5 5"/><circle cx="5" cy="12" r="2.3"/><circle cx="19" cy="6.8" r="2"/><circle cx="19" cy="17.2" r="2"/></symbol>
+  <symbol id="i-brand" viewBox="0 0 24 24"><rect x="3.5" y="8.5" width="12" height="12" rx="3.2" fill="var(--brand-base, #111827)" stroke="none"/><rect x="8.5" y="3.5" width="12" height="12" rx="3.2" fill="var(--brand-glass, #0f766e)" fill-opacity="0.84" stroke="none"/><path d="M12 8.9Q12.45 11.55 15.1 12Q12.45 12.45 12 15.1Q11.55 12.45 8.9 12Q11.55 11.55 12 8.9Z" fill="var(--brand-spark, #ffffff)" stroke="none"/></symbol>
   <symbol id="i-board" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7 9h4m-4 5h6m4-5h.01"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4 4"/></symbol>
@@ -202,6 +203,18 @@
 
   <div class="stage-meta">
     <button type="button" class="icon-btn help-btn" data-action="help" title="操作指南" aria-label="操作指南"><svg class="icon" aria-hidden="true"><use href="#i-help"/></svg></button>
+    <div id="depth-bar" class="stage-pill-group" role="group" aria-label="展开层级" hidden>
+      <button type="button" data-depth-level="0" aria-pressed="false">全收</button>
+      <button type="button" data-depth-level="1" aria-pressed="false">1层</button>
+      <button type="button" data-depth-level="2" aria-pressed="false">2层</button>
+      <button type="button" data-depth-level="3" aria-pressed="false">3层</button>
+      <button type="button" data-depth-level="all" aria-pressed="false">全展</button>
+    </div>
+    <div id="detail-bar" class="stage-pill-group" role="group" aria-label="卡片密度" hidden>
+      <button type="button" data-quick-detail="title" aria-pressed="false">标题</button>
+      <button type="button" data-quick-detail="summary" aria-pressed="false">摘要</button>
+      <button type="button" data-quick-detail="full" aria-pressed="false">完整</button>
+    </div>
     <span id="counts"></span>
   </div>
 
@@ -331,9 +344,17 @@
     </fieldset>
     <fieldset class="canvas-view-section">
       <legend>分支</legend>
+      <div class="canvas-view-segments canvas-view-depth" role="group" aria-label="展开层级">
+        <button type="button" data-depth-level="0" aria-pressed="false">全收</button>
+        <button type="button" data-depth-level="1" aria-pressed="false">1层</button>
+        <button type="button" data-depth-level="2" aria-pressed="false">2层</button>
+        <button type="button" data-depth-level="3" aria-pressed="false">3层</button>
+        <button type="button" data-depth-level="all" aria-pressed="false">全展</button>
+      </div>
       <div class="canvas-view-actions">
         <button type="button" class="btn btn-outline" data-view-action="focus">只看选中分支</button>
         <button type="button" class="btn btn-quiet" data-view-action="expand-all">展开全部</button>
+        <button type="button" class="btn btn-quiet" data-view-action="collapse-all">折叠全部</button>
         <button type="button" class="btn btn-quiet" data-view-action="single-branch" aria-pressed="false" title="展开某张卡时自动收起同级其他分支（按住 Option 点击折叠钮可临时切换）">同级自动收起</button>
       </div>
     </fieldset>
@@ -341,7 +362,10 @@
   <div class="canvas-view-tab" id="view-outline" role="tabpanel" aria-labelledby="view-tab-outline" data-view-pane="outline" hidden>
     <div class="canvas-outline-toolbar">
       <p>点击定位，拖动可调整同级顺序</p>
-      <button type="button" class="canvas-view-text-button" data-view-action="expand-all">展开全部</button>
+      <div class="canvas-outline-actions">
+        <button type="button" class="canvas-view-text-button" data-view-action="expand-all">展开全部</button>
+        <button type="button" class="canvas-view-text-button" data-view-action="collapse-all">折叠全部</button>
+      </div>
     </div>
     <ul id="view-outline-list" aria-label="画布树形大纲"></ul>
   </div>
@@ -380,7 +404,8 @@
 <div class="view-status-stack">
   <div class="view-focus-strip" id="view-focus-strip" role="status" hidden>
     <nav id="view-focus-name" class="focus-path" aria-label="分支路径"></nav>
-    <button type="button" class="btn btn-outline" data-view-action="exit-focus">看全部 <kbd>Esc</kbd></button>
+    <button type="button" class="btn btn-quiet" id="view-focus-master" data-view-action="exit-focus-all" hidden>总图</button>
+    <button type="button" class="btn btn-outline" id="view-focus-back" data-view-action="exit-focus">返回总图 <kbd>Esc</kbd></button>
   </div>
   <div class="view-focus-strip" id="view-filter-strip" role="status" hidden>
     <span id="view-filter-strip-text"></span>
@@ -552,6 +577,7 @@
           <div><dt>缩放与查看全图</dt><dd>双指捏合 / 全图 <kbd>F</kbd></dd></div>
           <div><dt>搜索或执行命令</dt><dd><kbd data-mod>K</kbd> · <kbd>&gt;</kbd> 看命令</dd></div>
           <div><dt>打开画布库</dt><dd><kbd data-mod>⇧O</kbd></dd></div>
+          <div><dt>展开 / 折叠全部分支</dt><dd><kbd data-mod>⇧E</kbd></dd></div>
         </dl>
       </section>
       <section class="help-group">

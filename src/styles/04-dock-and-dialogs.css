@@ -47,12 +47,26 @@
 .zoom-value:hover { background: var(--glass-hover); }
 .nav-divider { width: 1px; height: 16px; margin: 0 3px; background: var(--line); }
 
-.stage-meta { position: fixed; display: flex; bottom: 18px; left: 16px; z-index: 7; align-items: center; gap: 8px; }
+.stage-meta { position: fixed; display: flex; bottom: 18px; left: 16px; z-index: 7; align-items: center; gap: 6px; }
+.stage-pill-group {
+  display: inline-flex; align-items: center; gap: 2px; height: 34px; padding: 3px; border-radius: 10px;
+  background: var(--glass); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-subtle); box-shadow: var(--shadow-island);
+}
+.stage-pill-group button {
+  height: 26px; padding: 0 8px; border-radius: 7px; font-size: 11.5px; font-weight: 560;
+  color: var(--ink-soft); white-space: nowrap; transition: background .12s ease, color .12s ease;
+}
+.stage-pill-group button:hover:not([aria-pressed="true"]) { background: var(--glass-hover); color: var(--ink); }
+.stage-pill-group button[aria-pressed="true"] {
+  background: var(--green-light); color: var(--board-accent, var(--green)); font-weight: 660;
+}
+.stage-pill-group button:disabled { opacity: .38; cursor: default; pointer-events: none; }
 .help-btn {
   background: var(--glass); backdrop-filter: blur(14px); border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-island); border-radius: 10px; width: 34px; height: 34px;
+  box-shadow: var(--shadow-island); border-radius: 10px; width: 34px; height: 34px; flex: none;
 }
-#counts { color: var(--muted); font-size: 11.5px; white-space: nowrap; opacity: .78; }
+#counts { color: var(--muted); font-size: 11.5px; white-space: nowrap; opacity: .78; margin-left: 2px; }
 
 .tip {
   position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 7;

@@ -150,7 +150,11 @@ const CanvasLayout = (() => {
       rowHeights[row] = Math.max(rowHeights[row], h);
       colWidths[col] = Math.max(colWidths[col], w);
     }
-    const colGap = Math.max(36, Math.round(spec.levelGap * 0.45));
+    const hasInnerFoldBadge = spec.fullChildren && childItems.some((item, index) => {
+      const col = Math.floor(index / grid.rows);
+      return col < grid.columns - 1 && (spec.fullChildren.get(item.id)?.length || 0) > 0;
+    });
+    const colGap = hasInnerFoldBadge ? Math.max(88, spec.levelGap) : Math.max(40, Math.round(spec.levelGap * 0.5));
     const rowOffsets = trackStarts(rowHeights, 0, spec.nodeGap);
     const colOffsets = trackStarts(colWidths, 0, colGap);
     return { rowOffsets, colOffsets, height: rowOffsets.at(-1) + rowHeights.at(-1) };
@@ -600,16 +604,24 @@ const CanvasLayout = (() => {
     return guide.kind === 'line' ? { ...moved, x2: guide.x2 + dx, y2: guide.y2 + dy } : moved;
   }
 
-  function avoidFixed(positions, nodes, gap, obstacles, vertical = false) {
-    const fixed = nodes.filter(node => node.pinned);
+  function avoidFixed(positions, nodes, gap, obstacles, vertical = false, rigidIds = null) {
+    const isFixed = node => node.pinned || !!rigidIds?.has(node.id);
+    const fixed = nodes.filter(isFixed);
     if (!fixed.length && !obstacles.length) return positions;
-    const active = [...fixed, ...obstacles];
-    const result = new Map(fixed.map(node => [node.id, { x: node.x, y: node.y }]));
+    const result = new Map(fixed.map(node => {
+      if (node.pinned) return [node.id, { x: node.x, y: node.y }];
+      const point = positions.get(node.id);
+      return [node.id, point ? { x: point.x, y: point.y } : { x: node.x, y: node.y }];
+    }));
+    const active = [
+      ...fixed.map(node => node.pinned ? node : { ...node, ...result.get(node.id) }),
+      ...obstacles,
+    ];
     const byId = new Map(nodes.map(node => [node.id, node]));
     const [depth, lane, depthSize, laneSize] = vertical ? ['y', 'x', 'h', 'w'] : ['x', 'y', 'w', 'h'];
     const eps = 1e-6;
     const movable = [...positions.entries()]
-      .filter(([id]) => !byId.get(id).pinned)
+      .filter(([id]) => !isFixed(byId.get(id)))
       .sort(([idA, a], [idB, b]) => a[lane] - b[lane] || a[depth] - b[depth] || idA.localeCompare(idB));
     for (const [id, point] of movable) {
       const node = byId.get(id);
@@ -626,6 +638,127 @@ const CanvasLayout = (() => {
       active.push({ ...placed, w: node.w, h: node.h });
     }
     return result;
+  }
+
+  function nodeDepths(hierarchy, rootId = null) {
+    const depths = new Map();
+    const starts = rootId && hierarchy.children.has(rootId) ? [rootId] : hierarchy.roots;
+    const queue = [];
+    for (const id of starts) {
+      if (!depths.has(id)) {
+        depths.set(id, 0);
+        queue.push(id);
+      }
+    }
+    for (let head = 0; head < queue.length; head++) {
+      const id = queue[head];
+      const nextDepth = depths.get(id) + 1;
+      for (const child of hierarchy.children.get(id) || []) {
+        if (!depths.has(child)) {
+          depths.set(child, nextDepth);
+          queue.push(child);
+        }
+      }
+    }
+    return depths;
+  }
+
+  function descendantCounts(hierarchy) {
+    const counts = new Map();
+    for (let i = hierarchy.order.length - 1; i >= 0; i--) {
+      const id = hierarchy.order[i];
+      let total = 0;
+      for (const child of hierarchy.children.get(id) || []) {
+        total += 1 + (counts.get(child) || 0);
+      }
+      counts.set(id, total);
+    }
+    return counts;
+  }
+
+  function foldedForDepth(hierarchy, maxDepth, rootId = null) {
+    if (!Number.isFinite(maxDepth) || maxDepth <= 0) return [];
+    const depths = nodeDepths(hierarchy, rootId);
+    const folded = [];
+    for (const [id, depth] of depths) {
+      if (depth === maxDepth && (hierarchy.children.get(id)?.length || 0) > 0) folded.push(id);
+    }
+    return folded;
+  }
+
+  function collapseAllIds(hierarchy, rootId = null) {
+    if (rootId && hierarchy.children.has(rootId)) return foldedForDepth(hierarchy, 1, rootId);
+    return hierarchy.roots.filter(id => (hierarchy.children.get(id)?.length || 0) > 0);
+  }
+
+  function activeDepthLevel(hierarchy, folded, rootId = null) {
+    const scopeIds = rootId && hierarchy.children.has(rootId)
+      ? new Set(subtree(hierarchy, rootId))
+      : new Set(hierarchy.order);
+    const rawFolded = new Set([...folded].filter(id => scopeIds.has(id) && (hierarchy.children.get(id)?.length || 0) > 0));
+    const scopedFolded = new Set();
+    for (const id of rawFolded) {
+      let ancestor = hierarchy.parent.get(id);
+      let hiddenByAncestor = false;
+      while (ancestor && scopeIds.has(ancestor)) {
+        if (rawFolded.has(ancestor)) {
+          hiddenByAncestor = true;
+          break;
+        }
+        ancestor = hierarchy.parent.get(ancestor);
+      }
+      if (!hiddenByAncestor) scopedFolded.add(id);
+    }
+    if (!scopedFolded.size) return 'all';
+    if (!rootId) {
+      const collapsed = new Set(collapseAllIds(hierarchy, null));
+      if (collapsed.size > 0 && collapsed.size === scopedFolded.size && [...collapsed].every(id => scopedFolded.has(id))) {
+        return '0';
+      }
+    }
+    for (const d of [1, 2, 3]) {
+      const target = new Set(foldedForDepth(hierarchy, d, rootId));
+      if (target.size > 0 && target.size === scopedFolded.size && [...target].every(id => scopedFolded.has(id))) {
+        return String(d);
+      }
+    }
+    return '';
+  }
+
+  function boxesOverlap(a, b, gap, eps = 1e-6) {
+    return a.x < b.x + b.w + gap - eps && a.x + a.w + gap - eps > b.x &&
+      a.y < b.y + b.h + gap - eps && a.y + a.h + gap - eps > b.y;
+  }
+
+  function anchorPinnedSubtrees(translated, nodes, hierarchy, byId, rootId, original, obstacles, clearance) {
+    const anchors = [];
+    for (const node of nodes) {
+      if (!node.pinned || node.id === rootId || !translated.has(node.id)) continue;
+      anchors.push(node.id);
+    }
+    if (!anchors.length) return null;
+    const rigidIds = new Set();
+    const occupied = [...nodes.filter(node => node.pinned), ...obstacles];
+    for (const anchorId of anchors) {
+      const pdx = original.get(anchorId).x - translated.get(anchorId).x;
+      const pdy = original.get(anchorId).y - translated.get(anchorId).y;
+      const pending = (hierarchy.children.get(anchorId) || []).slice();
+      while (pending.length) {
+        const subId = pending.pop();
+        const subNode = byId.get(subId);
+        if (!subNode || subNode.pinned || !translated.has(subId)) continue;
+        const cur = translated.get(subId);
+        const shifted = { x: cur.x + pdx, y: cur.y + pdy };
+        translated.set(subId, shifted);
+        const box = { x: shifted.x, y: shifted.y, w: subNode.w, h: subNode.h };
+        if (!occupied.some(other => boxesOverlap(box, other, clearance))) {
+          rigidIds.add(subId);
+          occupied.push(box);
+        }
+        for (const next of hierarchy.children.get(subId) || []) pending.push(next);
+      }
+    }
+    return rigidIds.size ? rigidIds : null;
   }
 
   function moveMatrixAroundFixed(positions, nodes, byId, guides, obstacles, gap) {
@@ -655,7 +788,7 @@ const CanvasLayout = (() => {
     const original = new Map(nodes.map(node => [node.id, { x: node.x, y: node.y }]));
     if (!nodes.length || nodes.every(node => node.pinned) || options.mode === 'free') return { positions: original, guides: [] };
     const { nodeGap = 24, levelGap = 76, rows = 'status', columns = 'tone', statuses = [], obstacles = [], preferredSides = null } = options;
-    const spec = { nodeGap, levelGap, rows, columns, statuses, preferredSides };
+    const spec = { nodeGap, levelGap, rows, columns, statuses, preferredSides, fullChildren: options.hierarchy?.children || null };
     const byId = new Map(nodes.map(node => [node.id, node]));
     const source = options.hierarchy ? project(options.hierarchy, byId) : tree(nodes, edges);
     const hierarchy = orient(nodes, source, options.rootId);
@@ -696,7 +829,10 @@ const CanvasLayout = (() => {
     if (options.mode === 'matrix') {
       return moveMatrixAroundFixed(translated, nodes, byId, guides.map(guide => translateGuide(guide, dx, dy)), obstacles, clearance);
     }
-    const arranged = avoidFixed(translated, nodes, clearance, obstacles, options.mode === 'down');
+    const rigidIds = isTreeMode(options.mode)
+      ? anchorPinnedSubtrees(translated, nodes, hierarchy, byId, rootId, original, obstacles, clearance)
+      : null;
+    const arranged = avoidFixed(translated, nodes, clearance, obstacles, options.mode === 'down', rigidIds);
     if (options.mode === 'timeline') guides = timelineGuides(arranged, hierarchy, byId, dy);
     if (options.mode === 'fishbone') guides = fishboneGuides(arranged, roots, hierarchy, byId, levelGap);
     return { positions: arranged, guides };
@@ -741,7 +877,7 @@ const CanvasLayout = (() => {
   }
 
   return { tree, orient, subtree, project, compute, align, avoidFixed, categoryName, matrixTracks, reclassifyCard, branchLanes, reflowBranch,
-    foldedDescendants, isTreeMode, overlappingRevealRoots };
+    foldedDescendants, isTreeMode, overlappingRevealRoots, nodeDepths, descendantCounts, foldedForDepth, collapseAllIds, activeDepthLevel };
 })();
 
 const layoutOptions = [
@@ -760,7 +896,7 @@ let hierarchy = null;
 let visibility = { hidden: new Set(), dimmed: new Set() };
 let inheritedBranches = new Map();
 
-function effectiveNodes(positions = layoutDraft?.result?.positions) {
+function effectiveNodes(positions = activePositions()) {
   return board().nodes.map(node => positions?.has(node.id) ? { ...node, ...positions.get(node.id) } : node);
 }
 
@@ -835,7 +971,7 @@ function layoutAnchor(ids, preferred, view = camera) {
   return nearest;
 }
 
-function capturePositions(positions = activeLayoutPositions || layoutDraft?.result?.positions) {
+function capturePositions(positions = activePositions()) {
   const map = new Map();
   for (const node of board().nodes) {
     const pos = positions?.get(node.id);
@@ -858,7 +994,7 @@ function animatePositions(beforeMap, targetPositions = null, { duration = 230 } 
   for (const node of board().nodes) {
     if (visibility.hidden.has(node.id)) continue;
     const from = beforeMap.get(node.id);
-    const to = targetPositions?.get(node.id) || { x: node.x, y: node.y };
+    const to = targetPositions?.get(node.id) || (typeof CanvasViews !== 'undefined' ? CanvasViews.activePositions?.()?.get(node.id) : null) || { x: node.x, y: node.y };
     if (!from) continue;
     targets.set(node.id, { fromX: from.x, fromY: from.y, toX: to.x, toY: to.y });
     if (Math.abs(to.x - from.x) > 0.5 || Math.abs(to.y - from.y) > 0.5) movingIds.add(node.id);
@@ -879,8 +1015,9 @@ function animatePositions(beforeMap, targetPositions = null, { duration = 230 } 
       const view = cardIndex.get(id);
       if (view) placeCard(view.element, { ...nodeBy(id), x, y });
     }
-    renderEdges(currentPos, movingIds);
-    CanvasViews.renderFrames(currentPos, visibility.hidden, null, !!layoutDraft);
+    const merged = activePositions();
+    renderEdges(merged, movingIds);
+    CanvasViews.renderFrames(merged, visibility.hidden, null, !!layoutDraft);
     positionSelectionBar();
     scheduleMap();
     if (p < 1) {
@@ -888,7 +1025,7 @@ function animatePositions(beforeMap, targetPositions = null, { duration = 230 } 
     } else {
       positionAnim = null;
       activeLayoutPositions = null;
-      const settled = layoutDraft?.result?.positions;
+      const settled = activePositions();
       for (const id of movingIds) {
         const node = nodeBy(id);
         const view = cardIndex.get(id);
@@ -905,8 +1042,9 @@ function animatePositions(beforeMap, targetPositions = null, { duration = 230 } 
     const view = cardIndex.get(id);
     if (view) placeCard(view.element, { ...nodeBy(id), x: t.fromX, y: t.fromY });
   }
-  renderEdges(currentPos, movingIds);
-  CanvasViews.renderFrames(currentPos, visibility.hidden);
+  const initialMerged = activePositions();
+  renderEdges(initialMerged, movingIds);
+  CanvasViews.renderFrames(initialMerged, visibility.hidden);
   positionAnim = { frame: requestAnimationFrame(step) };
 }
 
@@ -935,7 +1073,9 @@ function openLayout(scope = 'board') {
   CanvasViews.close();
   CanvasViews.exitFocus();
   if (!board().nodes.length) return;
+  const wasAutoDepth = CanvasViews.isAutoDepthActive?.();
   layoutDraft = { scope, selected: noteIds(), options: { ...board().settings.layout }, camera: { ...camera }, result: null };
+  if (wasAutoDepth) render();
   $('#layout-panel').hidden = false;
   renderSelection();
   controls.arrange.setAttribute('aria-expanded', 'true');
@@ -971,6 +1111,7 @@ function commitLayout() {
   const ids = layoutSelectionIds();
   const draft = dismissLayout();
   camera = draft.camera;
+  CanvasViews.clearAutoDepth?.();
   applyLayout(ids, draft, previewCamera, before);
 }
 
@@ -983,7 +1124,10 @@ function autoArrange() {
   cancelGesture();
   CanvasInspector.close();
   CanvasViews.close();
-  CanvasViews.exitFocus();
+  CanvasViews.exitFocus(true);
+  const wasAutoDepth = CanvasViews.isAutoDepthActive?.();
+  CanvasViews.clearAutoDepth?.();
+  if (wasAutoDepth) render();
   const ids = new Set(current.nodes.map(node => node.id));
   const scope = 'board';
   const result = calculateLayout(ids, options, scope);
@@ -1134,6 +1278,11 @@ function mountLayout() {
 function displayedLayout() {
   if (layoutDraft?.result) return { options: layoutDraft.options, guides: layoutDraft.result.guides };
   const { layout, guides } = board().settings;
+  const focusMode = typeof CanvasViews !== 'undefined' ? CanvasViews.focusedMode?.() : null;
+  if (focusMode) {
+    const focusRoot = CanvasViews.focusedId?.();
+    return { options: { ...layout, mode: focusMode, ...(focusRoot ? { rootId: focusRoot } : {}) }, guides: [] };
+  }
   return { options: layout, guides };
 }
 
@@ -1221,7 +1370,7 @@ function alignmentSnap(active, dx, dy) {
   const best = [null, null];
   for (const node of board().nodes) {
     if (active.nodes.has(node.id) || visibility.hidden.has(node.id)) continue;
-    const { x, y, w, h } = cardRect(node);
+    const { x, y, w, h } = cardRect(positionedNode(node));
     const candidates = [[[x, x + w / 2, x + w], y, y + h], [[y, y + h / 2, y + h], x, x + w]];
     for (const axis of [0, 1]) {
       const [targets, min, max] = candidates[axis];

@@ -566,12 +566,13 @@ const CanvasExport = (() => {
     const savedSizes = [];
     viewport.classList.remove('is-overview', 'is-zoomed-out', 'is-far');
     if (worldEl && savedZoom) worldEl.style.zoom = '';
+    const positions = typeof activePositions === 'function' ? activePositions() : null;
     for (const view of cardIndex.values()) {
       savedSizes.push([view, view.size]);
       view.size = null;
     }
     try {
-    const rects = new Map(nodes.map(node => [node.id, cardRect(node)]));
+    const rects = new Map(nodes.map(node => [node.id, cardRect(positions?.has(node.id) ? { ...node, ...positions.get(node.id) } : node)]));
     const rootStyle = getComputedStyle(document.documentElement);
     const ink = color(rootStyle.getPropertyValue('--ink'), '#0f172a');
     const inkSoft = color(rootStyle.getPropertyValue('--ink-soft'), '#475569');
@@ -589,7 +590,7 @@ const CanvasExport = (() => {
       if (wanted && !members.length) continue;
       const box = wanted
         ? CanvasViews.paddedBounds(members.map(id => rects.get(id)))
-        : CanvasViews.frameRect(frame, null, visibility.hidden);
+        : CanvasViews.frameRect(frame, positions, visibility.hidden);
       if (box) frameEntries.push({ frame, box });
     }
     for (const { frame, box } of CanvasViews.orderedFrames(frameEntries)) {
@@ -609,7 +610,7 @@ const CanvasExport = (() => {
 
     const layout = displayedLayout();
     const layoutGuides = layout.guides || [];
-    const includeGuides = !CanvasViews.isFocused() && layoutGuides.length > 0 && (!wanted || current.nodes.every(node => visibility.hidden.has(node.id) || wanted.has(node.id)));
+    const includeGuides = !CanvasViews.isFocused() && !(CanvasViews.isAutoDepthActive?.()) && layoutGuides.length > 0 && (!wanted || current.nodes.every(node => visibility.hidden.has(node.id) || wanted.has(node.id)));
     const matrix = includeGuides && layout.options.mode === 'matrix';
     const canvasBg = color(current.settings.appearance.background, '#f5f6f8');
     if (includeGuides) {
@@ -691,7 +692,10 @@ const CanvasExport = (() => {
       boxes.push(box);
     }
     shapes.push(...labels);
-    for (const node of nodes) cardShapes(node, cardIndex.get(node.id), shapes);
+    for (const node of nodes) {
+      const placed = positions?.has(node.id) ? { ...node, ...positions.get(node.id) } : node;
+      cardShapes(placed, cardIndex.get(node.id), shapes);
+    }
 
     const left = Math.min(...boxes.map(box => box.x)) - padding;
     const top = Math.min(...boxes.map(box => box.y)) - padding;

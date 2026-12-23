@@ -1604,6 +1604,594 @@ function placeSiblingAlongAxis({ node, parent, refSib, isBefore, sameSideSibs, a
   node[axis] = pos;
 }
 
+const TREE_MODES = new Set(['right', 'double', 'down']);
+
+function roundCoord(value) {
+  if (!Number.isFinite(value)) return 0;
+  const clamped = Math.max(-COORD_LIMIT, Math.min(COORD_LIMIT, Math.round(value * 100) / 100));
+  return clamped === 0 ? 0 : clamped;
+}
+
+function validateFoldDepth(value) {
+  if (value === undefined || value === null) return;
+  if (!Number.isInteger(value) || value < 0 || value > 20) {
+    throw new CanvasToolError('foldDepth 必须是 0 到 20 的整数，或为 null。', 'invalid_args');
+  }
+}
+
+export function computeNodeDepths(tree, rootId = null) {
+  const depths = new Map();
+  let starts;
+  if (rootId && tree.children.has(rootId)) {
+    starts = tree.parentOf.has(rootId)
+      ? [rootId]
+      : [rootId, ...tree.roots.filter((id) => id !== rootId)];
+  } else {
+    starts = tree.roots;
+  }
+  const queue = [];
+  for (const id of starts) {
+    if (depths.has(id) || !tree.children.has(id)) continue;
+    depths.set(id, 0);
+    queue.push(id);
+  }
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i];
+    const nextDepth = depths.get(id) + 1;
+    for (const cid of tree.children.get(id) || []) {
+      if (!depths.has(cid)) {
+        depths.set(cid, nextDepth);
+        queue.push(cid);
+      }
+    }
+  }
+  return depths;
+}
+
+export function foldedForDepth(tree, maxDepth, rootId = null) {
+  if (!Number.isFinite(maxDepth) || maxDepth <= 0) return [];
+  const depths = computeNodeDepths(tree, rootId);
+  const folded = [];
+  for (const [id, depth] of depths) {
+    if (depth === maxDepth && (tree.children.get(id)?.length || 0) > 0) {
+      folded.push(id);
+    }
+  }
+  return folded;
+}
+
+export function foldedDescendants(tree, foldedIds) {
+  const hidden = new Set();
+  if (!Array.isArray(foldedIds) || foldedIds.length === 0) return hidden;
+  const pending = [];
+  for (const id of foldedIds) {
+    for (const cid of tree.children.get(id) || []) pending.push(cid);
+  }
+  while (pending.length) {
+    const id = pending.pop();
+    if (hidden.has(id)) continue;
+    hidden.add(id);
+    for (const cid of tree.children.get(id) || []) pending.push(cid);
+  }
+  return hidden;
+}
+
+export function hasOverlappingCards(nodes, clearance = 0) {
+  const pad = Number.isFinite(clearance) ? clearance : 0;
+  const rects = nodes
+    .map((n) => ({
+      x: Number.isFinite(n.x) ? n.x : 0,
+      y: Number.isFinite(n.y) ? n.y : 0,
+      w: Number.isFinite(n.w) ? n.w : 310,
+      h: Number.isFinite(n.h) ? n.h : 120,
+    }))
+    .sort((a, b) => a.y - b.y || a.x - b.x);
+  for (let i = 0; i < rects.length; i++) {
+    const a = rects[i];
+    for (let j = i + 1; j < rects.length && rects[j].y < a.y + a.h + pad; j++) {
+      const b = rects[j];
+      if (a.x < b.x + b.w + pad && a.x + a.w + pad > b.x && a.y < b.y + b.h + pad && a.y + a.h + pad > b.y) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function trackStarts(sizes, start = 0, gap = 0) {
+  let cursor = start;
+  return sizes.map((size) => {
+    const pos = cursor;
+    cursor += size + gap;
+    return pos;
+  });
+}
+
+function layoutBounds(positions, byId) {
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const [id, pt] of positions) {
+    const { w, h } = byId.get(id);
+    left = Math.min(left, pt.x);
+    top = Math.min(top, pt.y);
+    right = Math.max(right, pt.x + w);
+    bottom = Math.max(bottom, pt.y + h);
+  }
+  return positions.size ? { left, top, right, bottom } : { left: 0, top: 0, right: 0, bottom: 0 };
+}
+
+function appendPositions(target, source, dx = 0, dy = 0) {
+  for (const [id, pt] of source) {
+    target.set(id, { x: pt.x + dx, y: pt.y + dy });
+  }
+}
+
+function leafGrid(childIds, children) {
+  const count = childIds?.length || 0;
+  if (count < 5 || childIds.some((id) => (children.get(id)?.length || 0) > 0)) return null;
+  const columns = count >= 10 ? 3 : 2;
+  return { columns, rows: Math.ceil(count / columns) };
+}
+
+function gridMetrics(childItems, grid, byId, spec) {
+  const rowHeights = Array(grid.rows).fill(0);
+  const colWidths = Array(grid.columns).fill(0);
+  for (let i = 0; i < childItems.length; i++) {
+    const { w, h } = byId.get(childItems[i].id);
+    const col = Math.floor(i / grid.rows);
+    const row = i % grid.rows;
+    rowHeights[row] = Math.max(rowHeights[row], h);
+    colWidths[col] = Math.max(colWidths[col], w);
+  }
+  const hasInnerFoldBadge = childItems.some(
+    (item, idx) =>
+      Math.floor(idx / grid.rows) < grid.columns - 1 && (spec.fullChildren?.get(item.id)?.length || 0) > 0,
+  );
+  const colGap = hasInnerFoldBadge ? Math.max(88, spec.levelGap) : Math.max(40, Math.round(spec.levelGap * 0.5));
+  const rowOffsets = trackStarts(rowHeights, 0, spec.nodeGap);
+  const colOffsets = trackStarts(colWidths, 0, colGap);
+  return {
+    rowOffsets,
+    colOffsets,
+    height: rowOffsets[rowOffsets.length - 1] + rowHeights[rowHeights.length - 1],
+  };
+}
+
+function layoutLayers(roots, children, byId, spec, vertical = false) {
+  const depthSize = (node) => (vertical ? node.h : node.w);
+  const laneSize = (node) => (vertical ? node.w : node.h);
+  const rootGrid = !vertical ? leafGrid(roots, children) : null;
+  const items = roots.map((id, index) => ({
+    id,
+    depth: 0,
+    children: [],
+    gridCol: rootGrid ? Math.floor(index / rootGrid.rows) : 0,
+  }));
+  const widths = [];
+  for (const item of items) {
+    if (!item.gridCol) {
+      widths[item.depth] = Math.max(widths[item.depth] || 0, depthSize(byId.get(item.id)));
+    }
+    const childIds = children.get(item.id) || [];
+    item.grid = !vertical ? leafGrid(childIds, children) : null;
+    for (let index = 0; index < childIds.length; index++) {
+      const child = {
+        id: childIds[index],
+        depth: item.depth + 1,
+        children: [],
+        gridCol: item.grid ? Math.floor(index / item.grid.rows) : 0,
+      };
+      item.children.push(child);
+      items.push(child);
+    }
+  }
+  const levels = widths.map(() => 0);
+  for (let i = 1; i < widths.length; i++) {
+    levels[i] = levels[i - 1] + widths[i - 1] + spec.levelGap;
+  }
+
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.grid) {
+      item.gridLayout = gridMetrics(item.children, item.grid, byId, spec);
+      item.childSpan = item.gridLayout.height;
+    } else {
+      item.childSpan = item.children.reduce(
+        (sum, child, idx) => sum + child.span + (idx ? spec.nodeGap : 0),
+        0,
+      );
+    }
+    item.span = Math.max(item.childSpan, laneSize(byId.get(item.id)));
+  }
+
+  const rootItems = items.slice(0, roots.length);
+  if (rootGrid) {
+    const rootLayout = gridMetrics(rootItems, rootGrid, byId, spec);
+    rootItems.forEach((item, index) => {
+      item.start = rootLayout.rowOffsets[index % rootGrid.rows];
+      item.xOffset = rootLayout.colOffsets[Math.floor(index / rootGrid.rows)];
+    });
+  } else {
+    let cursor = 0;
+    for (const item of rootItems) {
+      item.start = cursor;
+      cursor += item.span + spec.nodeGap;
+    }
+  }
+
+  const isTopAligned = (item) =>
+    !vertical &&
+    item.children.length > 0 &&
+    (item.children.length >= 3 || item.childSpan > laneSize(byId.get(item.id)) * 1.8);
+
+  for (const item of items) {
+    const childStart = item.start + (isTopAligned(item) ? 0 : (item.span - item.childSpan) / 2);
+    if (item.grid) {
+      item.children.forEach((child, index) => {
+        child.start = childStart + item.gridLayout.rowOffsets[index % item.grid.rows];
+        child.xOffset = item.gridLayout.colOffsets[Math.floor(index / item.grid.rows)];
+      });
+    } else {
+      let cursor = childStart;
+      for (const child of item.children) {
+        child.start = cursor;
+        cursor += child.span + spec.nodeGap;
+      }
+    }
+  }
+
+  const positions = new Map();
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    const size = laneSize(byId.get(item.id));
+    if (!item.children.length) {
+      item.across = item.start + (item.span - size) / 2;
+    } else if (isTopAligned(item)) {
+      const firstAcross = item.children[0].across;
+      item.across = Math.max(item.start, Math.min(item.start + item.span - size, firstAcross));
+    } else {
+      item.across = item.start + (item.span - size) / 2;
+    }
+    const level = levels[item.depth] + (item.xOffset || 0);
+    positions.set(item.id, vertical ? { x: item.across, y: level } : { x: level, y: item.across });
+  }
+  return positions;
+}
+
+function layoutDoubles(roots, children, byId, spec) {
+  const positions = new Map();
+  let y = 0;
+  for (const root of roots) {
+    const node = byId.get(root);
+    const items = (children.get(root) || []).map((id) => {
+      const leg = layoutLayers([id], children, byId, spec, false);
+      const area = layoutBounds(leg, byId);
+      return { id, span: area.bottom - area.top };
+    });
+    const lanes = [[], []];
+    const heights = [0, 0];
+    const partition = new Map();
+    const unassigned = [];
+    for (const item of items) {
+      const pref = spec.preferredSides?.get(item.id);
+      if (pref === 'right' || pref === 'left') {
+        const side = pref === 'left' ? 1 : 0;
+        partition.set(item.id, side);
+        heights[side] += item.span + spec.nodeGap;
+      } else {
+        unassigned.push(item);
+      }
+    }
+    for (const { id, span } of unassigned.sort((a, b) => b.span - a.span)) {
+      const side = heights[0] <= heights[1] ? 0 : 1;
+      partition.set(id, side);
+      heights[side] += span + spec.nodeGap;
+    }
+    for (const { id } of items) lanes[partition.get(id)].push(id);
+
+    const right = layoutLayers(lanes[0], children, byId, spec, false);
+    const left = layoutLayers(lanes[1], children, byId, spec, false);
+    const boxRight = layoutBounds(right, byId);
+    const boxLeft = layoutBounds(left, byId);
+    const half = Math.max(node.h, boxRight.bottom, boxLeft.bottom) / 2;
+    const center = y + half;
+    positions.set(root, { x: 0, y: center - node.h / 2 });
+    appendPositions(positions, right, node.w + spec.levelGap, center - boxRight.bottom / 2);
+    for (const [id, pt] of left) {
+      positions.set(id, {
+        x: -pt.x - byId.get(id).w - spec.levelGap,
+        y: pt.y + center - boxLeft.bottom / 2,
+      });
+    }
+    y = center + half + spec.levelGap;
+  }
+  return positions;
+}
+
+function addLooseGrid(positions, loose, byId, spec) {
+  if (!loose.length) return;
+  const cols = Math.ceil(Math.sqrt(loose.length));
+  const colWidths = Array(cols).fill(0);
+  const rowHeights = Array(Math.ceil(loose.length / cols)).fill(0);
+  for (let i = 0; i < loose.length; i++) {
+    const { w, h } = byId.get(loose[i]);
+    colWidths[i % cols] = Math.max(colWidths[i % cols], w);
+    rowHeights[Math.floor(i / cols)] = Math.max(rowHeights[Math.floor(i / cols)], h);
+  }
+  const { left, bottom } = layoutBounds(positions, byId);
+  const xs = trackStarts(colWidths, left, spec.levelGap);
+  const ys = trackStarts(rowHeights, positions.size ? bottom + spec.levelGap : 0, spec.nodeGap);
+  for (let i = 0; i < loose.length; i++) {
+    positions.set(loose[i], { x: xs[i % cols], y: ys[Math.floor(i / cols)] });
+  }
+}
+
+function orientVisibleTree(fullTree, visibleById, activeRootId) {
+  const children = new Map();
+  const parentOf = new Map();
+  const roots = [];
+  for (const [id] of visibleById) {
+    children.set(id, (fullTree.children.get(id) || []).filter((cid) => visibleById.has(cid)));
+  }
+  for (const [id] of visibleById) {
+    const p = fullTree.parentOf.get(id);
+    if (p && visibleById.has(p)) parentOf.set(id, p);
+    else roots.push(id);
+  }
+  if (activeRootId && visibleById.has(activeRootId) && parentOf.has(activeRootId)) {
+    let cur = activeRootId;
+    while (parentOf.has(cur)) {
+      const prevParent = parentOf.get(cur);
+      const sibs = children.get(prevParent);
+      const idx = sibs.indexOf(cur);
+      if (idx >= 0) sibs.splice(idx, 1);
+      children.get(cur).push(prevParent);
+      cur = prevParent;
+    }
+    const nextParentOf = new Map();
+    for (const [pid, kids] of children) {
+      for (const cid of kids) nextParentOf.set(cid, pid);
+    }
+    const nextRoots = roots.map((id) => (id === cur ? activeRootId : id));
+    const cmp = (a, b) => compareNodeOrder(visibleById.get(a), visibleById.get(b));
+    for (const [, kids] of children) kids.sort(cmp);
+    nextRoots.sort(cmp);
+    return { children, parentOf: nextParentOf, roots: nextRoots };
+  }
+  const cmp = (a, b) => compareNodeOrder(visibleById.get(a), visibleById.get(b));
+  for (const [, kids] of children) kids.sort(cmp);
+  roots.sort(cmp);
+  if (activeRootId && roots.includes(activeRootId)) {
+    return {
+      children,
+      parentOf,
+      roots: [activeRootId, ...roots.filter((id) => id !== activeRootId)],
+    };
+  }
+  return { children, parentOf, roots };
+}
+
+function avoidFixedWithRigid(positions, rigidMembers, visibleById, gap, vertical) {
+  const eps = 1e-6;
+  const [depth, lane, depthSize, laneSize] = vertical ? ['y', 'x', 'h', 'w'] : ['x', 'y', 'w', 'h'];
+  const active = [];
+  const result = new Map();
+  const collides = (x, y, w, h, groupId) =>
+    active.some((other) => {
+      const pad = groupId !== null && other.groupId === groupId ? 0 : gap;
+      return (
+        x < other.x + other.w + pad - eps &&
+        x + w + pad - eps > other.x &&
+        y < other.y + other.h + pad - eps &&
+        y + h + pad - eps > other.y
+      );
+    });
+
+  for (const [id, node] of visibleById) {
+    if (!node.pinned) continue;
+    const pt = { x: node.x, y: node.y };
+    result.set(id, pt);
+    active.push({ x: pt.x, y: pt.y, w: node.w, h: node.h, groupId: id });
+  }
+
+  const orderedRigid = [...rigidMembers].sort((a, b) => {
+    return (
+      a.depth - b.depth ||
+      a.point[lane] - b.point[lane] ||
+      a.point[depth] - b.point[depth] ||
+      a.id.localeCompare(b.id)
+    );
+  });
+  for (const member of orderedRigid) {
+    const node = visibleById.get(member.id);
+    if (!node || result.has(member.id)) continue;
+    if (!collides(member.point.x, member.point.y, node.w, node.h, member.groupId)) {
+      result.set(member.id, member.point);
+      active.push({
+        x: member.point.x,
+        y: member.point.y,
+        w: node.w,
+        h: node.h,
+        groupId: member.groupId,
+      });
+    }
+  }
+
+  const movable = [...positions.entries()]
+    .filter(([id]) => !result.has(id))
+    .sort(([idA, a], [idB, b]) => a[lane] - b[lane] || a[depth] - b[depth] || idA.localeCompare(idB));
+
+  for (const [id, point] of movable) {
+    const node = visibleById.get(id);
+    const along = point[depth];
+    const intervals = active
+      .filter((other) => along < other[depth] + other[depthSize] + gap - eps && along + node[depthSize] + gap - eps > other[depth])
+      .map((other) => [other[lane] - node[laneSize] - gap, other[lane] + other[laneSize] + gap])
+      .sort((a, b) => a[0] - b[0]);
+    let across = point[lane];
+    let pushed = false;
+    for (const [start, end] of intervals) {
+      if (across <= start + eps) break;
+      if (end > across) {
+        across = end;
+        pushed = true;
+      }
+    }
+    const snappedAcross = pushed && gap < 0.02 ? Math.ceil(across * 100) / 100 : roundCoord(across);
+    const placed = { ...point, [lane]: roundCoord(snappedAcross) };
+    result.set(id, placed);
+    active.push({ x: placed.x, y: placed.y, w: node.w, h: node.h, groupId: null });
+  }
+  return result;
+}
+
+export function layoutTreeBoard(board, options = {}) {
+  const layout = isPlainObject(board?.settings?.layout) ? board.settings.layout : {};
+  const mode = layout.mode;
+  if (!TREE_MODES.has(mode)) return false;
+  if (!Array.isArray(board.nodes) || board.nodes.length === 0) return false;
+
+  const fullTree = buildOutlineTree(board);
+  const foldedIds = Array.isArray(board.settings?.folded)
+    ? board.settings.folded.filter((id) => typeof id === 'string')
+    : [];
+  const foldedOut = foldedDescendants(fullTree, foldedIds);
+
+  const visibleById = new Map();
+  const origVisible = new Map();
+  for (const node of board.nodes) {
+    if (foldedOut.has(node.id)) continue;
+    const x = roundCoord(node.x);
+    const y = roundCoord(node.y);
+    const w = Number.isFinite(node.w) ? node.w : 310;
+    const h = Number.isFinite(node.h) ? node.h : 120;
+    visibleById.set(node.id, { id: node.id, x, y, w, h, pinned: Boolean(node.pinned), order: node.order });
+    origVisible.set(node.id, { x, y });
+  }
+  if (visibleById.size === 0 || [...visibleById.values()].every((n) => n.pinned)) return false;
+
+  const configuredRoot = typeof layout.rootId === 'string' && visibleById.has(layout.rootId) ? layout.rootId : null;
+  const fallbackRoot = fullTree.roots.find((id) => visibleById.has(id)) ?? [...visibleById.keys()][0];
+  const activeRootId = configuredRoot ?? fallbackRoot;
+
+  const oriented = orientVisibleTree(fullTree, visibleById, activeRootId);
+  const roots = oriented.roots.filter((id) => (oriented.children.get(id)?.length || 0) > 0 || id === activeRootId);
+  const loose = oriented.roots.filter((id) => !roots.includes(id));
+
+  const nodeGap = Number.isFinite(layout.nodeGap) ? Math.max(0, layout.nodeGap) : 24;
+  const levelGap = Number.isFinite(layout.levelGap) ? Math.max(0, layout.levelGap) : 76;
+  const preferUnassigned = options.preferUnassigned instanceof Set ? options.preferUnassigned : null;
+  const preferredSides = mode === 'double' ? new Map() : null;
+  if (preferredSides && activeRootId && origVisible.has(activeRootId)) {
+    const rootX = origVisible.get(activeRootId).x;
+    for (const cid of oriented.children.get(activeRootId) || []) {
+      const cNode = visibleById.get(cid);
+      if (!cNode) continue;
+      if (preferUnassigned?.has(cid) && !cNode.pinned) continue;
+      if (cNode.x < rootX) preferredSides.set(cid, 'left');
+      else if (cNode.x > rootX) preferredSides.set(cid, 'right');
+    }
+  }
+
+  const spec = { nodeGap, levelGap, preferredSides, fullChildren: fullTree.children };
+  const rawPositions =
+    mode === 'double'
+      ? layoutDoubles(roots, oriented.children, visibleById, spec)
+      : layoutLayers(roots, oriented.children, visibleById, spec, mode === 'down');
+  addLooseGrid(rawPositions, loose, visibleById, spec);
+
+  const anchorId = activeRootId && rawPositions.has(activeRootId) ? activeRootId : null;
+  const before = layoutBounds(origVisible, visibleById);
+  const after = layoutBounds(rawPositions, visibleById);
+  const rawAnchorDx = anchorId ? origVisible.get(anchorId).x - rawPositions.get(anchorId).x : before.left - after.left;
+  const rawAnchorDy = anchorId ? origVisible.get(anchorId).y - rawPositions.get(anchorId).y : before.top - after.top;
+  const minDx = -COORD_LIMIT - after.left;
+  const maxDx = COORD_LIMIT - after.right;
+  const minDy = -COORD_LIMIT - after.top;
+  const maxDy = COORD_LIMIT - after.bottom;
+  const anchorDx = minDx <= maxDx ? Math.max(minDx, Math.min(maxDx, rawAnchorDx)) : (minDx + maxDx) / 2;
+  const anchorDy = minDy <= maxDy ? Math.max(minDy, Math.min(maxDy, rawAnchorDy)) : (minDy + maxDy) / 2;
+
+  const translated = new Map();
+  for (const [id, pt] of rawPositions) {
+    translated.set(id, { x: roundCoord(pt.x + anchorDx), y: roundCoord(pt.y + anchorDy) });
+  }
+
+  const rigidMembers = [];
+  const collectPinnedSubtree = (anchorNodeId) => {
+    const orig = origVisible.get(anchorNodeId);
+    const comp = translated.get(anchorNodeId);
+    if (!orig || !comp) return;
+    const dx = roundCoord(orig.x - comp.x);
+    const dy = roundCoord(orig.y - comp.y);
+    const stack = (oriented.children.get(anchorNodeId) || []).map((cid) => ({ id: cid, depth: 1 }));
+    while (stack.length) {
+      const { id, depth } = stack.pop();
+      const child = visibleById.get(id);
+      if (!child || child.pinned) continue;
+      const basePt = translated.get(id);
+      if (basePt) {
+        const shifted = { x: roundCoord(basePt.x + dx), y: roundCoord(basePt.y + dy) };
+        translated.set(id, shifted);
+        rigidMembers.push({ id, groupId: anchorNodeId, depth, point: shifted });
+      }
+      for (const nextId of oriented.children.get(id) || []) {
+        stack.push({ id: nextId, depth: depth + 1 });
+      }
+    }
+  };
+  for (const [id, node] of visibleById) {
+    if (node.pinned && id !== activeRootId) collectPinnedSubtree(id);
+  }
+
+  const hasFixed = rigidMembers.length > 0 || [...visibleById.values()].some((n) => n.pinned);
+  const clearance = Math.min(nodeGap, 12);
+  const finalPositions = hasFixed
+    ? avoidFixedWithRigid(translated, rigidMembers, visibleById, clearance, mode === 'down')
+    : translated;
+
+  const nodeMap = new Map(board.nodes.map((n) => [n.id, n]));
+  for (const [id, pt] of finalPositions) {
+    const node = nodeMap.get(id);
+    if (!node) continue;
+    node.x = roundCoord(pt.x);
+    node.y = roundCoord(pt.y);
+  }
+
+  if (foldedOut.size > 0) {
+    const origHidden = new Map();
+    for (const id of foldedOut) {
+      const n = nodeMap.get(id);
+      if (n) origHidden.set(id, { x: roundCoord(n.x), y: roundCoord(n.y) });
+    }
+    for (const id of foldedOut) {
+      const node = nodeMap.get(id);
+      if (!node) continue;
+      let cur = fullTree.parentOf.get(id);
+      const seen = new Set([id]);
+      let visibleAnc = null;
+      while (cur && !seen.has(cur)) {
+        seen.add(cur);
+        if (!foldedOut.has(cur)) {
+          visibleAnc = cur;
+          break;
+        }
+        cur = fullTree.parentOf.get(cur);
+      }
+      if (!visibleAnc || !finalPositions.has(visibleAnc) || !origVisible.has(visibleAnc)) continue;
+      const dx = finalPositions.get(visibleAnc).x - origVisible.get(visibleAnc).x;
+      const dy = finalPositions.get(visibleAnc).y - origVisible.get(visibleAnc).y;
+      const base = origHidden.get(id);
+      node.x = roundCoord(base.x + dx);
+      node.y = roundCoord(base.y + dy);
+    }
+  }
+
+  return true;
+}
+
 function defaultSettings(rootId = 'home') {
   return {
     layout: { mode: 'double', nodeGap: 24, levelGap: 76, rootId, rows: 'status', columns: 'tone' },
@@ -1846,11 +2434,17 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
       if (!Array.isArray(args.cards) || args.cards.length === 0) {
         throw new CanvasToolError('cards 必须是非空数组。', 'invalid_args');
       }
+      if (args.autoLayout !== undefined && typeof args.autoLayout !== 'boolean') {
+        throw new CanvasToolError('autoLayout 必须是布尔值。', 'invalid_args');
+      }
+      validateFoldDepth(args.foldDepth);
       const outcome = await mutateWorkspace(cfg, (space) => {
         const board = resolveBoard(space, args);
         const nodeMap = new Map(board.nodes.map((n) => [n.id, n]));
         const created = [];
         const updated = [];
+        const explicitCoordIds = new Set();
+        let touchedLayout = false;
 
         function getChildrenIds(parentId) {
           return buildOutlineTree(board).children.get(parentId) ?? [];
@@ -1940,8 +2534,13 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
               throw new CanvasToolError(`卡片 ${numField} 坐标或尺寸数值无效：${spec.id}`, 'invalid_args');
             }
           }
+          if (spec.x !== undefined || spec.y !== undefined) {
+            explicitCoordIds.add(spec.id);
+          }
           let node = nodeMap.get(spec.id);
           const isNew = !node;
+          const prevW = isNew ? null : node.w;
+          const prevH = isNew ? null : node.h;
           const heightFieldsChanged =
             spec.title !== undefined ||
             spec.body !== undefined ||
@@ -2201,8 +2800,50 @@ export async function runTool(name, args = {}, cfgOverrides = {}) {
             node.order = sibOrders.length ? Math.max(...sibOrders) + 1 : 0;
           }
           recomputeBoardOrder(board);
+          if (
+            isNew ||
+            parentChanged ||
+            Boolean(spec.beforeSiblingId) ||
+            Boolean(spec.afterSiblingId) ||
+            node.h !== prevH ||
+            node.w !== prevW
+          ) {
+            touchedLayout = true;
+          }
         }
-        return { boardId: board.id, boardName: board.name, created, updated, nodeCount: board.nodes.length, edgeCount: board.edges.length };
+        if (args.foldDepth !== undefined) {
+          if (!isPlainObject(board.settings)) board.settings = {};
+          const tree = buildOutlineTree(board);
+          board.settings.folded =
+            args.foldDepth === null || args.foldDepth === 0 ? [] : foldedForDepth(tree, args.foldDepth);
+        }
+        const finalLayout = isPlainObject(board.settings?.layout) ? board.settings.layout : {};
+        const isTreeMode = TREE_MODES.has(finalLayout.mode);
+        const foldedIds = Array.isArray(board.settings?.folded) ? board.settings.folded : [];
+        const hiddenAfterFold = foldedIds.length ? foldedDescendants(buildOutlineTree(board), foldedIds) : new Set();
+        const visibleNodes = board.nodes.filter((n) => !hiddenAfterFold.has(n.id));
+        const anyExplicitCoord = explicitCoordIds.size > 0;
+        let relayoutApplied = false;
+        if (
+          isTreeMode &&
+          args.autoLayout !== false &&
+          (args.autoLayout === true ||
+            args.foldDepth !== undefined ||
+            (!anyExplicitCoord && touchedLayout && hasOverlappingCards(visibleNodes)))
+        ) {
+          const unassignedCreated = created.filter((id) => !explicitCoordIds.has(id));
+          const preferUnassigned = unassignedCreated.length ? new Set(unassignedCreated) : null;
+          relayoutApplied = layoutTreeBoard(board, { preferUnassigned });
+        }
+        return {
+          boardId: board.id,
+          boardName: board.name,
+          created,
+          updated,
+          nodeCount: board.nodes.length,
+          edgeCount: board.edges.length,
+          relayoutApplied,
+        };
       });
       return { mode: outcome.mode, revision: outcome.revision, ...outcome.result };
     }
@@ -2613,6 +3254,14 @@ export const TOOLS = [
       properties: {
         boardId: { type: 'string' },
         boardName: { type: 'string' },
+        autoLayout: {
+          type: 'boolean',
+          description: '树形布局下写入后是否自动整理坐标。默认自动检测：若本次写入产生卡片重叠则自动整图重排；传 true 强制重排，传 false 关闭。',
+        },
+        foldDepth: {
+          type: ['integer', 'null'],
+          description: '可选：设置默认展开层数（1/2/3 将更深分支折叠，0 或 null 展开全部）。',
+        },
         cards: {
           type: 'array',
           minItems: 1,
@@ -2691,7 +3340,7 @@ export const TOOLS = [
   },
   {
     name: 'canvas_sync_mirror',
-    description: '免复制配对链接，将项目内的单画布 JSON 镜像（如 docs/BeneBox.canvas.json）与「想法画布」进行 check / pull / push 双向同步。',
+    description: '免复制配对链接，将项目内的单画布 JSON 镜像（如 docs/project.canvas.json）与「想法画布」进行 check / pull / push 双向同步。',
     inputSchema: {
       type: 'object',
       properties: {

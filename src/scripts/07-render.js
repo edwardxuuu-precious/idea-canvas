@@ -17,7 +17,7 @@ function syncZoomCardGeometry() {
     }
   }
   if (!dirtyIds.size) return;
-  const positions = activeLayoutPositions || gesture?.positions || layoutDraft?.result?.positions;
+  const positions = activePositions();
   renderEdges(positions, dirtyIds);
   CanvasViews.renderFrames(positions, visibility.hidden, null, !!layoutDraft);
 }
@@ -66,6 +66,7 @@ function applyWorldTransform(left, top, settle = false) {
 function showBoardView() {
   cancelCameraAnimation();
   const current = board();
+  if (typeof CanvasViews !== 'undefined' && CanvasViews.maybeApplyAutoDepth?.()) return;
   if (current.view) {
     camera = { ...current.view };
     paintView(true);
@@ -77,6 +78,8 @@ function showBoardView() {
   }
 }
 
+const OVERVIEW_SCALE = .45;
+
 function paintView(settle = false) {
   const { width, height } = viewportSize();
   const left = width / 2 - camera.x * camera.scale;
@@ -86,20 +89,20 @@ function paintView(settle = false) {
   const spacing = board().settings.appearance.gridSize * camera.scale * (camera.scale < .5 ? 2 : 1) * (camera.scale < .22 ? 2 : 1);
   viewport.style.backgroundSize = spacing + 'px ' + spacing + 'px';
   viewport.style.backgroundPosition = (left % spacing) + 'px ' + (top % spacing) + 'px';
-  viewport.classList.toggle('is-overview', camera.scale < .6);
-  viewport.classList.toggle('is-zoomed-out', camera.scale < .48);
+  viewport.classList.toggle('is-overview', camera.scale < OVERVIEW_SCALE);
+  viewport.classList.toggle('is-zoomed-out', camera.scale < .4);
   viewport.style.setProperty('--glance-scale', Math.max(.025, Math.round(camera.scale * 40) / 40));
   $('#zoom-value').textContent = Math.round(camera.scale * 100) + '%';
   positionSelectionBar();
   positionSourcePopover();
   inlineEdit?.positionTonePopover?.();
-  if (camera.scale >= .6 || gesture) hideGlancePreview();
+  if (camera.scale >= OVERVIEW_SCALE || gesture) hideGlancePreview();
   else positionGlancePreview();
   scheduleMap();
 }
 
 function reveal(node, center = false) {
-  const { x, y, w, h } = cardRect(node);
+  const { x, y, w, h } = cardRect(positionedNode(node));
   const { width, height } = viewportSize();
   const safe = canvasSafeInsets();
   const zoom = Math.max(camera.scale, .7);
@@ -117,7 +120,7 @@ function reveal(node, center = false) {
 }
 
 function isInView(node) {
-  const { x, y, w, h } = cardRect(node);
+  const { x, y, w, h } = cardRect(positionedNode(node));
   const size = viewportSize();
   const halfWidth = size.width / (2 * camera.scale);
   const halfHeight = size.height / (2 * camera.scale);
@@ -398,7 +401,7 @@ function ensureEdgeMarker(color) {
   return 'url(#' + id + ')';
 }
 
-function renderEdges(positions = activeLayoutPositions || gesture?.positions || layoutDraft?.result?.positions, dirtyNodeIds = null) {
+function renderEdges(positions = activePositions(), dirtyNodeIds = null) {
   const effectiveList = effectiveNodes(positions);
   const nodes = new Map(effectiveList.filter(node => !visibility.hidden.has(node.id)).map(node => [node.id, cardRect(node)]));
   const layout = displayedLayout().options;
@@ -446,11 +449,13 @@ function renderEdges(positions = activeLayoutPositions || gesture?.positions || 
       edgeLayer.append(element);
       view = { element, path, hit, labelBg: null, labelText: null };
       edgeIndex.set(edge.id, view);
+      lastConnectedEdgeIds.delete(edge.id);
     }
 
     view.element.setAttribute('aria-label', edge.label || '卡片连线');
     view.element.classList.toggle('is-dimmed', dimmed);
-    view.path.className.baseVal = 'edge ' + edge.kind + (active ? ' selected' : '');
+    const connected = lastConnectedEdgeIds.has(edge.id);
+    view.path.className.baseVal = 'edge ' + edge.kind + (active ? ' selected' : '') + (connected ? ' is-connected' : '');
     view.path.setAttribute('d', curve.path);
     view.hit.setAttribute('d', curve.path);
     view.path.style.setProperty('--edge-color', style.color);
@@ -503,14 +508,19 @@ const priorityLabels = {
   star: ['★', '星标'], low: ['↓', '低优先级'], medium: ['●', '中优先级'], high: ['↑', '高优先级'],
 };
 
-function cardChip(label, { color, mark, pin = false, subBoardId = null, progress = null, sourcesForId = null, expanded = false } = {}) {
-  const chip = document.createElement(subBoardId || sourcesForId ? 'button' : 'span');
+function cardChip(label, { color, mark, pin = false, subBoardId = null, drillBranchId = null, drillFolded = false, progress = null, sourcesForId = null, expanded = false } = {}) {
+  const chip = document.createElement(subBoardId || drillBranchId || sourcesForId ? 'button' : 'span');
   chip.className = 'card-chip';
   if (subBoardId) {
     chip.type = 'button';
     chip.className += ' is-subboard';
     chip.dataset.subboard = subBoardId;
     chip.setAttribute('aria-label', '进入子画布 · ' + label);
+  } else if (drillBranchId) {
+    chip.type = 'button';
+    chip.className += ' is-drill' + (drillFolded ? ' is-folded-drill' : '');
+    chip.dataset.drillBranch = drillBranchId;
+    chip.setAttribute('aria-label', label);
   } else if (sourcesForId) {
     chip.type = 'button';
     chip.className += ' is-sources';
@@ -522,7 +532,7 @@ function cardChip(label, { color, mark, pin = false, subBoardId = null, progress
     chip.className += ' is-progress' + (progress.done === progress.total ? ' is-complete' : '');
     chip.style.setProperty('--progress', Math.round(progress.done / progress.total * 100) + '%');
   }
-  chip.title = pin ? '自动布局时保留当前位置' : subBoardId ? '点击进入子画布' : sourcesForId ? '点击查看来源与补充说明' : label;
+  chip.title = pin ? '自动布局时保留当前位置' : subBoardId ? '点击进入子画布' : drillBranchId ? '进入此分支的独立子脑图' : sourcesForId ? '点击查看来源与补充说明' : label;
   if (color || mark) {
     const indicator = document.createElement(mark ? 'span' : 'i');
     indicator.className = 'card-chip-mark';
@@ -531,9 +541,9 @@ function cardChip(label, { color, mark, pin = false, subBoardId = null, progress
     if (color) indicator.style.setProperty('--chip-ink', color);
     chip.append(indicator);
   }
-  if (pin || subBoardId || sourcesForId) {
+  if (pin || subBoardId || drillBranchId || sourcesForId) {
     const symbol = document.createElement('span');
-    symbol.innerHTML = icon(pin ? 'pin' : subBoardId ? 'subboard' : 'source');
+    symbol.innerHTML = icon(pin ? 'pin' : subBoardId ? 'subboard' : drillBranchId ? 'target' : 'source');
     chip.append(symbol.firstElementChild);
   }
   if (!pin) {
@@ -778,11 +788,11 @@ function cardDefaultsFor(id, settings) {
   return { ...base, ...(border ? { border } : {}) };
 }
 
-function decorateCard(view, node, settings, statusBy, tagBy) {
+function decorateCard(view, node, settings, statusBy, tagBy, drillInfo = null, activeDetail = settings.detail) {
   const element = view.element;
   element.hidden = visibility.hidden.has(node.id);
   element.classList.toggle('is-dimmed', visibility.dimmed.has(node.id));
-  element.dataset.detail = settings.detail;
+  element.dataset.detail = activeDetail;
   const style = { ...cardDefaultsFor(node.id, settings), ...node.style };
   const properties = {
     '--card-bg': style.fill, '--card-line': style.border, '--card-ink': style.text, '--card-sub': style.text,
@@ -806,9 +816,13 @@ function decorateCard(view, node, settings, statusBy, tagBy) {
   const sourceCount = node.sources?.length || 0;
   const hasNote = !!node.note?.trim();
   const sourcesExpanded = openSourceCardId === node.id;
-  const metaKey = JSON.stringify([status, tags, priority, node.pinned, progress, subBoardInfo, sourceCount, hasNote, sourcesExpanded]);
+  const metaKey = JSON.stringify([status, tags, priority, node.pinned, progress, subBoardInfo, drillInfo, sourceCount, hasNote, sourcesExpanded]);
   if (view.metaKey !== metaKey) {
     const chips = [];
+    if (drillInfo) {
+      const drillLabel = drillInfo.folded ? `进入子图 · ${drillInfo.count} 卡` : `子图 · ${drillInfo.count}`;
+      chips.push(cardChip(drillLabel, { drillBranchId: drillInfo.id, drillFolded: drillInfo.folded }));
+    }
     if (subBoard) chips.push(cardChip(`子画布 · ${subBoard.nodes.length} 张卡`, { subBoardId: subBoard.id }));
     if (progress) chips.push(cardChip(`✓ ${progress.done}/${progress.total}`, { progress }));
     for (const tag of tags) chips.push(cardChip(tag.name, { color: tag.color }));
@@ -850,9 +864,9 @@ function createCardView(id) {
   element.className = 'card';
   element.tabIndex = 0;
   element.dataset.card = id;
-  element.innerHTML = '<div class="card-copy"><h2 class="card-title"></h2><div class="card-cover" hidden></div><div class="card-body flow-text"></div><button type="button" class="done-toggle" data-done-toggle hidden></button><div class="card-meta" hidden></div></div>' +
+  element.innerHTML = '<div class="card-copy"><h2 class="card-title"></h2><button type="button" class="card-pill-drill" data-drill-branch hidden></button><div class="card-cover" hidden></div><div class="card-body flow-text"></div><button type="button" class="done-toggle" data-done-toggle hidden></button><div class="card-meta" hidden></div></div>' +
     '<button type="button" tabindex="-1" class="card-status" data-card-status hidden><i></i><span></span></button>' +
-    '<div class="card-glance" aria-hidden="true"><span></span></div>' +
+    '<div class="card-glance"><span aria-hidden="true"></span><small class="card-glance-sub" aria-hidden="true" hidden></small><button type="button" tabindex="-1" class="card-glance-drill" data-drill-branch hidden></button></div>' +
     '<button type="button" tabindex="-1" class="card-port" data-handle="link" data-port-side="top" aria-label="从上方连线" title="拖动连线"></button>' +
     '<button type="button" tabindex="-1" class="card-port" data-handle="link" data-port-side="right" aria-label="从右侧连线" title="拖动连线"></button>' +
     '<button type="button" tabindex="-1" class="card-port" data-handle="link" data-port-side="bottom" aria-label="从下方连线" title="拖动连线"></button>' +
@@ -864,8 +878,11 @@ function createCardView(id) {
   const view = {
     element,
     title: element.querySelector('.card-title'),
+    pillDrill: element.querySelector('.card-pill-drill'),
     status: element.querySelector('.card-status'),
     glance: element.querySelector('.card-glance span'),
+    glanceSub: element.querySelector('.card-glance-sub'),
+    glanceDrill: element.querySelector('.card-glance-drill'),
     cover: element.querySelector('.card-cover'),
     body: element.querySelector('.card-body'),
     doneToggle: element.querySelector('.done-toggle'),
@@ -880,25 +897,31 @@ function renderCards(nodes = board().nodes) {
   const { settings } = board();
   const statusBy = new Map(settings.statuses.map(status => [status.id, status]));
   const tagBy = new Map(settings.tags.map(tag => [tag.id, tag]));
-  const positions = layoutDraft?.result?.positions;
+  const positions = activePositions();
   const drawn = new Map(nodes.map(node => [node.id, positions?.has(node.id) ? { ...node, ...positions.get(node.id) } : node]));
   const layout = displayedLayout().options;
   const lanes = CanvasLayout.branchLanes(hierarchy, drawn, layout);
-  const folded = new Set(settings.folded);
+  const foldedSet = CanvasViews.effectiveFolded(hierarchy);
+  const descCounts = CanvasLayout.descendantCounts(hierarchy);
+  const focusedId = CanvasViews.focusedId?.() || null;
+  const scopedDepths = focusedId ? CanvasLayout.nodeDepths(hierarchy, focusedId) : nodeDepths;
   for (const [id, view] of cardIndex) {
     if (!drawn.has(id)) {
       cardSizes.unobserve(view.element);
       view.element.remove();
       cardIndex.delete(id);
+      lastNeighborIds.delete(id);
     }
   }
+  const activeDetail = typeof CanvasViews !== 'undefined' && CanvasViews.effectiveDetail ? CanvasViews.effectiveDetail() : settings.detail;
   for (const node of drawn.values()) {
     if (!cardIndex.has(node.id)) {
       createCardView(node.id);
+      lastNeighborIds.delete(node.id);
     }
     const view = cardIndex.get(node.id);
     const content = cardProfile(node);
-    const profile = settings.detail === 'title' && content !== 'empty' ? 'title' : content;
+    const profile = activeDetail === 'title' && content !== 'empty' ? 'title' : content;
     const prevProfile = view.element.dataset.profile;
     const prevDetail = view.element.dataset.detail;
     const prevTone = view.element.dataset.tone;
@@ -908,15 +931,52 @@ function renderCards(nodes = board().nodes) {
     const prevIntrinsic = view.element.hasAttribute('data-intrinsic');
     const prevHasStatus = view.element.hasAttribute('data-has-status');
     const prevFontSize = view.element.style.getPropertyValue('--card-font-size');
-    const nextDepth = String(Math.min(nodeDepths.get(node.id) ?? 0, 3));
+    const prevPillVisible = !view.pillDrill.hidden;
+    const prevPillText = view.pillDrill.textContent;
+    const masterDepth = nodeDepths.get(node.id) ?? 0;
+    const nextDepth = String(Math.min(scopedDepths.get(node.id) ?? masterDepth, 3));
+    const descCount = descCounts.get(node.id) || 0;
+    const isFolded = foldedSet.has(node.id);
+    const isFocusedRoot = node.id === focusedId;
+    const canDrill = descCount > 0 && !isFocusedRoot && (focusedId ? true : masterDepth > 0);
+    const showMetaDrill = canDrill && profile !== 'title' && profile !== 'empty' && (isFolded || descCount >= 2);
+    const showPillDrill = canDrill && profile === 'title';
     view.element.dataset.tone = node.tone;
     view.element.dataset.depth = nextDepth;
     view.element.dataset.profile = profile;
     view.element.setAttribute('aria-label', CanvasData.tone[node.tone].label + ' · ' + titleOf(node));
     view.title.hidden = !node.title.trim() && (profile === 'note' || profile === 'image');
     view.title.textContent = profile === 'empty' ? '待补充' : titleOf(node);
+    view.pillDrill.hidden = !showPillDrill;
+    if (showPillDrill) {
+      view.pillDrill.dataset.drillBranch = node.id;
+      view.pillDrill.classList.toggle('is-folded-drill', isFolded);
+      view.pillDrill.textContent = '↗ ' + descCount;
+      view.pillDrill.title = `进入子脑图（共 ${descCount} 张子卡）`;
+      view.pillDrill.setAttribute('aria-label', `进入子脑图 · ${titleOf(node)}（共 ${descCount} 张子卡）`);
+    } else {
+      delete view.pillDrill.dataset.drillBranch;
+      view.pillDrill.classList.remove('is-folded-drill');
+      view.pillDrill.textContent = '';
+    }
     const bodyLead = node.body.trim().split(/\r?\n/).map(line => line.trim()).find(Boolean) || '';
     view.glance.textContent = node.title.trim() || bodyLead || (profile === 'empty' ? '待补充' : '未命名卡片');
+    const showGlanceDrill = canDrill && (isFolded || descCount >= 2);
+    view.glanceDrill.hidden = !showGlanceDrill;
+    if (showGlanceDrill) {
+      view.glanceDrill.dataset.drillBranch = node.id;
+      view.glanceDrill.classList.toggle('is-folded-drill', isFolded);
+      view.glanceDrill.textContent = isFolded ? `↗ 进入子图 · ${descCount} 卡` : `↗ 子图 · ${descCount}`;
+      view.glanceDrill.title = `进入子脑图（共 ${descCount} 张子卡）`;
+      view.glanceDrill.setAttribute('aria-label', `进入子脑图 · ${titleOf(node)}（共 ${descCount} 张子卡）`);
+    } else {
+      delete view.glanceDrill.dataset.drillBranch;
+      view.glanceDrill.classList.remove('is-folded-drill');
+      view.glanceDrill.textContent = '';
+    }
+    const glanceSubText = (showGlanceDrill || activeDetail === 'title') ? '' : (node.title.trim() && bodyLead ? bodyLead : '');
+    view.glanceSub.textContent = glanceSubText;
+    view.glanceSub.hidden = !glanceSubText;
     const contentChanged = view.plain !== node.body || view.rich !== node.richBody;
     if (contentChanged) {
       view.plain = node.body;
@@ -943,24 +1003,26 @@ function renderCards(nodes = board().nodes) {
     }
     view.body.hidden = !node.body.trim() && !view.body.querySelector('img');
     const prevMetaKey = view.metaKey;
-    decorateCard(view, node, settings, statusBy, tagBy);
+    decorateCard(view, node, settings, statusBy, tagBy, showMetaDrill ? { id: node.id, count: descCount, folded: isFolded } : null, activeDetail);
     const children = hierarchy.children.get(node.id) || [];
-    view.fold.hidden = !children.length;
-    if (children.length) {
-      const expanded = !folded.has(node.id);
-      const label = foldLabel(node, expanded, children.length);
+    view.fold.hidden = !children.length || isFocusedRoot;
+    if (!view.fold.hidden) {
+      const expanded = !isFolded;
+      const shownCount = descCount || children.length;
+      const label = foldLabel(node, expanded, children.length, shownCount);
       view.element.dataset.foldSide = foldSide(node, children, drawn, lanes, layout.mode);
-      view.fold.textContent = expanded ? '−' : '+' + children.length;
+      view.fold.textContent = expanded ? '−' : '+' + shownCount;
       view.fold.setAttribute('aria-expanded', String(expanded));
       view.fold.setAttribute('aria-label', label);
       view.fold.title = label;
     } else delete view.element.dataset.foldSide;
     if (inlineEdit?.node.id !== node.id) placeCard(view.element, node);
-    if (contentChanged || prevProfile !== profile || prevDetail !== settings.detail ||
+    if (contentChanged || prevProfile !== profile || prevDetail !== activeDetail ||
         prevTone !== node.tone || prevDepth !== nextDepth ||
         prevTitle !== view.title.textContent || prevMetaKey !== view.metaKey || prevWidth !== view.element.style.maxWidth ||
         prevIntrinsic !== view.element.hasAttribute('data-intrinsic') ||
         prevHasStatus !== view.element.hasAttribute('data-has-status') ||
+        prevPillVisible !== !view.pillDrill.hidden || prevPillText !== view.pillDrill.textContent ||
         prevFontSize !== view.element.style.getPropertyValue('--card-font-size')) {
       view.size = null;
     }
@@ -1012,7 +1074,7 @@ function positionGlancePreview() {
 function updateGlancePreview(cardId) {
   const el = $('#glance-preview');
   if (!el) return;
-  if (!cardId || camera.scale >= .6 || gesture || layoutDraft || inlineEdit || modalOpen() ||
+  if (!cardId || camera.scale >= OVERVIEW_SCALE || gesture || layoutDraft || inlineEdit || modalOpen() ||
       openPopover || openSelectionSubPopover || openSourceCardId || !contextMenu.hidden) {
     hideGlancePreview();
     return;
@@ -1066,6 +1128,9 @@ function updateGlancePreview(cardId) {
   positionGlancePreview();
 }
 
+let lastNeighborIds = new Set();
+let lastConnectedEdgeIds = new Set();
+
 function updateHoverHighlight() {
   if (hoveredCardId && (!nodeBy(hoveredCardId) || visibility.hidden.has(hoveredCardId))) hoveredCardId = null;
   const focusId = hoveredCardId || (selection.kind === 'cards' && selection.ids.size === 1 ? [...selection.ids][0] : null);
@@ -1077,18 +1142,37 @@ function updateHoverHighlight() {
     for (const edge of board().edges) {
       if (edge.from === focusId || edge.to === focusId) {
         connectedEdgeIds.add(edge.id);
-        neighborIds.add(edge.from === focusId ? edge.to : edge.from);
+        const other = edge.from === focusId ? edge.to : edge.from;
+        if (other !== focusId) neighborIds.add(other);
       }
     }
   }
-  for (const [id, view] of cardIndex) {
-    view.element.classList.toggle('is-neighbor', neighborIds.has(id) && id !== focusId);
+  for (const id of lastNeighborIds) {
+    if (!neighborIds.has(id)) cardIndex.get(id)?.element.classList.remove('is-neighbor');
   }
-  for (const item of edgeLayer.querySelectorAll('[data-edge]')) {
-    const connected = connectedEdgeIds.has(item.dataset.edge);
-    item.classList.toggle('is-connected', connected);
-    item.firstElementChild?.classList.toggle('is-connected', connected);
+  for (const id of neighborIds) {
+    if (!lastNeighborIds.has(id)) cardIndex.get(id)?.element.classList.add('is-neighbor');
   }
+  for (const id of lastConnectedEdgeIds) {
+    if (!connectedEdgeIds.has(id)) {
+      const ev = edgeIndex.get(id);
+      if (ev) {
+        ev.element.classList.remove('is-connected');
+        ev.path.classList.remove('is-connected');
+      }
+    }
+  }
+  for (const id of connectedEdgeIds) {
+    if (!lastConnectedEdgeIds.has(id)) {
+      const ev = edgeIndex.get(id);
+      if (ev) {
+        ev.element.classList.add('is-connected');
+        ev.path.classList.add('is-connected');
+      }
+    }
+  }
+  lastNeighborIds = neighborIds;
+  lastConnectedEdgeIds = connectedEdgeIds;
   updateGlancePreview(activeHover ? hoveredCardId : null);
 }
 
@@ -1345,8 +1429,8 @@ function positionSelectionBar() {
     const from = nodeBy(edge.from);
     const to = nodeBy(edge.to);
     if (!from || !to) return;
-    const f = cardRect(from);
-    const t = cardRect(to);
+    const f = cardRect(positionedNode(from));
+    const t = cardRect(positionedNode(to));
     const mx = (f.x + f.w / 2 + t.x + t.w / 2) / 2;
     const my = (f.y + f.h / 2 + t.y + t.h / 2) / 2;
     boxLeft = boxRight = toScreenX(mx);
@@ -1496,12 +1580,21 @@ function render() {
   renderBreadcrumbs();
   $('#sample-hint').hidden = current.id !== 'starter';
   $('#empty-state').hidden = current.nodes.length !== 0;
-  $('#counts').textContent = current.nodes.length + ' 张卡片 · ' + current.edges.length + ' 条连线';
   const { past, future } = selectedBoardHistory();
   controls.undo.disabled = !past.length;
   controls.redo.disabled = !future.length;
   hierarchy = CanvasLayout.tree(current.nodes, current.edges);
   visibility = CanvasViews.visibility(hierarchy);
+  const totalCount = current.nodes.length;
+  const visibleCount = Math.max(0, totalCount - visibility.hidden.size);
+  const countsEl = $('#counts');
+  if (visibility.hidden.size > 0) {
+    countsEl.textContent = `${visibleCount}/${totalCount} 卡`;
+    countsEl.title = `当前显示 ${visibleCount} 张，共 ${totalCount} 张卡片 · ${current.edges.length} 条连线`;
+  } else {
+    countsEl.textContent = `${totalCount} 张卡片 · ${current.edges.length} 条连线`;
+    countsEl.title = countsEl.textContent;
+  }
   if (inlineEdit && !inlineEdit.isNew && (!nodeBy(inlineEdit.node.id) || visibility.hidden.has(inlineEdit.node.id))) {
     finishInline({ keepFocus: true });
     return;
@@ -1516,7 +1609,7 @@ function render() {
   paintAppearance();
   renderCards();
   renderEdges();
-  CanvasViews.renderFrames(layoutDraft?.result?.positions, visibility.hidden, null, !!layoutDraft);
+  CanvasViews.renderFrames(activePositions(), visibility.hidden, null, !!layoutDraft);
   paintLayoutGuides();
   renderSelection();
   CanvasInspector.refresh();
@@ -1805,7 +1898,7 @@ function paintBoardPreview(canvasEl, targetBoard, { width = 220, height = 138 } 
 
 function paintMap() {
   mapFrame = 0;
-  const positions = activeLayoutPositions || gesture?.positions || layoutDraft?.result?.positions;
+  const positions = activePositions();
   const nodes = new Map(effectiveNodes(positions).filter(node => !visibility.hidden.has(node.id)).map(node => [node.id, cardRect(node)]));
   paintChromeCover([...nodes.values()]);
   const width = minimap.clientWidth;

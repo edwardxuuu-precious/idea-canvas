@@ -1420,7 +1420,7 @@ test('CanvasViews.adoptAsChildren removes stale link parent edge and dropParentC
   const dropParentCandidateSrc = inputSrc.slice(fnStart, fnEnd);
   let domHits = [];
   const dropParentCandidate = new Function('ctx', `with(ctx){\n${dropParentCandidateSrc}\nreturn dropParentCandidate;\n}`)({
-    CanvasLayout, hierarchy, cardIndex, nodeBy, visibility, cardRect,
+    CanvasLayout, hierarchy, cardIndex, nodeBy, positionedNode: (n) => n, visibility, cardRect,
     camera: { x: 0, y: 0, scale: 0.8 },
     point: (e) => ({ x: e.clientX, y: e.clientY }),
     worldPoint: (p) => ({ x: p.x / 0.8, y: p.y / 0.8 }),
@@ -3703,6 +3703,8 @@ test('Round-6 (R6-F3..F8): Inspector Tab/draft/select/mixed-swatch fixes, graphe
     titleOf: (n) => n.title,
     colors: { topic: '#0f766e', idea: '#0f766e' },
     CanvasData,
+    CanvasViews: { isFocused: () => false, effectiveFolded: () => new Set(), isAutoDepthActive: () => false },
+    hierarchy: CanvasLayout.tree(currentBoard.nodes, currentBoard.edges),
     noteIds: () => [],
     chosenCard: () => null,
     isDarkHex: () => false,
@@ -4988,12 +4990,12 @@ test('Round-16 (R16-F1..F3): reject percent/hex IPv6 literals, keep export zoom-
   const cam = { x: 0, y: 0, scale: 1.5 };
   const { applyWorldTransform } = new Function(
     'CSS', 'camera', 'cameraAnim', 'nativeGesture', 'gesture', 'panInertiaFrame', 'world', 'cardIndex',
-    'activeLayoutPositions', 'layoutDraft', 'visibility', 'renderEdges', 'CanvasViews', 'viewportSize',
+    'activeLayoutPositions', 'layoutDraft', 'activePositions', 'visibility', 'renderEdges', 'CanvasViews', 'viewportSize',
     'positionSelectionBar', 'positionSourcePopover', 'inlineEdit',
     `${renderSrc.slice(zoomStart, zoomEnd)}\nreturn { applyWorldTransform };`,
   )(
     { supports: () => true }, cam, null, null, null, 0, mockWorld, mockCards,
-    null, null, { hidden: new Set() },
+    null, null, () => null, { hidden: new Set() },
     (pos, dirty) => edgeCalls.push([...dirty]),
     { renderFrames: (pos, hidden) => frameCalls.push(hidden.size) },
     () => ({ width: 1200, height: 800 }),
@@ -6381,4 +6383,649 @@ test('P1 #5 & P2 #6, #7, #8, #10, #11: Archived pin/group/parse invariants, inde
   expect(libCss).toContain('@media (hover: none)');
   expect(libCss).toContain('z-index: 21');
   expect(libCss).not.toContain('calc(var(--chrome-top) + 100px)');
+});
+
+test('CanvasLayout depth/descendant helpers handle master root, scoped sub-map root, and stale folded entries', () => {
+  const nodes = [
+    { id: 'r', x: 0, y: 0, w: 200, h: 100, tone: 'topic', order: 0 },
+    { id: 'a', x: 260, y: 0, w: 180, h: 80, tone: 'idea', order: 1 },
+    { id: 'b', x: 260, y: 120, w: 180, h: 80, tone: 'idea', order: 2 },
+    { id: 'a1', x: 520, y: 0, w: 180, h: 80, tone: 'idea', order: 3 },
+    { id: 'a2', x: 520, y: 100, w: 180, h: 80, tone: 'idea', order: 4 },
+    { id: 'a1x', x: 780, y: 0, w: 180, h: 80, tone: 'action', order: 5 },
+    { id: 'a1y', x: 780, y: 90, w: 180, h: 80, tone: 'action', order: 6 },
+    { id: 'a1x1', x: 1040, y: 0, w: 180, h: 80, tone: 'reference', order: 7 },
+  ];
+  const edges = [
+    { id: 'e1', from: 'r', to: 'a', kind: 'branch', label: '' },
+    { id: 'e2', from: 'r', to: 'b', kind: 'branch', label: '' },
+    { id: 'e3', from: 'a', to: 'a1', kind: 'branch', label: '' },
+    { id: 'e4', from: 'a', to: 'a2', kind: 'branch', label: '' },
+    { id: 'e5', from: 'a1', to: 'a1x', kind: 'branch', label: '' },
+    { id: 'e6', from: 'a1', to: 'a1y', kind: 'branch', label: '' },
+    { id: 'e7', from: 'a1x', to: 'a1x1', kind: 'branch', label: '' },
+  ];
+  const tree = CanvasLayout.tree(nodes, edges);
+
+  const masterDepths = CanvasLayout.nodeDepths(tree);
+  expect(masterDepths.get('r')).toBe(0);
+  expect(masterDepths.get('a')).toBe(1);
+  expect(masterDepths.get('a1')).toBe(2);
+  expect(masterDepths.get('a1x')).toBe(3);
+  expect(masterDepths.get('a1x1')).toBe(4);
+
+  const scopedDepths = CanvasLayout.nodeDepths(tree, 'a');
+  expect(scopedDepths.has('r')).toBe(false);
+  expect(scopedDepths.has('b')).toBe(false);
+  expect(scopedDepths.get('a')).toBe(0);
+  expect(scopedDepths.get('a1')).toBe(1);
+  expect(scopedDepths.get('a1x')).toBe(2);
+  expect(scopedDepths.get('a1x1')).toBe(3);
+
+  const counts = CanvasLayout.descendantCounts(tree);
+  expect(counts.get('r')).toBe(7);
+  expect(counts.get('a')).toBe(5);
+  expect(counts.get('a1')).toBe(3);
+  expect(counts.get('a1x')).toBe(1);
+  expect(counts.get('a1x1')).toBe(0);
+  expect(counts.get('b')).toBe(0);
+
+  expect(CanvasLayout.foldedForDepth(tree, 0)).toEqual([]);
+  expect(CanvasLayout.foldedForDepth(tree, Infinity)).toEqual([]);
+  expect(CanvasLayout.foldedForDepth(tree, 1)).toEqual(['a']);
+  expect(CanvasLayout.foldedForDepth(tree, 2)).toEqual(['a1']);
+  expect(CanvasLayout.foldedForDepth(tree, 3)).toEqual(['a1x']);
+  expect(CanvasLayout.foldedForDepth(tree, 1, 'a')).toEqual(['a1']);
+  expect(CanvasLayout.foldedForDepth(tree, 2, 'a')).toEqual(['a1x']);
+
+  expect(CanvasLayout.collapseAllIds(tree)).toEqual(['r']);
+  expect(CanvasLayout.collapseAllIds(tree, 'a')).toEqual(['a1']);
+  expect(CanvasLayout.activeDepthLevel(tree, [])).toBe('all');
+  expect(CanvasLayout.activeDepthLevel(tree, ['b'])).toBe('all');
+  expect(CanvasLayout.activeDepthLevel(tree, ['a', 'a1'])).toBe('1');
+  expect(CanvasLayout.activeDepthLevel(tree, ['a1'])).toBe('2');
+  expect(CanvasLayout.activeDepthLevel(tree, ['a1x'])).toBe('3');
+  expect(CanvasLayout.activeDepthLevel(tree, ['a', 'a1x'])).toBe('1');
+  expect(CanvasLayout.activeDepthLevel(tree, ['a1', 'a1x'], 'a')).toBe('1');
+  expect(CanvasLayout.activeDepthLevel(tree, ['a1x'], 'a')).toBe('2');
+  expect(CanvasLayout.activeDepthLevel(tree, ['r'])).toBe('0');
+  expect(CanvasLayout.activeDepthLevel(tree, ['r', 'a1'])).toBe('0');
+});
+
+test('CanvasLayout.compute anchors pinned branch parent subtrees rigidly without detachment or overlap', () => {
+  const nodes = [
+    { id: 'root', x: 0, y: 400, w: 200, h: 100, tone: 'topic', order: 0 },
+    { id: 'b', x: 276, y: 120, w: 200, h: 90, tone: 'topic', pinned: true, order: 1 },
+    ...Array.from({ length: 4 }, (_, i) => ({ id: `b${i}`, x: 552, y: 40 + i * 100, w: 180, h: 72, tone: 'idea', order: 10 + i })),
+    { id: 'a', x: 276, y: 500, w: 200, h: 90, tone: 'topic', order: 0 },
+    ...Array.from({ length: 8 }, (_, i) => ({ id: `a${i}`, x: 552, y: 300 + i * 100, w: 180, h: 80, tone: 'idea', order: 20 + i })),
+  ];
+  const edges = [
+    { id: 'ea', from: 'root', to: 'a', kind: 'branch', label: '' },
+    { id: 'eb', from: 'root', to: 'b', kind: 'branch', label: '' },
+    ...Array.from({ length: 8 }, (_, i) => ({ id: `ea${i}`, from: 'a', to: `a${i}`, kind: 'branch', label: '' })),
+    ...Array.from({ length: 4 }, (_, i) => ({ id: `eb${i}`, from: 'b', to: `b${i}`, kind: 'branch', label: '' })),
+  ];
+  const res = CanvasLayout.compute(nodes, edges, { mode: 'right', nodeGap: 24, levelGap: 76, rootId: 'root' });
+  const placed = nodes.map((n) => ({ ...n, ...res.positions.get(n.id) }));
+  assertNoOverlaps(placed);
+  const byId = new Map(placed.map((n) => [n.id, n]));
+  expect(byId.get('b').x).toBe(276);
+  expect(byId.get('b').y).toBe(120);
+  const bCenterY = byId.get('b').y + byId.get('b').h / 2;
+  expect(byId.get('b0').y).toBe(byId.get('b').y);
+  for (let i = 0; i < 4; i++) {
+    const child = byId.get(`b${i}`);
+    expect(Math.abs(child.y + child.h / 2 - bCenterY)).toBeLessThanOrEqual(300);
+    expect(child.x).toBeGreaterThanOrEqual(byId.get('b').x + byId.get('b').w);
+  }
+
+  const nestedNodes = [
+    { id: 'r', x: 0, y: 0, w: 200, h: 100, tone: 'topic', pinned: true, order: 0 },
+    { id: 'p', x: 300, y: -400, w: 200, h: 80, tone: 'topic', pinned: true, order: 1 },
+    { id: 'p1', x: 580, y: -400, w: 180, h: 70, tone: 'idea', order: 2 },
+    { id: 'q', x: 300, y: 200, w: 200, h: 80, tone: 'idea', order: 3 },
+  ];
+  const nestedEdges = [
+    { id: 'ep', from: 'r', to: 'p', kind: 'branch', label: '' },
+    { id: 'ep1', from: 'p', to: 'p1', kind: 'branch', label: '' },
+    { id: 'eq', from: 'r', to: 'q', kind: 'branch', label: '' },
+  ];
+  const nestedRes = CanvasLayout.compute(nestedNodes, nestedEdges, { mode: 'right', nodeGap: 24, levelGap: 76, rootId: 'r' });
+  const nestedPlaced = nestedNodes.map((n) => ({ ...n, ...nestedRes.positions.get(n.id) }));
+  assertNoOverlaps(nestedPlaced);
+  const p1 = nestedPlaced.find((n) => n.id === 'p1');
+  expect(Math.abs(p1.y - (-400))).toBeLessThan(20);
+  expect(p1.x).toBe(576);
+});
+
+test('CanvasViews virtual sub-mind-map lifecycle, autoDepth, revealFromOutline, and detail auto-relayout', () => {
+  const viewsSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/06-views.js', import.meta.url)), 'utf8');
+  const buildBigBoard = () => {
+    const nodes = [{ id: 'root', x: 0, y: 0, w: 200, h: 100, tone: 'topic', title: '总纲', body: '', order: 0 }];
+    const edges = [];
+    for (let i = 0; i < 4; i++) {
+      const l1 = `l1-${i}`;
+      nodes.push({ id: l1, x: 0, y: 0, w: 180, h: 80, tone: 'topic', title: `分支${i}`, body: '', order: i });
+      edges.push({ id: `e-${l1}`, from: 'root', to: l1, kind: 'branch', label: '' });
+      const hubs = i === 0 ? 6 : 2;
+      for (let j = 0; j < hubs; j++) {
+        const l2 = `l2-${i}-${j}`;
+        nodes.push({ id: l2, x: 0, y: 0, w: 180, h: 80, tone: 'idea', title: `主题${i}-${j}`, body: '摘要内容', order: j });
+        edges.push({ id: `e-${l2}`, from: l1, to: l2, kind: 'branch', label: '' });
+        for (let k = 0; k < 2; k++) {
+          const l3 = `l3-${i}-${j}-${k}`;
+          nodes.push({ id: l3, x: 0, y: 0, w: 180, h: 90, tone: 'action', title: `细节${i}-${j}-${k}`, body: '正文明细', order: k });
+          edges.push({ id: `e-${l3}`, from: l2, to: l3, kind: 'branch', label: '' });
+        }
+      }
+    }
+    return {
+      id: 'big',
+      name: '大画布',
+      view: null,
+      nodes,
+      edges,
+      settings: { ...CanvasData.newSettings(), folded: [], layout: { ...CanvasData.newSettings().layout, mode: 'right' } },
+    };
+  };
+
+  const makeEl = () => {
+    const attrs = new Map();
+    return {
+      hidden: false,
+      dataset: {},
+      style: { setProperty() {}, removeProperty() {} },
+      className: '',
+      textContent: '',
+      innerHTML: '',
+      children: [],
+      offsetWidth: 0,
+      offsetHeight: 0,
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k); },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      replaceChildren(...items) { this.children = items; },
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    };
+  };
+
+  const currentBoard = buildBigBoard();
+  let hierarchy = CanvasLayout.tree(currentBoard.nodes, currentBoard.edges);
+  let visibility = { hidden: new Set(), dimmed: new Set() };
+  let camera = { x: 120, y: 240, scale: 0.9 };
+  const elements = new Map([
+    ['#view-focus-strip', makeEl()],
+    ['#view-focus-name', makeEl()],
+    ['#view-focus-master', makeEl()],
+    ['#view-focus-back', makeEl()],
+    ['#view-filter-strip', makeEl()],
+    ['#depth-bar', makeEl()],
+    ['#detail-bar', makeEl()],
+    ['#views-panel', Object.assign(makeEl(), { hidden: true })],
+  ]);
+  const toasts = [];
+  const fitCalls = [];
+  const nodeBy = (id) => currentBoard.nodes.find((n) => n.id === id);
+  const cardIndex = new Map(currentBoard.nodes.map((n) => [n.id, {
+    element: Object.assign(makeEl(), { dataset: { card: n.id } }),
+    size: null,
+  }]));
+  const cardRect = (n) => ({
+    ...n,
+    h: currentBoard.settings.detail === 'title' ? 42 : n.h,
+  });
+  const boundsOf = (list) => {
+    const rects = list.map(cardRect);
+    if (!rects.length) return null;
+    const left = Math.min(...rects.map((r) => r.x)), top = Math.min(...rects.map((r) => r.y));
+    const right = Math.max(...rects.map((r) => r.x + r.w)), bottom = Math.max(...rects.map((r) => r.y + r.h));
+    return { left, top, right, bottom, w: right - left, h: bottom - top };
+  };
+  let CanvasViews;
+  const render = () => {
+    hierarchy = CanvasLayout.tree(currentBoard.nodes, currentBoard.edges);
+    visibility = CanvasViews.visibility(hierarchy);
+    CanvasViews.refresh();
+  };
+  CanvasViews = new Function('ctx', `with(ctx){\n${viewsSrc}\nreturn CanvasViews;\n}`)({
+    document: {
+      documentElement: { dataset: { chrome: 'light' } },
+      activeElement: null,
+      createElement: () => makeEl(),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+    $: (s) => elements.get(s) || null,
+    controls: { 'view-options': makeEl(), outline: makeEl() },
+    board: () => currentBoard,
+    get hierarchy() { return hierarchy; },
+    get visibility() { return visibility; },
+    get camera() { return camera; },
+    set camera(v) { camera = v; },
+    cardRect,
+    inlineEdit: null,
+    cardProfile: (n) => (n.body.trim() ? 'note' : 'title'),
+    placeCard() {},
+    cardIndex,
+    nodeBy,
+    noteIds: () => [],
+    setSelected() {},
+    boundsOf,
+    coordinate: (v) => Math.round(v * 100) / 100,
+    shiftFoldedDescendants() {},
+    applyChange: (fn) => { fn(); render(); },
+    render,
+    CanvasLayout,
+    CanvasData,
+    CanvasInspector: { close() {} },
+    icon: () => '',
+    toast: (msg) => toasts.push(msg),
+    focusCanvas() {},
+    animateCamera: (cam) => { camera = { ...cam }; },
+    fitNodes: (ids, temp, anchor, opts) => fitCalls.push({ ids, temp, anchor, opts }),
+    fitView: (opts) => fitCalls.push({ all: true, opts }),
+    capturePositions: () => new Map(),
+    animatePositions() {},
+    layoutAnchor: () => null,
+    titleOf: (n) => n.title,
+    reveal() {},
+    viewport: makeEl(),
+    scheduleMap() {},
+  });
+
+  expect(currentBoard.nodes.length).toBeGreaterThanOrEqual(35);
+  expect(CanvasViews.maybeApplyAutoDepth()).toBe(true);
+  expect(CanvasViews.isAutoDepthActive()).toBe(true);
+  expect(currentBoard.settings.folded).toEqual([]);
+  expect(toasts.at(-1)).toContain('2 层骨架');
+  const autoPos = CanvasViews.activePositions();
+  const autoVisible = currentBoard.nodes
+    .filter((n) => !visibility.hidden.has(n.id))
+    .map((n) => ({ ...n, ...autoPos.get(n.id) }));
+  assertNoOverlaps(autoVisible);
+  expect(visibility.hidden.has('l3-0-0-0')).toBe(true);
+  expect(visibility.hidden.has('l2-0-0')).toBe(false);
+
+  CanvasViews.revealFromOutline('l3-0-0-0');
+  expect(CanvasViews.isFocused()).toBe(true);
+  expect(CanvasViews.focusedId()).toBe('l2-0-0');
+  expect(currentBoard.settings.folded).toEqual([]);
+  expect(visibility.hidden.has('l3-0-0-0')).toBe(false);
+  expect(visibility.hidden.has('l1-1')).toBe(true);
+  expect(CanvasViews.exitFocus(true)).toBe(true);
+  expect(CanvasViews.isFocused()).toBe(false);
+  expect(CanvasViews.isAutoDepthActive()).toBe(true);
+
+  currentBoard.settings.folded = ['l1-0'];
+  CanvasViews.clearAutoDepth();
+  render();
+  const rootCam = { x: 120, y: 240, scale: 0.9 };
+  camera = { ...rootCam };
+  CanvasViews.focus('l1-0');
+  expect(CanvasViews.isFocused()).toBe(true);
+  expect(CanvasViews.focusedId()).toBe('l1-0');
+  expect(CanvasViews.focusedMode()).toBe('double');
+  expect(currentBoard.settings.folded).toEqual(['l1-0']);
+  const l1Pos = CanvasViews.activePositions();
+  const l1Visible = currentBoard.nodes
+    .filter((n) => !visibility.hidden.has(n.id))
+    .map((n) => ({ ...n, ...l1Pos.get(n.id) }));
+  assertNoOverlaps(l1Visible);
+
+  CanvasViews.toggleFold('l2-0-0');
+  expect(CanvasViews.effectiveFolded(hierarchy).has('l2-0-0')).toBe(true);
+  expect(currentBoard.settings.folded).toEqual(['l1-0']);
+  CanvasViews.setDepth(1);
+  expect(CanvasViews.effectiveFolded(hierarchy).has('l2-0-1')).toBe(true);
+  expect(currentBoard.settings.folded).toEqual(['l1-0']);
+
+  CanvasViews.focus('l2-0-0');
+  expect(CanvasViews.focusedId()).toBe('l2-0-0');
+  expect(elements.get('#view-focus-master').hidden).toBe(false);
+  expect(CanvasViews.exitFocus(false)).toBe(true);
+  expect(CanvasViews.focusedId()).toBe('l1-0');
+  expect(elements.get('#view-focus-master').hidden).toBe(true);
+  expect(CanvasViews.exitFocus(true)).toBe(true);
+  expect(CanvasViews.isFocused()).toBe(false);
+  expect(camera).toEqual(rootCam);
+
+  currentBoard.settings.folded = [];
+  render();
+  CanvasViews.setDepth(1);
+  CanvasViews.setDepth(Infinity);
+  const fullHeightSpan = (() => {
+    const ys = currentBoard.nodes.map((n) => n.y);
+    return Math.max(...ys) - Math.min(...ys);
+  })();
+  expect(fullHeightSpan).toBeGreaterThan(0);
+  assertNoOverlaps(currentBoard.nodes.map(cardRect));
+  CanvasViews.setDetail('title');
+  const titleHeightSpan = (() => {
+    const ys = currentBoard.nodes.map((n) => n.y);
+    return Math.max(...ys) - Math.min(...ys);
+  })();
+  expect(currentBoard.settings.detail).toBe('title');
+  expect(titleHeightSpan).toBeLessThan(fullHeightSpan);
+  assertNoOverlaps(currentBoard.nodes.map(cardRect));
+
+  currentBoard.settings.folded = [];
+  expect(CanvasViews.maybeApplyAutoDepth()).toBe(false);
+  currentBoard.id = 'big-2';
+  render();
+  expect(CanvasViews.maybeApplyAutoDepth()).toBe(true);
+  currentBoard.nodes[1].h = 140;
+  CanvasViews.activePositions();
+  expect(CanvasViews.reflowActiveVirtual()).toBe(true);
+  expect(CanvasViews.reflowActiveVirtual()).toBe(false);
+  expect(CanvasViews.materializeAutoDepth()).toBe(true);
+  expect(CanvasViews.isAutoDepthActive()).toBe(false);
+  expect(currentBoard.settings.folded.length).toBeGreaterThan(0);
+  expect(currentBoard.settings.folded).toEqual(CanvasLayout.foldedForDepth(hierarchy, 2));
+});
+
+test('nodeBy/edgeBy WeakMap cache stays consistent across array replacement, push/pop, and endpoint swaps', () => {
+  const syncSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/03-workspace-sync.js', import.meta.url)), 'utf8');
+  const start = syncSrc.indexOf('const boardIndexCache = new WeakMap();');
+  const end = syncSrc.indexOf('const noteIds = () =>');
+  const b1 = {
+    id: 'b1',
+    nodes: [{ id: 'n1', x: 0 }, { id: 'n2', x: 10 }],
+    edges: [{ id: 'e1', from: 'n1', to: 'n2' }],
+  };
+  let active = b1;
+  const { nodeBy, edgeBy } = new Function('board', `${syncSrc.slice(start, end)}\nreturn { nodeBy, edgeBy };`)(() => active);
+
+  expect(nodeBy('n1').x).toBe(0);
+  expect(nodeBy('missing')).toBeUndefined();
+  expect(edgeBy('e1').to).toBe('n2');
+
+  b1.nodes.push({ id: 'n3', x: 20 });
+  expect(nodeBy('n3').x).toBe(20);
+
+  b1.nodes[b1.nodes.length - 1] = { id: 'n4', x: 40 };
+  expect(nodeBy('n4').x).toBe(40);
+  expect(nodeBy('n3')).toBeUndefined();
+
+  b1.nodes = [{ id: 'n9', x: 90 }];
+  expect(nodeBy('n9').x).toBe(90);
+  expect(nodeBy('n1')).toBeUndefined();
+
+  active = { id: 'b2', nodes: [{ id: 'b2n1', x: 7 }], edges: [{ id: 'b2e1', from: 'b2n1', to: 'b2n1' }] };
+  expect(nodeBy('b2n1').x).toBe(7);
+  expect(nodeBy('n9')).toBeUndefined();
+  expect(edgeBy('b2e1').from).toBe('b2n1');
+});
+
+test('Review regressions: virtual export coords, focus adoptAsChildren isolation, autoDepth materialize/undo, and remote sync', () => {
+  const exportSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/09-export.js', import.meta.url)), 'utf8');
+  const viewsSrc = fs.readFileSync(fileURLToPath(new URL('../src/scripts/06-views.js', import.meta.url)), 'utf8');
+
+  const expBoard = {
+    id: 'exp-1',
+    name: '导出虚拟位置',
+    nodes: [
+      { id: 'r', x: 1000, y: 2000, w: 200, h: 80, tone: 'topic', title: '父', body: '', order: 0 },
+      { id: 'c', x: 1400, y: 2500, w: 180, h: 60, tone: 'idea', title: '子', body: '', order: 1 },
+    ],
+    edges: [{ id: 'e1', from: 'r', to: 'c', kind: 'branch', label: '' }],
+    settings: { ...CanvasData.newSettings(), frames: [] },
+  };
+  const virtualPos = new Map([['r', { x: 10, y: 20 }], ['c', { x: 290, y: 30 }]]);
+  const expTree = CanvasLayout.tree(expBoard.nodes, expBoard.edges);
+  const expCardIndex = new Map(expBoard.nodes.map((n) => [n.id, {
+    element: {
+      hidden: false,
+      style: { getPropertyValue: () => '' },
+      dataset: { profile: 'title', tone: n.tone, depth: '0' },
+      hasAttribute: () => false,
+      querySelector: () => null,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: n.w, height: n.h }),
+      offsetWidth: n.w,
+      offsetHeight: n.h,
+    },
+    title: { hidden: true, textContent: n.title },
+    cover: { hidden: true, querySelector: () => null },
+    body: { hidden: true, querySelectorAll: () => [] },
+    doneToggle: { hidden: true },
+    status: { hidden: true, querySelector: () => null },
+    meta: { hidden: true, children: [] },
+    fold: { hidden: true },
+    size: { w: n.w, h: n.h },
+  }]));
+  const CanvasExport = new Function('ctx', `with(ctx){\n${exportSrc}\nreturn CanvasExport;\n}`)({
+    document: {
+      createElement: () => ({
+        getContext: () => ({
+          font: '',
+          measureText: (t) => ({ width: String(t || '').length * 8 }),
+        }),
+      }),
+      documentElement: { dataset: { chrome: 'light' } },
+    },
+    getComputedStyle: () => ({
+      fontFamily: 'sans-serif',
+      backgroundColor: '#ffffff',
+      backgroundImage: 'none',
+      borderTopWidth: '1px',
+      borderTopColor: '#e2e8f0',
+      borderTopLeftRadius: '10px',
+      content: 'none',
+      display: 'block',
+      getPropertyValue: () => '',
+    }),
+    viewport: { classList: { contains: () => false, remove() {}, toggle() {} } },
+    world: { style: { zoom: '' } },
+    board: () => expBoard,
+    hierarchy: expTree,
+    visibility: { hidden: new Set(), dimmed: new Set() },
+    cardIndex: expCardIndex,
+    activePositions: () => virtualPos,
+    cardRect: (n) => ({ ...n, w: n.w || 180, h: n.h || 60 }),
+    displayedLayout: () => ({ options: expBoard.settings.layout, guides: [] }),
+    edgeStyle: () => ({ color: '#64748b', width: 2, dash: 'solid', arrow: 'none', shape: 'curve' }),
+    lineDashes: {},
+    branchEdgeCurve: (_edge, from, to) => ({
+      path: `M ${from.x} ${from.y} L ${to.x} ${to.y}`,
+      label: { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 },
+    }),
+    cardColors: () => ({ fill: '#ffffff', stroke: '#e2e8f0', ink: '#0f172a', soft: '#475569' }),
+    cardFontSize: () => 14,
+    cardProfile: () => 'title',
+    titleOf: (n) => n.title,
+    CanvasData,
+    CanvasLayout,
+    CanvasViews: {
+      frameMetrics: { padX: 20, padTop: 16, padBottom: 18, radius: 14, labelHeight: 22, labelGap: 5, labelRadius: 5 },
+      isFocused: () => true,
+      isAutoDepthActive: () => false,
+      orderedFrames: (x) => x,
+      frameRect: () => null,
+      paddedBounds: () => null,
+      frameLabelInk: () => '#ffffff',
+    },
+  });
+  const exported = CanvasExport.scene();
+  expect(exported).not.toBeNull();
+  const cardRectShapes = exported.shapes.filter((s) => s.type === 'rect' && s.w >= 180);
+  expect(cardRectShapes.some((s) => s.x === 10 && s.y === 20)).toBe(true);
+  expect(cardRectShapes.some((s) => s.x === 290 && s.y === 30)).toBe(true);
+  expect(cardRectShapes.some((s) => s.x >= 900)).toBe(false);
+
+  const nodes = [{ id: 'root', x: 0, y: 0, w: 200, h: 100, tone: 'topic', title: '总纲', body: '', order: 0 }];
+  const edges = [];
+  for (let i = 0; i < 4; i++) {
+    const l1 = `l1-${i}`;
+    nodes.push({ id: l1, x: 500 + i * 10, y: i * 10, w: 180, h: 80, tone: 'topic', title: `分支${i}`, body: '', order: i });
+    edges.push({ id: `e-${l1}`, from: 'root', to: l1, kind: 'branch', label: '' });
+    for (let j = 0; j < 3; j++) {
+      const l2 = `l2-${i}-${j}`;
+      nodes.push({ id: l2, x: 900 + i * 20, y: j * 20, w: 180, h: 80, tone: 'idea', title: `主题${i}-${j}`, body: '正文', order: j });
+      edges.push({ id: `e-${l2}`, from: l1, to: l2, kind: 'branch', label: '' });
+      for (let k = 0; k < 2; k++) {
+        const l3 = `l3-${i}-${j}-${k}`;
+        nodes.push({ id: l3, x: 1200 + i * 20, y: j * 20 + k * 50, w: 180, h: 80, tone: 'action', title: `明细${i}-${j}-${k}`, body: '长文', order: k });
+        edges.push({ id: `e-${l3}`, from: l2, to: l3, kind: 'branch', label: '' });
+      }
+    }
+  }
+  const b = {
+    id: 'rev-board',
+    name: '审查回归',
+    view: null,
+    nodes,
+    edges,
+    settings: { ...CanvasData.newSettings(), detail: 'full', folded: [], layout: { ...CanvasData.newSettings().layout, mode: 'right' } },
+  };
+  const makeEl = () => {
+    const attrs = new Map();
+    return {
+      hidden: false, dataset: {}, style: { setProperty() {}, removeProperty() {} }, className: '', textContent: '', innerHTML: '',
+      children: [], offsetWidth: 0, offsetHeight: 0,
+      setAttribute(k, v) { attrs.set(k, String(v)); }, getAttribute(k) { return attrs.get(k); },
+      querySelector() { return null; }, querySelectorAll() { return []; },
+      replaceChildren(...items) { this.children = items; },
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    };
+  };
+  let hierarchy = CanvasLayout.tree(b.nodes, b.edges);
+  let visibility = { hidden: new Set(), dimmed: new Set() };
+  let camera = { x: 0, y: 0, scale: 1 };
+  const elements = new Map([
+    ['#view-focus-strip', makeEl()], ['#view-focus-name', makeEl()], ['#view-focus-master', makeEl()],
+    ['#view-focus-back', makeEl()], ['#view-filter-strip', makeEl()], ['#depth-bar', makeEl()],
+    ['#detail-bar', makeEl()], ['#views-panel', Object.assign(makeEl(), { hidden: true })],
+  ]);
+  const cardIndex = new Map(b.nodes.map((n) => [n.id, { element: makeEl(), size: null }]));
+  const nodeBy = (id) => b.nodes.find((n) => n.id === id);
+  const snapshots = [];
+  let CanvasViews;
+  const render = () => {
+    hierarchy = CanvasLayout.tree(b.nodes, b.edges);
+    visibility = CanvasViews.visibility(hierarchy);
+    CanvasViews.refresh();
+  };
+  const shiftFoldedDescendants = (deltas, tree = hierarchy) => {
+    for (const [id, d] of deltas) {
+      if (!b.settings.folded.includes(id)) continue;
+      for (const subId of CanvasLayout.subtree(tree, id)) {
+        if (subId === id) continue;
+        const sub = nodeBy(subId);
+        if (sub && !sub.pinned) {
+          sub.x += d.dx;
+          sub.y += d.dy;
+        }
+      }
+    }
+  };
+  const applyChange = (fn) => {
+    if (!CanvasViews.isFocused() && CanvasViews.isAutoDepthActive()) CanvasViews.materializeAutoDepth();
+    snapshots.push(structuredClone({ nodes: b.nodes, edges: b.edges, folded: b.settings.folded, detail: b.settings.detail }));
+    fn();
+    render();
+  };
+  CanvasViews = new Function('ctx', `with(ctx){\n${viewsSrc}\nreturn CanvasViews;\n}`)({
+    document: { documentElement: { dataset: { chrome: 'light' } }, activeElement: null, createElement: () => makeEl(), querySelector: () => null, querySelectorAll: () => [] },
+    $: (s) => elements.get(s) || null,
+    controls: { 'view-options': makeEl(), outline: makeEl() },
+    board: () => b,
+    get hierarchy() { return hierarchy; },
+    get visibility() { return visibility; },
+    get camera() { return camera; },
+    set camera(v) { camera = v; },
+    cardRect: (n) => n,
+    inlineEdit: null,
+    cardProfile: (n) => (n.body.trim() ? 'note' : 'title'),
+    placeCard() {},
+    cardIndex,
+    nodeBy,
+    noteIds: () => [],
+    setSelected() {},
+    boundsOf: () => ({ left: 0, top: 0, right: 200, bottom: 100, w: 200, h: 100 }),
+    coordinate: (v) => Math.round(v * 100) / 100,
+    shiftFoldedDescendants,
+    applyChange,
+    render,
+    CanvasLayout,
+    CanvasData,
+    CanvasInspector: { close() {} },
+    icon: () => '',
+    toast() {},
+    focusCanvas() {},
+    animateCamera: (cam) => { camera = { ...cam }; },
+    fitNodes() {},
+    fitView() {},
+    capturePositions: () => new Map(),
+    animatePositions() {},
+    layoutAnchor: () => null,
+    titleOf: (n) => n.title,
+    reveal() {},
+    viewport: makeEl(),
+    scheduleMap() {},
+  });
+
+  expect(CanvasViews.maybeApplyAutoDepth()).toBe(true);
+  const snapsBeforeDetail = snapshots.length;
+  CanvasViews.setDetail('title');
+  expect(CanvasViews.effectiveDetail()).toBe('title');
+  expect(b.settings.detail).toBe('full');
+  expect(snapshots.length).toBe(snapsBeforeDetail);
+
+  const masterBeforeFocus = { x: nodeBy('l2-0-1').x, y: nodeBy('l2-0-1').y };
+  CanvasViews.focus('l1-0');
+  const focusPos = CanvasViews.activePositions();
+  expect(CanvasViews.adoptAsChildren(['l2-0-1'], 'l2-0-0', new Map([['l2-0-1', { x: 9999, y: 9999 }]]))).toBe(true);
+  expect(nodeBy('l2-0-1').x).toBe(masterBeforeFocus.x);
+  expect(nodeBy('l2-0-1').y).toBe(masterBeforeFocus.y);
+  expect(b.settings.folded).toEqual([]);
+  expect(hierarchy.parent.get('l2-0-1')).toBe('l2-0-0');
+  expect(focusPos.has('l2-0-1')).toBe(true);
+
+  CanvasViews.setDetail('summary');
+  expect(b.settings.detail).toBe('summary');
+  CanvasViews.exitFocus(true);
+  expect(CanvasViews.effectiveDetail()).toBe('summary');
+
+  const hub = nodeBy('l2-1-0');
+  const child = nodeBy('l3-1-0-0');
+  const origRelDx = child.x - hub.x;
+  const origRelDy = child.y - hub.y;
+  const autoBeforeAdopt = CanvasViews.activePositions();
+  const hubVirt = autoBeforeAdopt.get('l2-1-0');
+  expect(CanvasViews.adoptAsChildren(['l2-1-0'], 'l1-2', new Map([['l2-1-0', { x: hubVirt.x + 120, y: hubVirt.y + 80 }]]))).toBe(true);
+  expect(CanvasViews.isAutoDepthActive()).toBe(false);
+  expect(snapshots.at(-1).folded.length).toBeGreaterThan(0);
+  expect(nodeBy('l3-1-0-0').x - nodeBy('l2-1-0').x).toBe(origRelDx);
+  expect(nodeBy('l3-1-0-0').y - nodeBy('l2-1-0').y).toBe(origRelDy);
+
+  b.id = 'rev-board-2';
+  b.settings.folded = [];
+  b.settings.layout.mode = 'right';
+  render();
+  expect(CanvasViews.maybeApplyAutoDepth()).toBe(true);
+  b.settings.layout.mode = 'free';
+  CanvasViews.syncWithBoard();
+  expect(CanvasViews.isAutoDepthActive()).toBe(false);
+
+  b.settings.layout.mode = 'right';
+  b.settings.folded = [];
+  render();
+  expect(CanvasViews.canCollapseAll()).toBe(true);
+  expect(CanvasViews.toggleExpandCollapseAll()).toBe('collapse');
+  expect(b.settings.folded).toEqual(['root']);
+  expect(CanvasViews.canCollapseAll()).toBe(false);
+  expect(CanvasViews.toggleExpandCollapseAll()).toBe('expand');
+  expect(b.settings.folded).toEqual([]);
+  expect(CanvasViews.canCollapseAll()).toBe(true);
+
+  CanvasViews.focus('l1-0');
+  expect(CanvasViews.canCollapseAll()).toBe(true);
+  expect(CanvasViews.toggleExpandCollapseAll()).toBe('collapse');
+  expect(CanvasViews.effectiveFolded(hierarchy).size).toBeGreaterThan(0);
+  expect(b.settings.folded).toEqual([]);
+  expect(CanvasViews.canCollapseAll()).toBe(false);
+  expect(CanvasViews.toggleExpandCollapseAll()).toBe('expand');
+  expect(CanvasViews.effectiveFolded(hierarchy).size).toBe(0);
+  CanvasViews.exitFocus(true);
 });

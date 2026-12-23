@@ -6,6 +6,21 @@
 
 ---
 
+## [2.2.8] (Build 26) - 2026-12-22
+
+全面焕新「想法画布」品牌视觉标识为「交汇思格（Editorial Overlap）」设计语言，同步升级 macOS 桌面应用图标、App 顶栏与画布库矢量品牌标，并补全独立 HTML 与浏览器同步页的 Favicon。
+
+### 更新与修复清单（更新了什么 / 为什么更新 / 具体做了什么）
+
+1. **全新 macOS 应用图标与可复现构建脚本（[macos/CanvasIcon.icns](macos/CanvasIcon.icns)、[macos/CanvasIconSource.jpg](macos/CanvasIconSource.jpg)、[tools/build-icon.sh](tools/build-icon.sh)）**
+   - **为什么**：旧版图标为扁平哑光绿底加通用三圆分支线框，缺少 macOS 光影层次与产品辨识度。
+   - **做了什么**：采用暖白陶瓷底板 + 深墨哑光卡与半透明翡翠磨砂玻璃卡叠交折射四芒星光的新视觉方案；新增 `tools/build-icon.sh`，基于原生 SwiftUI `.continuous` 连续超椭圆裁切、macOS HIG 投影与高光镶边生成全套 10 档 `.iconset` 分辨率并原子打包为 `macos/CanvasIcon.icns`。
+2. **顶栏与画布库矢量品牌标同步重绘，补全浏览器 Favicon（[src/index.html](src/index.html)、[src/styles/02-chrome.css](src/styles/02-chrome.css)）**
+   - **为什么**：App 顶栏与画布库侧栏仍使用旧版三圆线框，离线 HTML 与浏览器同步标签页缺少自定义站点图标。
+   - **做了什么**：重绘 `#i-brand` 矢量符号与 `.brand-mark` 暖白陶瓷徽章样式，通过 CSS 自定义属性透传 `<use>` 阴影树并在浅深双外观及自定义画布强调色下保持统一造型；在 `<head>` 内嵌同源内联 SVG Favicon。
+
+---
+
 ## [2.2.7] (Build 25) - 2026-11-29
 
 完成 19 轮全栈四路并行对抗审计（前端核心与导出、前端编辑与 Chrome 158 CDP 端到端、macOS Swift 与本地回环、MCP 与三端契约），直至第 19 轮四路独立复审全部归零（`VERIFIED_BUGS: 0`），累计根治并回归测试固化全栈 120 余项边界、安全、渲染、导出与性能缺陷。

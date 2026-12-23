@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TOOLS, canonicalJSON, estimateCardHeight, handleRpcMessage, makeRichBody, readLocalApiToken, runTool, sameWorkspaceContent, saveWorkspace, validateWorkspace } from './idea-canvas-mcp.mjs';
+import { TOOLS, canonicalJSON, computeNodeDepths, estimateCardHeight, foldedDescendants, foldedForDepth, handleRpcMessage, hasOverlappingCards, layoutTreeBoard, makeRichBody, readLocalApiToken, runTool, sameWorkspaceContent, saveWorkspace, validateWorkspace } from './idea-canvas-mcp.mjs';
 
 const mcpEntry = fileURLToPath(new URL('./idea-canvas-mcp.mjs', import.meta.url));
 
@@ -301,7 +301,7 @@ test('MCP httpCall works against loopback server even when HTTP_PROXY is set', a
 test('MCP stdio framing handles chunked LSP Content-Type headers and recovers from errors', async () => {
   const cfg = makeTempEnv();
   try {
-    const child = spawn('/Users/edward/.local/bin/node', [mcpEntry], {
+    const child = spawn(process.env.NODE_BIN || 'node', [mcpEntry], {
       env: { ...process.env, IDEA_CANVAS_DATA_DIR: cfg.dataDir, IDEA_CANVAS_PORT: String(cfg.port) },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -476,7 +476,7 @@ test('MCP enforces sibling order on orderless boards, 128-char IDs, exact boardN
 test('MCP stdio framing handles initialize and tools/list over real child process', async () => {
   const cfg = makeTempEnv();
   try {
-    const child = spawn('/Users/edward/.local/bin/node', [mcpEntry], {
+    const child = spawn(process.env.NODE_BIN || 'node', [mcpEntry], {
       env: { ...process.env, IDEA_CANVAS_DATA_DIR: cfg.dataDir, IDEA_CANVAS_PORT: String(cfg.port) },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -3020,3 +3020,342 @@ test('validateWorkspace enforces groups and board.settings org field contracts',
     expect(() => validateWorkspace(bad)).toThrow();
   }
 });
+
+function countOverlappingPairs(nodes, clearance = 0) {
+  let count = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    const a = nodes[i];
+    for (let j = i + 1; j < nodes.length; j++) {
+      const b = nodes[j];
+      if (
+        a.x < b.x + b.w + clearance &&
+        a.x + a.w + clearance > b.x &&
+        a.y < b.y + b.h + clearance &&
+        a.y + a.h + clearance > b.y
+      ) {
+        count += 1;
+      }
+    }
+  }
+  return count;
+}
+
+test('pure tree layout helpers: depths, foldedForDepth, foldedDescendants, hasOverlappingCards, leafGrid, and bounds guard', () => {
+  const mkNode = (id, x = 0, y = 0, w = 240, h = 80, extra = {}) => ({
+    id, x, y, w, h, tone: 'idea', title: id, body: '', ...extra,
+  });
+  const nodes = [mkNode('home', 100, -40, 260, 80, { tone: 'topic', order: 0 })];
+  const edges = [];
+  nodes.push(mkNode('b1', 0, 0, 240, 80, { order: 1 }), mkNode('b2', 0, 0, 240, 80, { order: 2 }));
+  edges.push(
+    { id: 'e-b1', from: 'home', to: 'b1', kind: 'branch', label: '' },
+    { id: 'e-b2', from: 'home', to: 'b2', kind: 'branch', label: '' },
+  );
+  for (let i = 0; i < 6; i++) {
+    const id = `g2-${i}`;
+    nodes.push(mkNode(id, 0, 0, 200, 60, { order: 10 + i }));
+    edges.push({ id: `e-${id}`, from: 'b1', to: id, kind: 'branch', label: '' });
+  }
+  for (let i = 0; i < 10; i++) {
+    const id = `g3-${i}`;
+    nodes.push(mkNode(id, 0, 0, 200, 60, { order: 20 + i }));
+    edges.push({ id: `e-${id}`, from: 'b2', to: id, kind: 'branch', label: '' });
+  }
+  const board = {
+    id: 'pure',
+    name: 'pure',
+    view: null,
+    nodes,
+    edges,
+    settings: {
+      layout: { mode: 'right', nodeGap: 20, levelGap: 90, rootId: 'home', rows: 'status', columns: 'tone' },
+      folded: [],
+    },
+  };
+
+  expect(hasOverlappingCards(nodes)).toBe(true);
+  expect(hasOverlappingCards([mkNode('a', 0, 0, 100, 50), mkNode('b', 100, 0, 100, 50)], 0)).toBe(false);
+  expect(hasOverlappingCards([mkNode('a', 0, 0, 100, 50), mkNode('b', 100, 0, 100, 50)], 1)).toBe(true);
+
+  const ran = layoutTreeBoard(board);
+  expect(ran).toBe(true);
+  expect(countOverlappingPairs(board.nodes)).toBe(0);
+  const home = board.nodes.find((n) => n.id === 'home');
+  expect(home.x).toBe(100);
+  expect(home.y).toBe(-40);
+
+  const g2xs = [...new Set(board.nodes.filter((n) => n.id.startsWith('g2-')).map((n) => n.x))].sort((a, b) => a - b);
+  expect(g2xs.length).toBe(2);
+  expect(g2xs[1] - (g2xs[0] + 200)).toBe(45);
+
+  const g3xs = [...new Set(board.nodes.filter((n) => n.id.startsWith('g3-')).map((n) => n.x))].sort((a, b) => a - b);
+  expect(g3xs.length).toBe(3);
+  expect(g3xs[1] - (g3xs[0] + 200)).toBe(45);
+  expect(g3xs[2] - (g3xs[1] + 200)).toBe(45);
+
+  const tree = {
+    children: new Map([['home', ['b1', 'b2']], ['b1', ['c1']], ['b2', []], ['c1', ['d1']], ['d1', []]]),
+    parentOf: new Map([['b1', 'home'], ['b2', 'home'], ['c1', 'b1'], ['d1', 'c1']]),
+    roots: ['home'],
+  };
+  const depths = computeNodeDepths(tree);
+  expect(depths.get('home')).toBe(0);
+  expect(depths.get('b1')).toBe(1);
+  expect(depths.get('c1')).toBe(2);
+  expect(depths.get('d1')).toBe(3);
+  expect(computeNodeDepths(tree, 'b1').get('b1')).toBe(0);
+  expect(computeNodeDepths(tree, 'b1').get('d1')).toBe(2);
+  expect(foldedForDepth(tree, 0)).toEqual([]);
+  expect(foldedForDepth(tree, -2)).toEqual([]);
+  expect(foldedForDepth(tree, Number.NaN)).toEqual([]);
+  expect(foldedForDepth(tree, 1)).toEqual(['b1']);
+  expect(foldedForDepth(tree, 2)).toEqual(['c1']);
+  expect([...foldedDescendants(tree, ['b1'])].sort()).toEqual(['c1', 'd1']);
+
+  board.nodes[0].x = Number.NaN;
+  board.nodes[0].y = 1e12;
+  layoutTreeBoard(board);
+  expect(countOverlappingPairs(board.nodes)).toBe(0);
+  for (const n of board.nodes) {
+    expect(Number.isFinite(n.x)).toBe(true);
+    expect(Number.isFinite(n.y)).toBe(true);
+    expect(Math.abs(n.x)).toBeLessThanOrEqual(1e9);
+    expect(Math.abs(n.y)).toBeLessThanOrEqual(1e9);
+  }
+
+  board.settings.layout.mode = 'free';
+  const beforeX = board.nodes[1].x;
+  expect(layoutTreeBoard(board)).toBe(false);
+  expect(board.nodes[1].x).toBe(beforeX);
+
+  board.settings.layout.mode = 'down';
+  expect(layoutTreeBoard(board)).toBe(true);
+  expect(countOverlappingPairs(board.nodes)).toBe(0);
+});
+
+test('canvas_upsert_cards auto-reflows bulk 30+ multi-branch cards, height growth, and respects double-mode sides', async () => {
+  const cfg = makeTempEnv();
+  try {
+    const upsertTool = TOOLS.find((t) => t.name === 'canvas_upsert_cards');
+    const createTool = TOOLS.find((t) => t.name === 'canvas_create_board');
+    expect(upsertTool.inputSchema.properties.autoLayout.type).toBe('boolean');
+    expect(upsertTool.inputSchema.properties.foldDepth.type).toEqual(['integer', 'null']);
+    expect(createTool.inputSchema.properties.foldDepth).toBeUndefined();
+
+    await runTool('canvas_create_board', { name: '大画布自动重排', boardId: 'bulk-b', rootTitle: '总览' }, cfg);
+
+    await expect(
+      runTool('canvas_upsert_cards', { boardId: 'bulk-b', foldDepth: -1, cards: [{ id: 'home' }] }, cfg),
+    ).rejects.toThrow(/foldDepth/);
+    await expect(
+      runTool('canvas_upsert_cards', { boardId: 'bulk-b', foldDepth: 21, cards: [{ id: 'home' }] }, cfg),
+    ).rejects.toThrow(/foldDepth/);
+
+    const cards = [];
+    for (let i = 1; i <= 4; i++) {
+      cards.push({ id: `l1-${i}`, parentId: 'home', title: `主线 ${i}`, body: `主线说明 ${i}` });
+      for (let j = 1; j <= 2; j++) {
+        const l2 = `l2-${i}-${j}`;
+        cards.push({ id: l2, parentId: `l1-${i}`, title: `分支 ${i}.${j}`, body: '二级内容说明' });
+        for (let k = 1; k <= 3; k++) {
+          cards.push({
+            id: `l3-${i}-${j}-${k}`,
+            parentId: l2,
+            title: `要点 ${i}.${j}.${k}`,
+            body: '三级较长正文内容，用于验证自动重排与零重叠。',
+          });
+        }
+      }
+    }
+    const bulkRes = await runTool('canvas_upsert_cards', { boardId: 'bulk-b', cards }, cfg);
+    expect(bulkRes.relayoutApplied).toBe(true);
+
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    const afterBulk = JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0];
+    expect(afterBulk.nodes.length).toBe(37);
+    expect(countOverlappingPairs(afterBulk.nodes)).toBe(0);
+
+    const home = afterBulk.nodes.find((n) => n.id === 'home');
+    const l1Nodes = afterBulk.nodes.filter((n) => n.id.startsWith('l1-'));
+    expect(l1Nodes.some((n) => n.x < home.x)).toBe(true);
+    expect(l1Nodes.some((n) => n.x > home.x)).toBe(true);
+    const sideBefore = new Map(l1Nodes.map((n) => [n.id, n.x < home.x ? 'left' : 'right']));
+
+    const longBody = Array.from({ length: 12 }, (_, idx) => `第 ${idx + 1} 行非常详细的多行正文内容说明`).join('\n');
+    const editRes = await runTool(
+      'canvas_upsert_cards',
+      { boardId: 'bulk-b', cards: [{ id: 'l3-1-1-1', body: longBody }] },
+      cfg,
+    );
+    expect(editRes.relayoutApplied).toBe(true);
+    const afterEdit = JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0];
+    expect(countOverlappingPairs(afterEdit.nodes)).toBe(0);
+    for (const n of afterEdit.nodes.filter((x) => x.id.startsWith('l1-'))) {
+      expect(n.x < afterEdit.nodes.find((x) => x.id === 'home').x ? 'left' : 'right').toBe(sideBefore.get(n.id));
+    }
+
+    await expect(
+      runTool('canvas_upsert_cards', { boardId: 'bulk-b', autoLayout: 'yes', cards: [{ id: 'home' }] }, cfg),
+    ).rejects.toThrow(/autoLayout/);
+    await expect(
+      runTool('canvas_upsert_cards', { boardId: 'bulk-b', foldDepth: 1.5, cards: [{ id: 'home' }] }, cfg),
+    ).rejects.toThrow(/foldDepth/);
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('layoutTreeBoard keeps pinned branch parent and unpinned children anchored together without overlap', async () => {
+  const cfg = makeTempEnv();
+  try {
+    await runTool('canvas_create_board', { name: '固定父子', boardId: 'pin-b', rootTitle: '根' }, cfg);
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    const ws = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    ws.boards[0].settings.layout = { mode: 'right', nodeGap: 24, levelGap: 76, rootId: 'home', rows: 'status', columns: 'tone' };
+    ws.boards[0].nodes.push(
+      { id: 'u1', x: 351, y: -60, w: 240, h: 120, tone: 'idea', title: '普通分支1', body: '', order: 1 },
+      { id: 'p-parent', x: 520, y: 180, w: 240, h: 90, tone: 'topic', title: '固定分支', body: '', pinned: true, order: 2 },
+      { id: 'p-c1', x: 0, y: 0, w: 240, h: 80, tone: 'idea', title: '固定子1', body: '', order: 3 },
+      { id: 'p-c2', x: 0, y: 0, w: 240, h: 80, tone: 'idea', title: '固定子2', body: '', order: 4 },
+      { id: 'p-c3', x: 0, y: 0, w: 240, h: 80, tone: 'idea', title: '固定子3', body: '', order: 5 },
+      { id: 'u2', x: 351, y: 210, w: 240, h: 120, tone: 'idea', title: '普通分支2', body: '', order: 6 },
+      { id: 'u2-c1', x: 667, y: 210, w: 240, h: 120, tone: 'idea', title: '普通子2-1', body: '', order: 7 },
+    );
+    ws.boards[0].edges.push(
+      { id: 'e1', from: 'home', to: 'u1', kind: 'branch', label: '' },
+      { id: 'e2', from: 'home', to: 'p-parent', kind: 'branch', label: '' },
+      { id: 'e3', from: 'p-parent', to: 'p-c1', kind: 'branch', label: '' },
+      { id: 'e4', from: 'p-parent', to: 'p-c2', kind: 'branch', label: '' },
+      { id: 'e5', from: 'p-parent', to: 'p-c3', kind: 'branch', label: '' },
+      { id: 'e6', from: 'home', to: 'u2', kind: 'branch', label: '' },
+      { id: 'e7', from: 'u2', to: 'u2-c1', kind: 'branch', label: '' },
+    );
+    fs.writeFileSync(dataPath, JSON.stringify(ws), 'utf8');
+
+    const res = await runTool(
+      'canvas_upsert_cards',
+      { boardId: 'pin-b', autoLayout: true, cards: [{ id: 'u1', title: '普通分支1已更新' }] },
+      cfg,
+    );
+    expect(res.relayoutApplied).toBe(true);
+    const after = JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0];
+    expect(countOverlappingPairs(after.nodes)).toBe(0);
+
+    const byId = new Map(after.nodes.map((n) => [n.id, n]));
+    const pParent = byId.get('p-parent');
+    expect(pParent.x).toBe(520);
+    expect(pParent.y).toBe(180);
+    for (const cid of ['p-c1', 'p-c2', 'p-c3']) {
+      const child = byId.get(cid);
+      expect(child.x).toBe(520 + pParent.w + 76);
+      expect(Math.abs(child.y - pParent.y)).toBeLessThan(320);
+    }
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('foldDepth folds/unfolds depth frontiers, shifts hidden descendants, and autoLayout false suppresses reflow', async () => {
+  const cfg = makeTempEnv();
+  try {
+    await runTool('canvas_create_board', { name: '折叠与关闭重排', boardId: 'fold-b', rootTitle: '根' }, cfg);
+    const dataPath = path.join(cfg.dataDir, '画布数据.json');
+    const ws = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+    ws.boards[0].settings.layout = { mode: 'right', nodeGap: 24, levelGap: 76, rootId: 'home', rows: 'status', columns: 'tone' };
+    fs.writeFileSync(dataPath, JSON.stringify(ws), 'utf8');
+
+    const foldRes = await runTool(
+      'canvas_upsert_cards',
+      {
+        boardId: 'fold-b',
+        foldDepth: 2,
+        cards: [
+          { id: 'l1-a', parentId: 'home', title: 'L1-A' },
+          { id: 'l1-b', parentId: 'home', title: 'L1-B' },
+          { id: 'l2-a1', parentId: 'l1-a', title: 'L2-A1' },
+          { id: 'l2-a2', parentId: 'l1-a', title: 'L2-A2（叶子）' },
+          { id: 'l2-b1', parentId: 'l1-b', title: 'L2-B1' },
+          { id: 'l3-a1-1', parentId: 'l2-a1', title: 'L3-A1-1' },
+          { id: 'l3-b1-1', parentId: 'l2-b1', title: 'L3-B1-1' },
+        ],
+      },
+      cfg,
+    );
+    expect(foldRes.relayoutApplied).toBe(true);
+    const afterFold = JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0];
+    expect([...afterFold.settings.folded].sort()).toEqual(['l2-a1', 'l2-b1']);
+
+    const foldById = new Map(afterFold.nodes.map((n) => [n.id, n]));
+    const visibleFolded = afterFold.nodes.filter((n) => !n.id.startsWith('l3-'));
+    expect(countOverlappingPairs(visibleFolded)).toBe(0);
+
+    const beforeL2 = { x: foldById.get('l2-a1').x, y: foldById.get('l2-a1').y };
+    const beforeL3 = { x: foldById.get('l3-a1-1').x, y: foldById.get('l3-a1-1').y };
+    const shiftBoard = structuredClone(afterFold);
+    shiftBoard.nodes.find((n) => n.id === 'l2-a1').h += 120;
+    layoutTreeBoard(shiftBoard);
+    const afterShiftL2 = shiftBoard.nodes.find((n) => n.id === 'l2-a1');
+    const afterShiftL3 = shiftBoard.nodes.find((n) => n.id === 'l3-a1-1');
+    expect(afterShiftL3.x - beforeL3.x).toBe(afterShiftL2.x - beforeL2.x);
+    expect(afterShiftL3.y - beforeL3.y).toBe(afterShiftL2.y - beforeL2.y);
+
+    const unfoldZero = await runTool('canvas_upsert_cards', { boardId: 'fold-b', foldDepth: 0, cards: [{ id: 'home' }] }, cfg);
+    expect(unfoldZero.relayoutApplied).toBe(true);
+    const afterUnfold = JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0];
+    expect(afterUnfold.settings.folded).toEqual([]);
+    expect(countOverlappingPairs(afterUnfold.nodes)).toBe(0);
+
+    await runTool('canvas_upsert_cards', { boardId: 'fold-b', foldDepth: 1, cards: [{ id: 'home' }] }, cfg);
+    expect(JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0].settings.folded.sort()).toEqual(['l1-a', 'l1-b']);
+    await runTool('canvas_upsert_cards', { boardId: 'fold-b', foldDepth: null, cards: [{ id: 'home' }] }, cfg);
+    expect(JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0].settings.folded).toEqual([]);
+
+    const noReflowRes = await runTool(
+      'canvas_upsert_cards',
+      {
+        boardId: 'fold-b',
+        autoLayout: false,
+        cards: [
+          { id: 'ov-1', title: '重叠1', w: 260, h: 120 },
+          { id: 'ov-2', title: '重叠2', w: 260, h: 120 },
+        ],
+      },
+      cfg,
+    );
+    expect(noReflowRes.relayoutApplied).toBe(false);
+    const afterNoReflow = JSON.parse(fs.readFileSync(dataPath, 'utf8')).boards[0];
+    const ov1 = afterNoReflow.nodes.find((n) => n.id === 'ov-1');
+    const ov2 = afterNoReflow.nodes.find((n) => n.id === 'ov-2');
+    expect(ov1.x).toBe(0);
+    expect(ov1.y).toBe(0);
+    expect(ov2.x).toBe(0);
+    expect(ov2.y).toBe(0);
+    expect(countOverlappingPairs(afterNoReflow.nodes)).toBeGreaterThan(0);
+
+    const gridBoard = {
+      id: 'grid-fold',
+      name: '网格折叠间距',
+      nodes: [
+        { id: 'r', x: 0, y: 0, w: 200, h: 80, tone: 'topic', title: '根', body: '', order: 0 },
+        ...Array.from({ length: 6 }, (_, i) => ({
+          id: `h${i}`, x: 0, y: 0, w: 200, h: 80, tone: 'idea', title: `分支${i}`, body: '', order: i + 1,
+        })),
+        { id: 'c0', x: 0, y: 0, w: 180, h: 60, tone: 'action', title: '子项', body: '', order: 10 },
+      ],
+      edges: [
+        ...Array.from({ length: 6 }, (_, i) => ({ id: `eh${i}`, from: 'r', to: `h${i}`, kind: 'branch', label: '' })),
+        { id: 'ec0', from: 'h0', to: 'c0', kind: 'branch', label: '' },
+      ],
+      settings: {
+        layout: { mode: 'right', nodeGap: 24, levelGap: 76, rootId: 'r', rows: 'status', columns: 'tone' },
+        folded: ['h0'],
+      },
+    };
+    expect(layoutTreeBoard(gridBoard)).toBe(true);
+    const h0 = gridBoard.nodes.find((n) => n.id === 'h0');
+    const h3 = gridBoard.nodes.find((n) => n.id === 'h3');
+    expect(h3.x - (h0.x + h0.w)).toBeGreaterThanOrEqual(88);
+  } finally {
+    fs.rmSync(cfg.dataDir, { recursive: true, force: true });
+  }
+}, 15000);

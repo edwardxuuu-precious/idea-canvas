@@ -1,6 +1,6 @@
 function freePosition(x, y, width, height) {
   const nodes = board().nodes;
-  const rectangles = nodes.map(node => cardRect(node));
+  const rectangles = nodes.map(node => cardRect(positionedNode(node)));
   const step = height + 34;
   const overlaps = candidate => rectangles.some(node =>
     x < node.x + node.w + 16 && x + width + 16 > node.x &&
@@ -19,11 +19,11 @@ function blankCard(location = null, parent = null, sibling = null) {
   const h = 154;
   let position = location ? { x: location.x - w / 2, y: location.y - h / 2 } : { x: camera.x - w / 2, y: camera.y - h / 2 };
   if (!location && parent) {
-    const rect = cardRect(parent);
+    const rect = cardRect(positionedNode(parent));
     position = { x: rect.x + rect.w + 76, y: rect.y + (rect.h - h) / 2 };
   }
   if (!location && sibling) {
-    const rect = cardRect(sibling);
+    const rect = cardRect(positionedNode(sibling));
     position = { x: rect.x, y: rect.y + rect.h + 24 };
   }
   return {
@@ -225,7 +225,7 @@ function syncNote() {
     board().nodes.push(node);
     if (parent && nodeBy(parent.id)) {
       addEdge(parent.id, node.id, 'branch');
-      board().settings.folded = board().settings.folded.filter(id => id !== parent.id);
+      if (!CanvasViews.isFocused()) board().settings.folded = board().settings.folded.filter(id => id !== parent.id);
     }
     CanvasViews.ensureVisible([node.id]);
     modalNote.isNew = false;
@@ -1108,7 +1108,7 @@ function syncInline() {
     board().nodes.push(node);
     if (parent && nodeBy(parent.id)) {
       addEdge(parent.id, node.id, 'branch');
-      board().settings.folded = board().settings.folded.filter(id => id !== parent.id);
+      if (!CanvasViews.isFocused()) board().settings.folded = board().settings.folded.filter(id => id !== parent.id);
     }
     inlineEdit.isNew = false;
     selection = { kind: 'cards', ids: new Set([node.id]) };
@@ -1200,7 +1200,8 @@ function openInline(node, { isNew = false, parent = null, focusBody = false, tri
   }
   const view = cardIndex.get(node.id);
   if (!view) return openNote(node, isNew, parent);
-  if (camera.scale < 0.68) animateCamera({ x: node.x + node.w / 2, y: node.y + node.h / 2, scale: 0.85 }, { duration: 240 });
+  const placed = positionedNode(node);
+  if (camera.scale < 0.68) animateCamera({ x: placed.x + placed.w / 2, y: placed.y + placed.h / 2, scale: 0.85 }, { duration: 240 });
   else reveal(node);
 
   if (isNew) {
@@ -1577,7 +1578,8 @@ function duplicateSelected() {
   const selected = new Set(noteIds());
   const originals = board().nodes.filter(node => selected.has(node.id));
   if (!originals.length) return;
-  const box = boundsOf(originals);
+  checkpoint();
+  const box = boundsOf(originals, CanvasViews.isFocused() ? null : activePositions());
   const place = freePosition(box.right + 44, box.top, box.w, box.h);
   const ids = new Map(originals.map(node => [node.id, CanvasData.uid()]));
   const copied = originals.map(node => {
@@ -1590,7 +1592,6 @@ function duplicateSelected() {
   const links = board().edges
     .filter(edge => ids.has(edge.from) && ids.has(edge.to))
     .map(edge => ({ ...structuredClone(edge), id: CanvasData.uid(), from: ids.get(edge.from), to: ids.get(edge.to) }));
-  checkpoint();
   board().nodes.push(...copied);
   board().edges.push(...links);
   CanvasViews.ensureVisible([...ids.values()]);
@@ -1841,7 +1842,11 @@ function paletteCommands() {
   const hasCards = noteIds().length > 0;
   const nonEmpty = current.nodes.length > 0;
   const dark = isDarkHex(current.settings.appearance.background);
+  const focusedNow = CanvasViews.isFocused();
+  const effectiveFolded = hierarchy ? CanvasViews.effectiveFolded(hierarchy) : new Set(current.settings.folded);
+  const currentDetail = CanvasViews.effectiveDetail ? CanvasViews.effectiveDetail() : current.settings.detail;
   return [
+    { id: 'exit-focus-all', label: '返回总图', icon: 'back', keys: 'Esc', when: focusedNow, words: 'back exit master overview 总图 返回', run: () => CanvasViews.exitFocus(true) },
     { id: 'new-card', label: '新建卡片', icon: 'plus', keys: 'N', words: 'add create card' },
     { id: 'board-library', label: '打开画布库', icon: 'grid', keys: modKey + '⇧O', words: 'library spaces groups manage 画布库 分组 空间 归档' },
     { id: 'board-new', label: '新建空白画布', icon: 'board', words: 'board canvas new' },
@@ -1853,8 +1858,15 @@ function paletteCommands() {
     { id: 'arrange', label: '打开布局面板', icon: 'arrange', when: nonEmpty, words: 'layout' },
     { id: 'fit', label: '查看全图', icon: 'fit', keys: 'F', words: 'fit zoom overview' },
     { id: 'toggle-dark', label: dark ? '切换为浅色外观' : '切换为深色外观', icon: 'theme', words: 'dark light theme 主题 深色 浅色' },
-    { id: 'expand-all', label: '展开全部分支', icon: 'expand', when: current.settings.folded.length > 0, words: 'expand unfold', run: () => CanvasViews.expandAll() },
-    { id: 'focus-branch', label: '只看选中分支', icon: 'target', when: !!chosenCard(), words: 'focus' },
+    { id: 'depth-1', label: '展开到 1 层', icon: 'outline', when: nonEmpty, words: 'depth level 1 层级 展开' },
+    { id: 'depth-2', label: '展开到 2 层', icon: 'outline', when: nonEmpty, words: 'depth level 2 层级 展开' },
+    { id: 'depth-3', label: '展开到 3 层', icon: 'outline', when: nonEmpty, words: 'depth level 3 层级 展开' },
+    { id: 'expand-all', label: '展开全部分支', icon: 'expand', keys: modKey + '⇧E', when: nonEmpty && (effectiveFolded.size > 0 || CanvasViews.isAutoDepthActive()), words: 'expand unfold all depth 全展 展开', run: () => CanvasViews.setDepth(Infinity) },
+    { id: 'collapse-all', label: '折叠全部分支', icon: 'outline', keys: modKey + '⇧E', when: nonEmpty && Boolean(CanvasViews.canCollapseAll?.()), words: 'collapse fold all depth 全收 折叠 收起', run: () => CanvasViews.collapseAll() },
+    { id: 'detail-title', label: '卡片仅显示标题', icon: 'list', when: nonEmpty && currentDetail !== 'title', words: 'detail title compact 标题 紧凑', run: () => CanvasViews.setDetail('title') },
+    { id: 'detail-summary', label: '卡片显示摘要', icon: 'view', when: nonEmpty && currentDetail !== 'summary', words: 'detail summary 摘要', run: () => CanvasViews.setDetail('summary') },
+    { id: 'detail-full', label: '卡片显示完整正文', icon: 'file', when: nonEmpty && currentDetail !== 'full', words: 'detail full 完整 正文', run: () => CanvasViews.setDetail('full') },
+    { id: 'focus-branch', label: '只看选中分支', icon: 'target', when: !!chosenCard(), words: 'focus submap 子脑图 子图' },
     { id: 'outline', label: '打开大纲', icon: 'outline', words: 'outline tree' },
     { id: 'view-options', label: '打开视图与筛选', icon: 'view', words: 'filter view 筛选' },
     { id: 'inspector', label: '打开样式面板', icon: 'style', words: 'style color 颜色' },
@@ -1866,7 +1878,7 @@ function paletteCommands() {
     { id: 'export-html', label: '导出可编辑 HTML', icon: 'download', keys: modKey + 'S', words: 'export html save' },
     { id: 'export-json', label: '导出 JSON', icon: 'download', words: 'export json' },
     { id: 'help', label: '打开操作指南', icon: 'help', words: 'help shortcut 快捷键' },
-  ].filter(command => command.when !== false);
+  ].map(cmd => cmd.id.startsWith('depth-') ? { ...cmd, run: () => CanvasViews.setDepth(Number(cmd.id.slice(6))) } : cmd).filter(command => command.when !== false);
 }
 
 function appendHighlighted(container, text, query) {

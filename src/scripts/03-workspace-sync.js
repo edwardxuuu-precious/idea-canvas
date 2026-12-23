@@ -42,6 +42,7 @@ const modKey = /Mac|iP(ad|hone|od)/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 const cardIndex = new Map();
 const edgeIndex = new Map();
 const markerColors = new Set();
+let virtualReflowFrame = 0;
 const cardSizes = new ResizeObserver(entries => {
   let changed = false;
   const dirtyIds = new Set();
@@ -60,8 +61,26 @@ const cardSizes = new ResizeObserver(entries => {
     }
   }
   if (!changed) return;
-  renderEdges(activeLayoutPositions || gesture?.positions || layoutDraft?.result?.positions, dirtyIds);
-  CanvasViews.renderFrames(activeLayoutPositions || gesture?.positions || layoutDraft?.result?.positions, visibility.hidden, null, !!layoutDraft);
+  if (!gesture && !positionAnim && !layoutDraft && typeof CanvasViews !== 'undefined' &&
+      (CanvasViews.isFocused?.() || CanvasViews.isAutoDepthActive?.())) {
+    if (!virtualReflowFrame) {
+      virtualReflowFrame = requestAnimationFrame(() => {
+        virtualReflowFrame = 0;
+        if (gesture || positionAnim || layoutDraft) return;
+        if (CanvasViews.reflowActiveVirtual?.()) {
+          const nextPositions = activePositions();
+          renderEdges(nextPositions);
+          CanvasViews.renderFrames(nextPositions, visibility.hidden, null, !!layoutDraft);
+          positionSelectionBar();
+          positionSourcePopover();
+          scheduleMap();
+        }
+      });
+    }
+  }
+  const positions = activePositions();
+  renderEdges(positions, dirtyIds);
+  CanvasViews.renderFrames(positions, visibility.hidden, null, !!layoutDraft);
   positionSelectionBar();
   positionSourcePopover();
   scheduleMap();
@@ -346,8 +365,57 @@ try {
 }
 
 const board = () => workspace.boards.find(item => item.id === workspace.activeId);
-const nodeBy = id => board().nodes.find(node => node.id === id);
-const edgeBy = id => board().edges.find(edge => edge.id === id);
+const boardIndexCache = new WeakMap();
+function boardLookup(current = board()) {
+  let entry = boardIndexCache.get(current);
+  const { nodes, edges } = current;
+  if (!entry) {
+    entry = {
+      nodesRef: null, nodesLen: -1, nodesFirst: undefined, nodesLast: undefined, nodesMap: new Map(),
+      edgesRef: null, edgesLen: -1, edgesFirst: undefined, edgesLast: undefined, edgesMap: new Map(),
+    };
+    boardIndexCache.set(current, entry);
+  }
+  if (entry.nodesRef !== nodes || entry.nodesLen !== nodes.length || entry.nodesFirst !== nodes[0] || entry.nodesLast !== nodes[nodes.length - 1]) {
+    entry.nodesMap = new Map(nodes.map(node => [node.id, node]));
+    entry.nodesRef = nodes;
+    entry.nodesLen = nodes.length;
+    entry.nodesFirst = nodes[0];
+    entry.nodesLast = nodes[nodes.length - 1];
+  }
+  if (entry.edgesRef !== edges || entry.edgesLen !== edges.length || entry.edgesFirst !== edges[0] || entry.edgesLast !== edges[edges.length - 1]) {
+    entry.edgesMap = new Map(edges.map(edge => [edge.id, edge]));
+    entry.edgesRef = edges;
+    entry.edgesLen = edges.length;
+    entry.edgesFirst = edges[0];
+    entry.edgesLast = edges[edges.length - 1];
+  }
+  return entry;
+}
+function nodeBy(id) {
+  if (id == null) return undefined;
+  const current = board();
+  const entry = boardLookup(current);
+  const node = entry.nodesMap.get(id);
+  if (node && node.id === id) return node;
+  if (node) {
+    entry.nodesRef = null;
+    return boardLookup(current).nodesMap.get(id);
+  }
+  return undefined;
+}
+function edgeBy(id) {
+  if (id == null) return undefined;
+  const current = board();
+  const entry = boardLookup(current);
+  const edge = entry.edgesMap.get(id);
+  if (edge && edge.id === id) return edge;
+  if (edge) {
+    entry.edgesRef = null;
+    return boardLookup(current).edgesMap.get(id);
+  }
+  return undefined;
+}
 const noteIds = () => selection.kind === 'cards' ? [...selection.ids] : [];
 const chosenCard = () => selection.kind === 'cards' && selection.ids.size === 1
   ? nodeBy(selection.ids.values().next().value) : null;
@@ -552,6 +620,7 @@ function adoptShared(snapshot) {
   if (selection.kind === 'cards') selection = { kind: 'cards', ids: new Set([...selection.ids].filter(id => nodeBy(id))) };
   else if (!edgeBy(selection.id)) selection = noSelection();
   if (linkSource && !nodeBy(linkSource)) linkSource = null;
+  CanvasViews.syncWithBoard?.(previous.get(activeId) || null);
   render();
   animatePositions(before);
   flashRemoteCards(board().nodes.filter(node => signatures.get(node.id) !== nodeSignature(node)).map(node => node.id));
@@ -722,6 +791,9 @@ function invalidateCrossBoardUndo(exceptBoardId = null, clearThemes = false) {
 }
 
 function checkpoint(withView = false, withThemes = false, withWorkspace = false) {
+  if (typeof CanvasViews !== 'undefined' && !CanvasViews.isFocused() && CanvasViews.isAutoDepthActive?.()) {
+    CanvasViews.materializeAutoDepth();
+  }
   invalidateCrossBoardUndo(workspace.activeId, withThemes);
   const { past, future } = selectedBoardHistory();
   past.push(snapshot(withView, withThemes, withWorkspace));
@@ -933,6 +1005,21 @@ function cardProfile(node) {
   return node.title.trim() ? 'title' : 'empty';
 }
 
+function activePositions() {
+  const base = layoutDraft?.result?.positions ||
+    (typeof CanvasViews !== 'undefined' ? CanvasViews.activePositions?.() : null) || null;
+  const overlay = activeLayoutPositions || gesture?.positions || null;
+  if (!overlay) return base;
+  if (!base) return overlay;
+  const merged = new Map(base);
+  for (const [id, pos] of overlay) merged.set(id, pos);
+  return merged;
+}
+
+function positionedNode(node, positions = activePositions()) {
+  return node && positions?.has(node.id) ? { ...node, ...positions.get(node.id) } : node;
+}
+
 function cardRect(node) {
   const view = cardIndex.get(node.id);
   if (!view) return node;
@@ -942,18 +1029,20 @@ function cardRect(node) {
   return view.size ? { ...node, ...view.size } : node;
 }
 
-function boundsOf(nodes) {
-  return rectBounds(nodes.map(cardRect));
+function boundsOf(nodes, positions = activePositions()) {
+  return rectBounds(nodes.map(node => cardRect(positionedNode(node, positions))));
 }
 
 function fitView(options = {}) {
-  fitNodes(null, !!layoutDraft || CanvasViews.isFocused(), null, options);
+  fitNodes(null, !!layoutDraft || CanvasViews.isFocused() || !!CanvasViews.isAutoDepthActive?.(), null, options);
 }
 
 function fitNodes(ids, temporary = false, anchorId = null, { instant = false } = {}) {
   const wanted = ids && new Set(ids);
-  const nodes = effectiveNodes().filter(node => (!wanted || wanted.has(node.id)) && !visibility.hidden.has(node.id));
-  const bounds = boundsOf(nodes);
+  const settledPositions = layoutDraft?.result?.positions ||
+    (typeof CanvasViews !== 'undefined' ? CanvasViews.activePositions?.() : null) || null;
+  const nodes = effectiveNodes(settledPositions).filter(node => (!wanted || wanted.has(node.id)) && !visibility.hidden.has(node.id));
+  const bounds = boundsOf(nodes, null);
   if (!bounds) {
     if (!temporary) {
       if (instant) setCamera(0, 0, 1);
@@ -990,8 +1079,8 @@ function fitNodes(ids, temporary = false, anchorId = null, { instant = false } =
     const anchor = nodes.find(node => node.id === anchorId) || nodes[0];
     const childIds = new Set(hierarchy.children.get(anchor.id));
     const group = [anchor, ...nodes.filter(node => childIds.has(node.id))].map(cardRect);
-    const area = boundsOf(group);
-    const anchorBounds = boundsOf([anchor]);
+    const area = boundsOf(group, null);
+    const anchorBounds = boundsOf([anchor], null);
     const roomWidth = (usefulWidth - 54) / .8;
     const roomHeight = (usableHeight - 28) / .8;
     // Keep the anchor in frame and use the remaining room for its nearest cards.

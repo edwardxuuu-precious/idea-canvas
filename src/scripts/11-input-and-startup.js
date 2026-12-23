@@ -10,7 +10,7 @@ function beginPointer(event) {
   }
   const pan = spaceHeld || mode === 'hand' || event.button === 1;
   if (event.button > 2 || modalOpen() || layoutDraft ||
-      (!pan && mode !== 'link' && event.target.closest('[data-card-fold],[data-card-status],[data-card-check],[data-card-sources],[data-done-toggle],[data-subboard],a[href],.canvas-frame-input'))) return;
+      (!pan && mode !== 'link' && event.target.closest('[data-card-fold],[data-card-status],[data-card-check],[data-card-sources],[data-done-toggle],[data-subboard],[data-drill-branch],a[href],.canvas-frame-input'))) return;
   const here = point(event);
   lastPointerLocal = here;
   if (event.pointerType === 'touch') {
@@ -52,9 +52,13 @@ function beginPointer(event) {
   }
   const frameResizeId = event.target.closest('[data-frame-resize]')?.dataset.frameResize;
   if (frameResizeId) {
+    if (CanvasViews.isFocused()) {
+      toast('请先返回总图再调整分区大小');
+      return;
+    }
     CanvasInspector.close();
     const frame = CanvasViews.selectFrame(frameResizeId);
-    const startBox = frame ? CanvasViews.frameRect(frame, null, visibility.hidden) : null;
+    const startBox = frame ? CanvasViews.frameRect(frame, activePositions(), visibility.hidden) : null;
     if (!frame || !startBox) return;
     gesture = { ...base, kind: 'frame-resize', frameId: frameResizeId, startBox };
     event.preventDefault();
@@ -65,17 +69,21 @@ function beginPointer(event) {
     CanvasInspector.close();
     const frame = CanvasViews.selectFrame(frameId);
     if (!frame) return;
-    const fullBox = CanvasViews.frameRect(frame, null, visibility.hidden);
+    const basePositions = activePositions();
+    const fullBox = CanvasViews.frameRect(frame, basePositions, visibility.hidden);
+    const members = CanvasViews.isFocused()
+      ? frame.members.filter(id => !visibility.hidden.has(id))
+      : frame.members;
     gesture = {
       ...base, kind: 'drag', keepGroup: true, frame: frameId, hadBox: !!frame.box,
       startBox: fullBox ? { ...fullBox } : (frame.box ? { ...frame.box } : null),
-      nodes: new Map(frame.members.map(id => [id, nodeBy(id)]).filter(([, node]) => !!node)),
+      nodes: new Map(members.map(id => [id, positionedNode(nodeBy(id), basePositions)]).filter(([, node]) => !!node)),
     };
     event.preventDefault();
     return;
   }
   if (cardId) {
-    const node = nodeBy(cardId);
+    const node = positionedNode(nodeBy(cardId));
     const ids = new Set(noteIds());
     if (handle === 'link') {
       setSelected([cardId]);
@@ -101,7 +109,7 @@ function beginPointer(event) {
     const matrix = CanvasViews.isFocused() ? null : CanvasLayout.matrixTracks(layout, guides, statuses);
     gesture = {
       ...base, kind: 'drag', id: cardId, keepGroup: event.shiftKey,
-      nodes: new Map(noteIds().map(id => [id, nodeBy(id)])),
+      nodes: new Map(noteIds().map(id => [id, positionedNode(nodeBy(id))]).filter(([, n]) => !!n)),
       matrix: matrix && { ...matrix, boardId: board().id },
     };
     event.preventDefault();
@@ -126,9 +134,9 @@ function beginPointer(event) {
 }
 
 function previewLink(id, local, target = null, forceRight = false, startSide = null) {
-  const from = cardRect(nodeBy(id));
+  const from = cardRect(positionedNode(nodeBy(id)));
   const here = worldPoint(local);
-  const to = target ? cardRect(nodeBy(target)) : { x: here.x, y: here.y, w: 0, h: 0 };
+  const to = target ? cardRect(positionedNode(nodeBy(target))) : { x: here.x, y: here.y, w: 0, h: 0 };
   preview.setAttribute('d', linkCurve(from, to, forceRight, 'curve', undefined, startSide).path);
   setPreviewHidden(false);
 }
@@ -158,11 +166,12 @@ function updateDrag(active, dx, dy) {
     };
     frameOverride = { id: active.frame, box: active.movedBox };
   }
-  renderEdges(positions, dirtyIds);
-  CanvasViews.renderFrames(positions, visibility.hidden, frameOverride);
+  const mergedPositions = activePositions();
+  renderEdges(mergedPositions, dirtyIds);
+  CanvasViews.renderFrames(mergedPositions, visibility.hidden, frameOverride);
   if (active.kind === 'drag' && !active.matrix) {
     paintSnapLines(active.snap?.lines);
-    if (!active.frame) CanvasViews.markDropTargets(positions, dirtyIds);
+    if (!active.frame) CanvasViews.markDropTargets(mergedPositions, dirtyIds);
   }
   positionSelectionBar();
   scheduleMap();
@@ -236,7 +245,7 @@ function updateMarquee(active, end) {
   const b = worldPoint({ x: right, y: bottom });
   const ids = board().nodes.filter(node => {
     if (visibility.hidden.has(node.id)) return false;
-    const { x, y, w, h } = cardRect(node);
+    const { x, y, w, h } = cardRect(positionedNode(node));
     return x < b.x && y < b.y && x + w > a.x && y + h > a.y;
   });
   setSelected([...prior, ...ids.map(node => node.id)]);
@@ -295,9 +304,10 @@ function movePointer(event) {
       h: clamp(active.startBox.h + dy / camera.scale, CanvasViews.frameMetrics.minH, 1e6),
     };
     const frame = board().settings.frames.find(f => f.id === active.frameId);
-    const resolved = frame ? CanvasViews.resolveFrameResize(frame, rawBox) : { box: rawBox, members: [] };
+    const currentPositions = activePositions();
+    const resolved = frame ? CanvasViews.resolveFrameResize(frame, rawBox, currentPositions) : { box: rawBox, members: [] };
     active.rawBox = rawBox;
-    CanvasViews.renderFrames(null, visibility.hidden, { id: active.frameId, box: resolved.box, resize: true });
+    CanvasViews.renderFrames(currentPositions, visibility.hidden, { id: active.frameId, box: resolved.box, resize: true });
   } else if (active.kind === 'drag' || active.kind === 'resize') {
     let worldDx = dx / camera.scale;
     let worldDy = dy / camera.scale;
@@ -349,7 +359,7 @@ function dropParentCandidate(active, event) {
     if (!eligible(id) || view.element.hidden) continue;
     const node = nodeBy(id);
     if (!node || visibility.hidden.has(id)) continue;
-    const rect = cardRect(node);
+    const rect = cardRect(positionedNode(node));
     if (worldPt.x < rect.x - pad || worldPt.x > rect.x + rect.w + pad
       || worldPt.y < rect.y - pad || worldPt.y > rect.y + rect.h + pad) continue;
     const dist = Math.hypot(worldPt.x - (rect.x + rect.w / 2), worldPt.y - (rect.y + rect.h / 2));
@@ -470,7 +480,7 @@ function endPointer(event) {
   if (active.kind === 'frame-resize' && active.rawBox) {
     const frame = board().settings.frames.find(f => f.id === active.frameId);
     if (frame) {
-      const resolved = CanvasViews.resolveFrameResize(frame, active.rawBox);
+      const resolved = CanvasViews.resolveFrameResize(frame, active.rawBox, activePositions());
       const sameBox = active.startBox &&
         resolved.box.x === active.startBox.x && resolved.box.y === active.startBox.y &&
         resolved.box.w === active.startBox.w && resolved.box.h === active.startBox.h;
@@ -491,6 +501,18 @@ function endPointer(event) {
   if (active.positions) {
     if (active.matrix) return finishMatrixDrag(active, matrixTarget);
     if (dropParent && active.kind === 'drag' && CanvasViews.adoptAsChildren([...active.positions.keys()], dropParent, active.positions)) return;
+    if (CanvasViews.isFocused() && active.kind === 'drag') {
+      for (const [id, update] of active.positions) {
+        CanvasViews.setFocusOverride(id, { x: update.x, y: update.y });
+      }
+      render();
+      return;
+    }
+    const startPositions = activePositions();
+    const preDragBoxes = active.kind === 'drag' && !active.frame && active.moved && board().settings.frames.length
+      ? new Map(board().settings.frames.map(frame => [frame.id, CanvasViews.frameRect(frame, startPositions, visibility.hidden)]))
+      : null;
+    checkpoint();
     const foldedMovedIds = active.kind === 'drag'
       ? [...active.positions.keys()].filter(id => board().settings.folded.includes(id))
       : [];
@@ -512,10 +534,6 @@ function endPointer(event) {
         }
       }
     }
-    const preDragBoxes = active.kind === 'drag' && !active.frame && active.moved && board().settings.frames.length
-      ? new Map(board().settings.frames.map(frame => [frame.id, CanvasViews.frameRect(frame, null, visibility.hidden)]))
-      : null;
-    checkpoint();
     for (const [id, update] of active.positions) {
       const target = nodeBy(id);
       if (!target) continue;
@@ -598,6 +616,15 @@ function nudge(key, shift) {
     setCamera(camera.x + x * 42 / camera.scale, camera.y + y * 42 / camera.scale);
     return;
   }
+  if (CanvasViews.isFocused()) {
+    for (const id of ids) {
+      const node = positionedNode(nodeBy(id));
+      if (!node) continue;
+      CanvasViews.setFocusOverride(id, { x: coordinate(node.x + x * amount), y: coordinate(node.y + y * amount) });
+    }
+    render();
+    return;
+  }
   checkpoint();
   const movedDeltas = new Map();
   for (const id of ids) {
@@ -621,13 +648,13 @@ function navigateSelection(key, extend) {
   const from = ids.length ? nodeBy(ids.at(-1)) : null;
   if (!from) return nudge(key, false);
   const [dirX, dirY] = arrowVectors[key];
-  const origin = cardRect(from);
+  const origin = cardRect(positionedNode(from));
   const originX = origin.x + origin.w / 2;
   const originY = origin.y + origin.h / 2;
   let best = null;
   for (const node of board().nodes) {
     if (node.id === from.id || visibility.hidden.has(node.id)) continue;
-    const rect = cardRect(node);
+    const rect = cardRect(positionedNode(node));
     const offsetX = rect.x + rect.w / 2 - originX;
     const offsetY = rect.y + rect.h / 2 - originY;
     const along = offsetX * dirX + offsetY * dirY;
@@ -830,6 +857,9 @@ function openContextMenu(event) {
     const single = selectedNodes.length === 1 ? selectedNodes[0] : null;
     const hasSubBoard = !!(single?.subBoardId && workspace.boards.some(b => b.id === single.subBoardId));
     if (single) {
+      if ((hierarchy?.children.get(single.id)?.length || 0) > 0 && single.id !== CanvasViews.focusedId?.()) {
+        addContextItem('进入子脑图（只看此分支）', () => CanvasViews.focus(single.id));
+      }
       if (hasSubBoard) {
         addContextItem('进入子画布', () => {
           if (board().nodes.includes(single) && workspace.boards.some(b => b.id === single.subBoardId)) switchBoard(single.subBoardId);
@@ -914,8 +944,11 @@ function openContextMenu(event) {
     addContextDivider();
     addContextItem('自动整理画布', autoArrange);
     addContextItem('查看全图', () => { fitView(); focusCanvas(); }, { shortcut: 'F' });
-    if (board().settings.folded.length) {
-      addContextItem('展开全部折叠分支', () => CanvasViews.expandAll());
+    if (CanvasViews.effectiveFolded(hierarchy).size > 0 || CanvasViews.isAutoDepthActive()) {
+      addContextItem('展开全部分支', () => CanvasViews.setDepth(Infinity), { shortcut: modKey + '⇧E' });
+    }
+    if (CanvasViews.canCollapseAll()) {
+      addContextItem('折叠全部分支', () => CanvasViews.collapseAll(), { shortcut: modKey + '⇧E' });
     }
   }
 
@@ -993,7 +1026,7 @@ viewport.addEventListener('pointerover', event => {
     updateHoverHighlight();
     return;
   }
-  const delay = camera.scale < .6 && glancePreviewId ? 40 : 140;
+  const delay = camera.scale < OVERVIEW_SCALE && glancePreviewId ? 40 : 140;
   hoverFocusTimer = setTimeout(() => {
     hoveredCardId = id;
     updateHoverHighlight();
@@ -1026,6 +1059,11 @@ viewport.addEventListener('click', event => {
     if (node) {
       applyChange(() => { toggleChecklistItem(node, checkBtn.dataset.cardCheck); });
     }
+    return;
+  }
+  const drillBtn = event.target.closest('[data-drill-branch]');
+  if (drillBtn && !layoutDraft) {
+    CanvasViews.focus(drillBtn.dataset.drillBranch);
     return;
   }
   const subBoardBtn = event.target.closest('[data-subboard]');
@@ -1064,7 +1102,7 @@ viewport.addEventListener('click', event => {
 });
 viewport.addEventListener('dblclick', event => {
   if (mode !== 'select' || spaceHeld || modalOpen() || layoutDraft ||
-      event.target.closest('[data-handle],[data-frame-resize],[data-card-fold],[data-card-status],[data-card-sources],[data-card-check],[data-done-toggle],[data-subboard],a[href],.card.is-editing') ||
+      event.target.closest('[data-handle],[data-frame-resize],[data-card-fold],[data-card-status],[data-card-sources],[data-card-check],[data-done-toggle],[data-subboard],[data-drill-branch],a[href],.card.is-editing') ||
       performance.now() < suppressClickUntil) return;
   const frameHandleId = event.target.closest('[data-frame-handle]')?.dataset.frameHandle;
   if (frameHandleId) {
@@ -1266,6 +1304,9 @@ document.addEventListener('keydown', event => {
     } else if (key === 's') {
       event.preventDefault();
       download('html');
+    } else if (key === 'e' && event.shiftKey) {
+      event.preventDefault();
+      CanvasViews.toggleExpandCollapseAll();
     } else if (key === 'c' && event.shiftKey && noteIds().length) {
       event.preventDefault();
       copySelectionAsMarkdown();
